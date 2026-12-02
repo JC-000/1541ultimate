@@ -129,6 +129,7 @@ static volatile int last_connect_family = -1;
 static volatile int last_recvmsg_flags = 0;    // the flags of the last recvmsg() call
 static volatile int recvmsg_calls = 0;         // recvmsg() calls so far, and those made without MSG_DONTWAIT
 static volatile int recvmsg_waiting = 0;
+static volatile int recvmsg_fail_in = -1;      // that many recvmsg() calls pass, then one fails with ECONNREFUSED; -1: none
 
 extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags, const struct sockaddr *to, socklen_t tolen)
 {
@@ -146,6 +147,12 @@ extern "C" ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags)
     last_recvmsg_flags = flags;
     recvmsg_calls++;
     if (!(flags & MSG_DONTWAIT)) recvmsg_waiting++;
+    if (recvmsg_fail_in == 0) {
+        recvmsg_fail_in = -1;
+        errno = ECONNREFUSED;
+        return -1;
+    }
+    if (recvmsg_fail_in > 0) recvmsg_fail_in--;
     return __real_recvmsg(fd, msg, recvmsg_full_length ? (flags | MSG_TRUNC) : flags);
 }
 
@@ -782,12 +789,12 @@ static std::vector<uint8_t> recv_from_cmd(uint8_t handle, int length, int option
 }
 
 // A UDP socket of the test's own, on a loopback port of its choosing.
-static int bound_udp(uint16_t *port)
+static int bound_udp(uint16_t *port, uint32_t address = INADDR_LOOPBACK)
 {
     int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in a = {};
     a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_addr.s_addr = htonl(address);
     socklen_t len = sizeof(a);
     bind(fd, (struct sockaddr *)&a, len);
     getsockname(fd, (struct sockaddr *)&a, &len);
@@ -1056,6 +1063,9 @@ static void test_udp_newest(void)
     peer_start(&tcp_peer, SOCK_STREAM, false);
     uint16_t a_port, b_port;
     int a = bound_udp(&a_port), b = bound_udp(&b_port);
+    // C differs from the others in its address, 127.0.0.2, not only in its port.
+    uint16_t c_port;
+    int c = bound_udp(&c_port, INADDR_LOOPBACK + 1);
     int tcp = open_socket_to(0x07, tcp_peer.port);
     uint16_t want_port;
     close(bound_udp(&want_port));
@@ -1147,6 +1157,48 @@ static void test_udp_newest(void)
           r.block_sizes.size() > 0 ? r.block_sizes[0] : -1, r.block_sizes.size() > 1 ? r.block_sizes[1] : -1);
     CHECK(r.status_sizes == std::vector<int>({ 0, 5 }), "newest: the status came once, on the last block");
 
+    // A zero-length datagram is a datagram: as the newest it is the answer, with the one before it discarded.
+    udp_send_from(a, local, { 'z' });
+    udp_send_from(a, local, {});
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 9 && r.data[0] == 0 && r.data[1] == 0 && r.data[8] == 1,
+          "newest: a zero-length newest gave %d bytes, count %d, discarded %d: %.*s", (int)r.data.size(), r.data.size() > 0 ? r.data[0] : -1,
+          r.data.size() > 8 ? r.data[8] : -1, r.status->length, r.status->message);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(status_starts(r, "02,NO DATA"), "newest: nothing left after the zero-length one");
+    // A zero-length datagram does not end the receiving: the one behind it is the newest.
+    udp_send_from(a, local, {});
+    udp_send_from(a, local, { 'y', 'y' });
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 2 && r.data[0] == 2 && r.data[8] == 1 && r.data[9] == 'y',
+          "newest: a zero-length one and then a datagram gave %d bytes, discarded %d", (int)r.data.size(), r.data.size() > 8 ? r.data[8] : -1);
+
+    // The source of the last datagram, address and port: A, A, then C at 127.0.0.2.
+    udp_send_from(a, local, { '1' });
+    udp_send_from(a, local, { '2' });
+    udp_send_from(c, local, { '3' });
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 1 && r.data[8] == 2 && r.data[9] == '3', "newest: C's datagram last gave %d bytes", (int)r.data.size());
+    CHECK(r.data.size() > 7 && r.data[2] == 127 && r.data[3] == 0 && r.data[4] == 0 && r.data[5] == 2 && (r.data[6] | (r.data[7] << 8)) == c_port,
+          "newest: the source of the last is 127.0.0.2 and C's port, got %d.%d.%d.%d:%d", r.data.size() > 5 ? r.data[2] : -1, r.data.size() > 5 ? r.data[3] : -1,
+          r.data.size() > 5 ? r.data[4] : -1, r.data.size() > 5 ? r.data[5] : -1, r.data.size() > 7 ? (r.data[6] | (r.data[7] << 8)) : -1);
+
+    // A receive that fails with something other than EWOULDBLOCK after data was read ends the loop: the last good datagram is the answer.
+    udp_send_from(a, local, { '1' });
+    udp_send_from(a, local, { '2', '2' });
+    udp_send_from(a, local, { '3' });
+    usleep(20000);
+    recvmsg_fail_in = 2;
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    recvmsg_fail_in = -1;
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 2 && r.data[0] == 2 && r.data[8] == 1 && r.data[9] == '2',
+          "newest: an error after two datagrams gave %d bytes, discarded %d: %.*s", (int)r.data.size(), r.data.size() > 8 ? r.data[8] : -1, r.status->length, r.status->message);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));    // the third was never read
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 1 && r.data[8] == 0 && r.data[9] == '3', "newest: the datagram behind the error is still queued");
+
     CHECK(recvmsg_calls > 0 && recvmsg_waiting == 0, "newest: %d of %d receives were made without MSG_DONTWAIT, so an empty socket waits", (int)recvmsg_waiting, (int)recvmsg_calls);
 
     target()->c64_reset();
@@ -1154,6 +1206,7 @@ static void test_udp_newest(void)
     recvmsg_full_length = false;
     close(a);
     close(b);
+    close(c);
     peer_stop(&tcp_peer);
 }
 
