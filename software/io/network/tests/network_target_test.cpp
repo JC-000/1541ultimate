@@ -127,6 +127,8 @@ static volatile bool recvmsg_full_length = false;
 static volatile int connect_fails_with = 0;    // errno of the next connect() to an AF_INET address, 0: none
 static volatile int last_connect_family = -1;
 static volatile int last_recvmsg_flags = 0;    // the flags of the last recvmsg() call
+static volatile int recvmsg_calls = 0;         // recvmsg() calls so far, and those made without MSG_DONTWAIT
+static volatile int recvmsg_waiting = 0;
 
 extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags, const struct sockaddr *to, socklen_t tolen)
 {
@@ -142,6 +144,8 @@ extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags
 extern "C" ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags)
 {
     last_recvmsg_flags = flags;
+    recvmsg_calls++;
+    if (!(flags & MSG_DONTWAIT)) recvmsg_waiting++;
     return __real_recvmsg(fd, msg, recvmsg_full_length ? (flags | MSG_TRUNC) : flags);
 }
 
@@ -692,6 +696,7 @@ static void test_zero_write(void)
 #define UDP_SEND_TO   0x17
 #define UDP_RECV_FROM 0x18
 #define UDP_SET_PEER  0x19
+#define UDP_RECV_NEWEST 0x1A
 #define UDP_SEND_TO_MAX 886             // 896 less the byte the buffer keeps, less nine of header
 
 struct Reply {
@@ -1043,6 +1048,115 @@ static void test_udp_peer(void)
     peer_stop(&tcp_peer);
 }
 
+// RECV_NEWEST: RECV_FROM's request; the reply is count, source, port, the number discarded, then the payload.
+static void test_udp_newest(void)
+{
+    const std::string OK = "00,OK", R81 = "81,INVALID PARAMS", R82 = "82,PARAMETER(S) OUT OF RANGE";
+    Peer tcp_peer;
+    peer_start(&tcp_peer, SOCK_STREAM, false);
+    uint16_t a_port, b_port;
+    int a = bound_udp(&a_port), b = bound_udp(&b_port);
+    int tcp = open_socket_to(0x07, tcp_peer.port);
+    uint16_t want_port;
+    close(bound_udp(&want_port));
+    uint8_t open_local[32] = { 3, 0x0A, (uint8_t)(a_port & 0xFF), (uint8_t)(a_port >> 8), (uint8_t)(want_port & 0xFF), (uint8_t)(want_port >> 8) };
+    strcpy((char *)open_local + 6, "127.0.0.1");
+    Message *open_reply, *open_status;
+    int u = -1;
+    if (run(open_local, 6 + 9, &open_reply, &open_status) && status_is(open_status, "00,OK") && open_reply->length == 3) {
+        u = open_reply->message[0];
+    }
+    CHECK(tcp >= 0 && u >= 0, "udp newest: open");
+    uint16_t local = u >= 0 ? (open_reply->message[1] | (open_reply->message[2] << 8)) : 0;
+    recvmsg_full_length = true;
+    // Any source, so that the datagrams of A and of B both arrive.
+    Reply r = transact(udp_cmd(UDP_SET_PEER, u, { 0, 0, 0, 0, 0, 0 }));
+    CHECK(is_status(r, OK), "newest: set_peer 0/0");
+
+    // Refusals: the handle first, as RECV_FROM, and the same lengths.
+    CHECK(is_status(transact(udp_cmd(UDP_RECV_NEWEST, 0xFF, { 0, 0 })), R81), "newest: the feature probe, handle $FF length 0");
+    CHECK(is_status(transact(recv_from_cmd(0x7F, 100)), R81) && is_status(transact(udp_cmd(UDP_RECV_NEWEST, 0x7F, { 100, 0 })), R81), "newest: a handle never opened");
+    CHECK(is_status(transact(udp_cmd(UDP_RECV_NEWEST, tcp, { 100, 0 })), R81), "newest: a stream handle");
+    CHECK(is_status(transact({ 3, UDP_RECV_NEWEST, (uint8_t)u, 100 }), R81), "newest: 4 bytes");
+    CHECK(is_status(transact({ 3, UDP_RECV_NEWEST, (uint8_t)u, 100, 0, 0 }), R81), "newest: 6 bytes");
+    CHECK(is_status(transact({ 0x83, UDP_RECV_NEWEST, (uint8_t)u, 100, 0 }), R81), "newest: the no-reply bit would lose a datagram");
+    CHECK(is_status(transact(udp_cmd(UDP_RECV_NEWEST, u, { 0, 0 })), R82), "newest: length 0");
+    CHECK(is_status(transact(udp_cmd(UDP_RECV_NEWEST, u, { 0xC1, 5 })), R82), "newest: length 1473");
+
+    // Empty: at once, as RECV_FROM, with every receive non-blocking.
+    recvmsg_calls = 0;
+    recvmsg_waiting = 0;
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "newest: empty: %.*s", r.status->length, r.status->message);
+
+    // One datagram: discarded 0.
+    udp_send_from(a, local, { 'o', 'n', 'e' });
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 3 && r.data[0] == 3 && r.data[1] == 0 && r.data[8] == 0 && r.data[9] == 'o' && r.data[11] == 'e',
+          "newest: one datagram, %d bytes", (int)r.data.size());
+    CHECK(r.data.size() > 7 && r.data[2] == 127 && r.data[5] == 1 && (r.data[6] | (r.data[7] << 8)) == a_port, "newest: the source of the one datagram");
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "newest: empty after the one");
+
+    // Three queued, from A, A, B: the third, with its own source, and 2 discarded.
+    udp_send_from(a, local, { '1' });
+    udp_send_from(a, local, { '2' });
+    udp_send_from(b, local, { '3', '3' });
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 2 && r.data[0] == 2 && r.data[8] == 2 && r.data[9] == '3' && r.data[10] == '3',
+          "newest: three queued gave %d bytes, discarded %d", (int)r.data.size(), r.data.size() > 8 ? r.data[8] : -1);
+    CHECK(r.data.size() > 7 && r.data[2] == 127 && r.data[3] == 0 && r.data[4] == 0 && r.data[5] == 1 && (r.data[6] | (r.data[7] << 8)) == b_port,
+          "newest: the source of the third is B's");
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(status_starts(r, "02,NO DATA"), "newest: nothing left after three");
+
+    // The bound: 20 queued, 16 received, the 16th returned with 15 discarded, 4 left.
+    for (int i = 1; i <= 20; i++) udp_send_from(a, local, { (uint8_t)i });
+    usleep(50000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 10 && r.data[8] == 15 && r.data[9] == 16, "newest: 20 queued gave datagram %d, discarded %d",
+          r.data.size() > 9 ? r.data[9] : -1, r.data.size() > 8 ? r.data[8] : -1);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(is_status(r, OK) && r.data.size() == 10 && r.data[8] == 3 && r.data[9] == 20, "newest: the 4 left gave datagram %d, discarded %d",
+          r.data.size() > 9 ? r.data[9] : -1, r.data.size() > 8 ? r.data[8] : -1);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 }));
+    CHECK(status_starts(r, "02,NO DATA"), "newest: nothing left after the bound");
+
+    // Truncation of the newest, not of the discarded one.
+    udp_send_from(a, local, pattern(1200, 5));
+    udp_send_from(a, local, pattern(1100, 6));
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 0xE8, 3 }));    // 1000
+    CHECK(is_status(r, "04,DATAGRAM TRUNCATED: 1100") && r.data.size() == 9 + 1000 && r.data[0] == (1000 & 0xFF) && r.data[1] == (1000 >> 8) && r.data[8] == 1 &&
+          !memcmp(r.data.data() + 9, pattern(1100, 6).data(), 1000), "newest: truncated: %.*s", r.status->length, r.status->message);
+    udp_send_from(a, local, pattern(1200, 5));
+    udp_send_from(a, local, pattern(900, 6));
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 0xE8, 3 }));    // the newest fits, the discarded one did not
+    CHECK(is_status(r, OK) && r.data.size() == 9 + 900 && r.data[8] == 1, "newest: only the discarded one is long: %.*s", r.status->length, r.status->message);
+
+    // A reply of two blocks: a 9 byte header leaves 886 payload bytes in the first block.
+    udp_send_from(a, local, pattern(1472, 7));
+    usleep(20000);
+    r = transact(udp_cmd(UDP_RECV_NEWEST, u, { 0xC0, 5 }));
+    CHECK(is_status(r, OK) && r.blocks == 2 && r.data.size() == 9 + 1472 && r.data[0] == (1472 & 0xFF) && r.data[1] == (1472 >> 8) && r.data[8] == 0 &&
+          !memcmp(r.data.data() + 9, pattern(1472, 7).data(), 1472), "newest: 1472 bytes in %d blocks", r.blocks);
+    CHECK(r.block_sizes == std::vector<int>({ 895, 586 }), "newest: blocks of %d and %d bytes, not 895 and 586",
+          r.block_sizes.size() > 0 ? r.block_sizes[0] : -1, r.block_sizes.size() > 1 ? r.block_sizes[1] : -1);
+    CHECK(r.status_sizes == std::vector<int>({ 0, 5 }), "newest: the status came once, on the last block");
+
+    CHECK(recvmsg_calls > 0 && recvmsg_waiting == 0, "newest: %d of %d receives were made without MSG_DONTWAIT, so an empty socket waits", (int)recvmsg_waiting, (int)recvmsg_calls);
+
+    target()->c64_reset();
+    CHECK(is_status(transact(udp_cmd(UDP_RECV_NEWEST, u, { 100, 0 })), R81), "newest after a reset");
+    recvmsg_full_length = false;
+    close(a);
+    close(b);
+    peer_stop(&tcp_peer);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -1059,6 +1173,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
+    if (!only || !strcmp(only, "udp-peer") || !strcmp(only, "udp-newest")) test_udp_newest();
     printf("Network target: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

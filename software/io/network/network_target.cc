@@ -453,6 +453,9 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
         case NET_CMD_RECV_FROM:
             recv_from(command, reply, status);
             break;
+        case NET_CMD_RECV_NEWEST:
+            recv_udp(command, reply, status, true);
+            break;
         case NET_CMD_SET_PEER:
             set_peer(command, reply, status);
             break;
@@ -833,6 +836,13 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
 // the commands still running.
 void NetworkTarget :: recv_from(Message *command, Message **reply, Message **status)
 {
+    recv_udp(command, reply, status, false);
+}
+
+// RECV_NEWEST ($1A) is RECV_FROM that receives until the socket is empty and replies with the last
+// datagram, at most NET_RECV_NEWEST_MAX receives. Its header has the count of the others as a ninth byte.
+void NetworkTarget :: recv_udp(Message *command, Message **reply, Message **status, bool newest)
+{
     *reply = &c_message_empty;
     // The handle, then the layout, then the no-reply bit: the reply is the
     // datagram, so a command that drops it would lose one.
@@ -848,23 +858,36 @@ void NetworkTarget :: recv_from(Message *command, Message **reply, Message **sta
     }
 
     // One receive, of the whole datagram, as read_socket does, and with the
-    // address it came from.
-    struct sockaddr_in from;
+    // address it came from. RECV_NEWEST repeats it and keeps the last that succeeded: a failed
+    // receive leaves buffer alone, and so the datagram before it.
+    struct sockaddr_in from, newest_from;
     struct iovec iov;
     struct msghdr msg;
-    iov.iov_base = buffer;
-    iov.iov_len = length;
-    memset(&from, 0, sizeof(from));
-    memset(&msg, 0, sizeof(msg));
-    msg.msg_name = &from;
-    msg.msg_namelen = sizeof(from);
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    int ret = lwip_recvmsg(socketnr, &msg, MSG_DONTWAIT);
+    int ret = -1, newest_ret = -1, newest_flags = 0, received = 0;
+    int max_receives = newest ? NET_RECV_NEWEST_MAX : 1;
+    memset(&newest_from, 0, sizeof(newest_from));
+    do {
+        iov.iov_base = buffer;
+        iov.iov_len = length;
+        memset(&from, 0, sizeof(from));
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_name = &from;
+        msg.msg_namelen = sizeof(from);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        ret = lwip_recvmsg(socketnr, &msg, MSG_DONTWAIT);
+        if (ret < 0) {
+            break;
+        }
+        newest_ret = ret;
+        newest_from = from;
+        newest_flags = msg.msg_flags;
+        received++;
+    } while (received < max_receives);
 
     *reply = &data_message;
     data_message.last_part = true;
-    if (ret < 0) {
+    if (received == 0) {
         // No data is the header alone, as READ_SOCKET's: there is no source.
         data_message.length = 2;
         data_message.message[0] = 0xFF;
@@ -874,21 +897,24 @@ void NetworkTarget :: recv_from(Message *command, Message **reply, Message **sta
         this->status_message.length = strlen((char *)this->status_message.message);
         return;
     }
-    int copied = (ret > length) ? length : ret;
-    uint16_t port = PP_NTOHS(from.sin_port);
+    int copied = (newest_ret > length) ? length : newest_ret;
+    uint16_t port = PP_NTOHS(newest_from.sin_port);
     data_message.message[0] = (copied & 0xFF);
     data_message.message[1] = (copied & 0xFF00) >> 8;
-    memcpy(&data_message.message[2], &from.sin_addr.s_addr, 4);
+    memcpy(&data_message.message[2], &newest_from.sin_addr.s_addr, 4);
     data_message.message[6] = port & 0xFF;
     data_message.message[7] = port >> 8;
+    if (newest) {
+        data_message.message[8] = received - 1;
+    }
 
     Message *result = &c_status_ok;
-    if (msg.msg_flags & MSG_TRUNC) {
-        sprintf((char *)this->status_message.message, "04,DATAGRAM TRUNCATED: %d", ret);
+    if (newest_flags & MSG_TRUNC) {
+        sprintf((char *)this->status_message.message, "04,DATAGRAM TRUNCATED: %d", newest_ret);
         this->status_message.length = strlen((char *)this->status_message.message);
         result = &status_message;
     }
-    start_read_reply(copied, NET_RECV_FROM_HEADER, result, reply, status);
+    start_read_reply(copied, newest ? NET_RECV_NEWEST_HEADER : NET_RECV_FROM_HEADER, result, reply, status);
 }
 
 void NetworkTarget :: set_peer(Message *command, Message **reply, Message **status)

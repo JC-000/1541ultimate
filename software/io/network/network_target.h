@@ -34,6 +34,11 @@
 #define NET_CMD_SEND_TO             0x17
 #define NET_CMD_RECV_FROM           0x18
 #define NET_CMD_SET_PEER            0x19
+// RECV_NEWEST takes RECV_FROM's request and answers with the newest datagram queued on the
+// socket: it receives until the socket is empty, at most NET_RECV_NEWEST_MAX times, and keeps
+// the last. The reply is RECV_FROM's with one more header byte, the number of datagrams it
+// read and threw away.
+#define NET_CMD_RECV_NEWEST         0x1A
 
 #define NET_CMD_BUFSIZE 2048
 
@@ -56,6 +61,12 @@
 // RECV_FROM's first block carries an eight byte header: the count, the source
 // address and the source port.
 #define NET_RECV_FROM_HEADER 8
+
+// RECV_NEWEST's header is RECV_FROM's and the count of datagrams discarded.
+#define NET_RECV_NEWEST_HEADER 9
+
+// The most receives one RECV_NEWEST makes, so that a flood cannot hold the worker.
+#define NET_RECV_NEWEST_MAX 16
 
 // SEND_TO's command is nine bytes of header (target, command, handle, address,
 // port) and the datagram, in one command block.
@@ -136,6 +147,7 @@ class NetworkTarget : public CommandTarget {
     void close_socket(Message *command, Message **reply, Message **status);
     void send_to(Message *command, Message **reply, Message **status);
     void recv_from(Message *command, Message **reply, Message **status);
+    void recv_udp(Message *command, Message **reply, Message **status, bool newest);
     void set_peer(Message *command, Message **reply, Message **status);
     void start_read_reply(int payload_length, int header_length, Message *result, Message **reply, Message **status);
     void discard_read_reply(void);

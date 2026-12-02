@@ -91,6 +91,7 @@ NET_CMD_READ_SOCKET = 0x10
 NET_CMD_WRITE_SOCKET = 0x11
 NET_CMD_SEND_TO = 0x17
 NET_CMD_RECV_FROM = 0x18
+NET_CMD_RECV_NEWEST = 0x1A
 NET_CMD_SET_PEER = 0x19
 
 STATUS_OK = b"00,OK"
@@ -193,6 +194,8 @@ EPHEMERAL_PORT_MIN = 49152
 # the source port. That leaves this much payload in the first block.
 RECV_FROM_HEADER = 8
 RECV_FROM_FIRST_BLOCK = MAX_BLOCK_BYTES - RECV_FROM_HEADER
+# RECV_NEWEST's header is RECV_FROM's and the number of datagrams it discarded.
+RECV_NEWEST_HEADER = 9
 
 # The capability probe for $17-$19: SEND_TO on handle $FF, which is never owned.
 # Firmware with the commands answers 81 for the handle; firmware without them
@@ -230,13 +233,16 @@ TESTS = [
     "recv-from-any-source",
     "recv-from-spans-reply-blocks",
     "recv-from-empty",
+    "recv-newest-probe",
+    "recv-newest-empty",
+    "recv-newest-returns-last",
     "set-peer-connects",
     "udp-local-remote-port-filters",
     "reset-closes-uci-sockets",
 ]
 
 # The scenarios that need no network peer.
-NO_PEER = {"read-length-limit", "udp-primitives-probe"}
+NO_PEER = {"read-length-limit", "udp-primitives-probe", "recv-newest-probe"}
 
 
 def pattern(size: int, seed: int = 0) -> bytes:
@@ -318,6 +324,24 @@ class RecvFrom:
     def describe(self) -> str:
         return (f"reply {len(self.reply)} bytes, count {self.count}, source {self.source}, "
                 f"blocks {self.block_lengths}, status {self.status_text!r}")
+
+
+class RecvNewest(RecvFrom):
+    """One RECV_NEWEST: RECV_FROM's reply with the number of datagrams discarded after the port."""
+
+    def __init__(self, transaction) -> None:
+        super().__init__(transaction)
+        self.discarded = None
+        self.payload = b""
+        if len(self.reply) >= RECV_NEWEST_HEADER:
+            self.discarded = self.reply[8]
+            self.payload = self.reply[RECV_NEWEST_HEADER:]
+        else:
+            self.count = None
+            self.source = None
+
+    def describe(self) -> str:
+        return super().describe() + f", discarded {self.discarded}"
 
 
 def describe_mismatch(actual: bytes, expected: bytes) -> str:
@@ -429,6 +453,12 @@ class Net:
         command = bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle,
                          maxlen & 0xFF, (maxlen >> 8) & 0xFF])
         return RecvFrom(self.uci.transact(command, single_part=single_part))
+
+    def recv_newest(self, handle: int, maxlen: int, single_part: bool = True) -> "RecvNewest":
+        """One RECV_NEWEST, which never waits: it takes the newest queued datagram, or answers NO DATA."""
+        command = bytes([TARGET_NETWORK, NET_CMD_RECV_NEWEST, handle,
+                         maxlen & 0xFF, (maxlen >> 8) & 0xFF])
+        return RecvNewest(self.uci.transact(command, single_part=single_part))
 
     def set_peer(self, handle: int, ip: str, port: int):
         return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SET_PEER, handle])
@@ -1834,6 +1864,79 @@ def run_recv_from_any_source(net: Net, peer: Peer) -> bool:
     return True
 
 
+def run_recv_newest_probe(net: Net) -> bool:
+    """RECV_NEWEST on handle $FF is the probe for $1A: 81 with it, 21 without, and nothing is sent."""
+    section("recv-newest-probe")
+    result = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_NEWEST, NEVER_OPENED, 0, 0]))
+    with check("RECV_NEWEST on handle $FF answers 81, so the command is present"):
+        detail(f"probe: {result.status_text!r}, reply {result.data!r}")
+        if result.status_text == STATUS_UNKNOWN_COMMAND:
+            raise Failure("21,UNKNOWN COMMAND: this firmware has no RECV_NEWEST")
+        if result.status_text != STATUS_INVALID_PARAMS or result.data:
+            raise Failure(f"expected {STATUS_INVALID_PARAMS!r} and no reply, got {result.status_text!r} "
+                          f"with {result.data!r}")
+    return True
+
+
+def run_recv_newest_empty(net: Net, peer: Peer) -> bool:
+    """RECV_NEWEST on an empty socket answers FF FF and 02,NO DATA at once, as RECV_FROM does."""
+    section("recv-newest-empty")
+    handle, _ = net.open_receive_only()
+    try:
+        started = time.monotonic()
+        nothing = net.recv_newest(handle, SMALL_READ)
+        elapsed = time.monotonic() - started
+        with check("an empty socket is FF FF alone, with 02,NO DATA"):
+            detail(nothing.describe())
+            if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(nothing.describe())
+        with check(f"an empty RECV_NEWEST answers, with no long block, within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
+            detail(f"empty RECV_NEWEST took {elapsed * 1000:.0f} ms over the transport")
+            if elapsed >= EMPTY_RECV_FROM_SECONDS:
+                raise Failure(f"took {elapsed:.2f} s")
+        sixth = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_NEWEST, handle, SMALL_READ, 0, 0]))
+        with check("a sixth byte answers 81"):
+            if sixth.status_text != STATUS_INVALID_PARAMS or sixth.data:
+                raise Failure(f"got {sixth.status_text!r} with {sixth.data!r}")
+    finally:
+        net.close(handle)
+    return True
+
+
+def run_recv_newest_returns_last(net: Net, peer: Peer) -> bool:
+    """Five datagrams queued: one RECV_NEWEST returns the fifth and discarded 4, the next answers NO DATA."""
+    section("recv-newest-returns-last")
+    handle, _ = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        count = 5
+        for number in range(1, count + 1):
+            peer.udp.sendto(bytes([number]) + pattern(SMALL_READ - 1, seed=number), device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_newest(handle, SAFE_READ)
+        with check(f"one RECV_NEWEST returns datagram {count}, with its source, and discarded {count - 1}"):
+            detail(got.describe())
+            expected = bytes([count]) + pattern(SMALL_READ - 1, seed=count)
+            if (got.status_text != STATUS_OK or got.count != len(expected) or got.payload != expected
+                    or got.source != peer.udp.getsockname() or got.discarded != count - 1):
+                raise Failure(got.describe())
+        again = net.recv_newest(handle, SAFE_READ)
+        with check("the older datagrams are gone: the next RECV_NEWEST answers NO DATA"):
+            detail(again.describe())
+            if again.reply != b"\xff\xff" or not again.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(again.describe())
+        peer.udp.sendto(b"\x01\x02\x03", device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        one = net.recv_newest(handle, SAFE_READ)
+        with check("a single queued datagram is returned with discarded 0"):
+            detail(one.describe())
+            if one.status_text != STATUS_OK or one.payload != b"\x01\x02\x03" or one.discarded != 0:
+                raise Failure(one.describe())
+    finally:
+        net.close(handle)
+    return True
+
+
 def run_recv_from_empty(net: Net, peer: Peer) -> bool:
     """RECV_FROM on an empty socket answers 02,NO DATA without a long block, and a sixth byte is refused."""
     section("recv-from-empty")
@@ -2235,6 +2338,7 @@ def main() -> int:
 
             run(route, "read-length-limit", run_read_length_limit, net)
             run(route, "udp-primitives-probe", run_udp_primitives_probe, net)
+            run(route, "recv-newest-probe", run_recv_newest_probe, net)
             if peer is None:
                 for name in needs_peer:
                     results.setdefault(f"{name} [{route}]", None)
@@ -2255,6 +2359,8 @@ def main() -> int:
             run(route, "send-to-any-address", run_send_to_any_address, net, peer)
             run(route, "recv-from-any-source", run_recv_from_any_source, net, peer)
             run(route, "recv-from-empty", run_recv_from_empty, net, peer)
+            run(route, "recv-newest-empty", run_recv_newest_empty, net, peer)
+            run(route, "recv-newest-returns-last", run_recv_newest_returns_last, net, peer)
             run(route, "recv-from-spans-reply-blocks", run_recv_from_spans_reply_blocks, net, peer)
             run(route, "set-peer-connects", run_set_peer_connects, net, peer)
             run(route, "udp-local-remote-port-filters", run_udp_local_remote_port_filters, net, peer)
