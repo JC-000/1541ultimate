@@ -12,6 +12,7 @@ port (
     clock           : in  std_logic;
     reset           : in  std_logic;
     tick            : in  std_logic;
+    hold            : in  std_logic := '0'; -- c64_stopped: freeze the processor (if hold enable is set, and not in master mode)
     
     req             : in  t_io_req;
     resp            : out t_io_resp;
@@ -31,6 +32,8 @@ end iec_processor_io;
 architecture structural of iec_processor_io is
     signal proc_reset      : std_logic;
     signal enable          : std_logic;
+    signal hold_en         : std_logic := '0'; -- register 4, bit 0: firmware allows the hold
+    signal hold_i          : std_logic;
 
     signal clk_o_i         : std_logic;
     signal data_o_i        : std_logic;
@@ -76,6 +79,7 @@ begin
         clock           => clock,
         reset           => proc_reset,
         tick            => tick,
+        hold            => hold_i,
                 
         -- instruction ram interface
         instr_addr      => instr_addr,
@@ -104,6 +108,8 @@ begin
         atn_i           => atn_i,
         srq_o           => srq_o_i,
         srq_i           => srq_i );
+
+    hold_i <= hold and hold_en;
 
     clk_o <= clk_o_i;
     data_o <= data_o_i;
@@ -190,6 +196,9 @@ begin
                         reg_rdata(1) <= up_fifo_full;
                         reg_rdata(7) <= up_fifo_dout(8); 
 
+                    when X"4" =>
+                        reg_rdata(0) <= hold_en; -- reads 0 on images without it, so it can be probed
+
                     when X"6"|X"8"|X"9"|X"A"|X"B" =>
                         reg_rdata <= up_fifo_dout(7 downto 0);
                     
@@ -217,6 +226,8 @@ begin
                         when X"3" =>
                             proc_reset <= '1';
                             enable <= req.data(0);
+                        when X"4" =>
+                            hold_en <= req.data(0);
                         when X"C" =>
                             irq_status <= '0';
                             irq_enable <= req.data(0);
@@ -235,6 +246,7 @@ begin
             if reset='1' then
                 proc_reset <= '1';
                 enable <= '0';
+                hold_en <= '0';
             end if;
         end if;
 

@@ -8,6 +8,11 @@ port (
     clock           : in  std_logic;
     reset           : in  std_logic;
     tick            : in  std_logic;
+
+    -- Freezes the processor (state and timer) while high, so that its timing
+    -- stops with the C64 when the C64 is stopped for DMA. Not honoured in
+    -- master mode (IRQ enable = 0), where the Ultimate itself drives the bus.
+    hold            : in  std_logic := '0';
         
     -- instruction ram interface
     instr_addr      : out unsigned(8 downto 0);
@@ -77,6 +82,8 @@ architecture mixed of iec_processor is
         
     type t_state is (idle, get_inst, slow_ram, decode, wait_true);
     signal state        : t_state;
+    signal state_run    : t_state; -- state, or idle (do nothing) while held
+    signal run          : std_logic;
 
     signal instruction  : std_logic_vector(29 downto 0);
     alias a_invert      : std_logic                     is instruction(29);
@@ -119,6 +126,9 @@ begin
 
     selected_bit <= input_vector(to_integer(unsigned(a_select))) xor a_invert;
     
+    run       <= not (hold and a_irq_enable);
+    state_run <= state when run = '1' else idle;
+
     instr_addr <= pc;
     instr_en   <= '1' when (state = get_inst) else '0';
 
@@ -136,7 +146,7 @@ begin
                 down_fifo_flush <= '0';
             end if;
 
-            if tick = '1' then
+            if tick = '1' and run = '1' then
                 if timer = 1 then
                     timer_done <= '1';
                 end if;
@@ -145,7 +155,7 @@ begin
                 end if;
             end if;
 
-            case state is
+            case state_run is
             when idle =>
                 null;
                 
@@ -259,8 +269,8 @@ begin
         end if;
     end process;
 
-    push <= '1' when (state = decode) and (a_opcode = c_opc_sub) else '0';
-    pop  <= '1' when (state = decode) and (a_opcode = c_opc_ret) else '0';
+    push <= '1' when (state_run = decode) and (a_opcode = c_opc_sub) else '0';
+    pop  <= '1' when (state_run = decode) and (a_opcode = c_opc_ret) else '0';
     
     i_stack: entity work.distributed_stack
     generic map (

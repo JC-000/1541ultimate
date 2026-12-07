@@ -1209,6 +1209,7 @@ begin
             reset           => sys_reset,
         
             tick            => tick_1MHz,
+            hold            => c64_stopped,
 
             srq_i           => srq_i,
             srq_o           => hw_srq_o,
