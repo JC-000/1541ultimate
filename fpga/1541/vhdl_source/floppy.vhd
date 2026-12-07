@@ -27,6 +27,7 @@ port (
     clock           : in  std_logic;
     reset           : in  std_logic;
     tick_16MHz      : in  std_logic;
+    drive_stop      : in  std_logic := '0';
         
     -- signals from MOS 6522 VIA
     motor_on        : in  std_logic;
@@ -83,6 +84,7 @@ begin
         clock           => clock,
         reset           => reset,
         tick_16MHz      => tick_16MHz,
+        drive_stop      => drive_stop,
         
 		mem_rdata		=> mem_rdata,
         do_read         => do_read,

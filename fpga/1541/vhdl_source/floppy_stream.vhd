@@ -23,6 +23,7 @@ port (
     clock           : in  std_logic;
     reset           : in  std_logic;
     tick_16MHz      : in  std_logic;
+    drive_stop      : in  std_logic := '0'; -- stops the disk turning (the drive is stopped)
     
     -- data from memory
     mem_rdata       : in  std_logic_vector(7 downto 0);
@@ -89,7 +90,9 @@ begin
     begin
         if rising_edge(clock) then
             bit_tick <= '0';
-            if bit_timer = 0 then
+            if drive_stop = '1' then
+                null; -- the disk stops with the drive
+            elsif bit_timer = 0 then
                 bit_tick <= motor_on;
                 bit_carry <= not bit_carry and bit_time(0); -- toggle if bit 0 is set
                 if bit_carry='1' then

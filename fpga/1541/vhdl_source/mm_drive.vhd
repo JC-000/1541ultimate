@@ -276,6 +276,7 @@ begin
         clock           => clock,
         reset           => drv_reset,
         tick_16MHz      => tick_16M_i,
+        drive_stop      => drive_stop_i,
         
         -- signals from MOS 6522 VIA
         stepper_en      => stepper_en,
