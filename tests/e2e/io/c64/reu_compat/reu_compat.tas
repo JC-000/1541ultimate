@@ -1,0 +1,2305 @@
+; reu_compat.tas - records how a REU (CBM 17xx or compatible) behaves at 1 MHz.
+;
+; Plain C64 program: no Ultimate feature, no kernal replacement, no turbo.
+; It runs on a real C64 with a real REU, in VICE, and on an Ultimate at 1 MHz.
+; It measures the cycle timing of DMA transfers and the register behaviour and
+; writes a recording (format: FORMAT.md) into RAM at REC. The host script
+; reu_compat.py fetches the recording from a machine or compares two of them.
+; On a real machine press S at the end to save the recording to device 8.
+;
+; Build: 64tass -a -o reu_compat.prg reu_compat.tas
+;
+; Timing method: a raster IRQ is made cycle-stable with the usual double IRQ.
+; CIA1 timer A (latch $ffff, counting PHI2) is started at the stable point. The
+; REU command is written after a computed number of cycles, so the write falls
+; on the chosen cycle of the raster line. The timer is read just before the
+; write and in the first instruction after the CPU runs again. A STASH whose
+; C64 address is fixed at $dc04 stores the timer's low byte for every byte
+; transferred: the exact cycle of each byte.
+
+        .cpu "6502"
+
+FORMAT_VERSION = 1
+
+R_STAT = $df00
+R_CMD  = $df01
+R_C64  = $df02
+R_REU  = $df04
+R_BANK = $df06
+R_LEN  = $df07
+R_IRQ  = $df09
+R_CTRL = $df0a
+
+; ---- memory map (code ends below HIST)
+HIST   = $2500          ; 512 B histogram for the long scans
+SCR    = $2700          ; 256 B scratch for the register tests
+BUFA   = $2800          ; 256 B pattern, C64 side of FETCH / VERIFY in the scans
+BUFB   = $2900          ; 256 B filled with $ff (source of the SWAP pre-fill)
+SBUF   = $2a00          ; sample buffer, up to LONGLEN bytes
+REC    = $3400          ; the recording grows from here
+RECEND = $cef0
+savesp = $03f0          ; the stack pointer at entry
+FINFLAG = $03f1         ; $a5 when the recording is complete
+RECPTR = $03f2          ; end of the recording (16 bit)
+ZPSAVE = $cf00          ; zero page $02..$77 while the program runs
+SPRBLK = $0340          ; sprite data (zeros), sprite pointer value $0d
+
+N_LINE = 128            ; the scan window is raster lines N_LINE-1 and N_LINE
+IRQ_R  = N_LINE-4       ; first IRQ of the double IRQ; the second one line later
+KDELAY = 69             ; delay = 2 * cycles per line + pos - KDELAY
+REUA   = $000100        ; REU address used by the scans
+LONGLEN = 2400
+SPRY   = N_LINE-1
+
+; ---- zero page
+t_mode = $10
+t_ctx  = $11
+t_spr  = $12
+t_len  = $13            ; 16 bit
+t_pos  = $15            ; 16 bit
+dptr   = $17            ; 16 bit, entry into the delay slide
+t_cmd  = $19
+w_lo   = $1a
+w_hi   = $1b
+r_lo   = $1c
+r_hi   = $1d
+done   = $1e
+wp     = $20            ; 16 bit write pointer into the recording
+p_c64  = $22            ; 16 bit
+p_reu  = $24            ; 24 bit
+p_len  = $27            ; 16 bit
+p_cmd  = $29
+p_ctrl = $2a
+vw     = $30            ; timer value at the REU command write
+vr     = $32            ; timer value at the first read after the CPU runs again
+el     = $34
+ew     = $36
+d0     = $38
+lcyc   = $3c            ; cycles per line
+l2     = $3d            ; twice that
+sp0    = $3f            ; 16 bit pointer into the section table
+tp     = $41            ; 16 bit pointer
+cnt    = $43            ; 16 bit
+tmp    = $45
+tmp2   = $46
+step   = $47
+ndel   = $48            ; tuned double IRQ delay (see autotune)
+nslot  = $49
+sct    = $4a            ; sections done
+nsec   = $4b            ; sections in all
+standard = $4c          ; 0 PAL, 1 NTSC, 2 old NTSC (64 cycles)
+cur    = $4d            ; 16 bit screen cursor
+reubanks = $4f          ; REU size in 64 KB banks, 0 with reuflag=1: 256
+reuflag  = $50
+syncerr  = $51          ; 1 when no stable double IRQ setting was found
+secbase  = $52          ; 16 bit address of the current section header
+aux0   = $54
+aux1   = $55
+aux2   = $56
+irqcnt = $57
+irqst  = $58
+modal  = $59
+ndev   = $5a            ; 16 bit
+tq     = $5c            ; 16 bit pointer
+zer    = $65            ; always 0
+g1     = $66            ; g1..g6: cycles between the C64 reads of byte n and n+1
+g2     = $67
+g3     = $68
+g4     = $69
+g5     = $6a
+g6     = $6b
+kind4  = $6c            ; the section being scanned has the 7 byte sample records
+syncph = $6d            ; phase of the line-period CIA2 timer at the sync point (see arm)
+refph  = $6e            ; the phase every case must show
+jit    = $6f            ; varies the cycles between the raster poll and CLI in arm
+retries = $70           ; 16 bit: cases repeated because the sync point moved
+tries  = $72
+unstable = $73          ; 1 when a case gave up after 8 tries
+r_th   = $74            ; timer A high byte, read 14 cycles after r_lo
+el16   = $75            ; 16 bit: cycles from the write to the first read, exact
+pg     = $77            ; page of the pattern in the REU: byte n of page k is BUFA[n] + k
+prev   = $5e            ; 16 bit
+
+        * = $0801
+        .word (+), 2026
+        .byte $9e, $32, $30, $36, $31, 0
++       .word 0
+
+; ================================================================= main
+start   ldx #$78
+-       lda $02,x
+        sta ZPSAVE,x
+        dex
+        bne -
+        tsx
+        stx savesp
+        sei
+        cld
+        lda #$35
+        sta $01
+        lda #$7f
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #0
+        sta $d01a
+        sta $d015
+        sta $dc0e
+        sta $dd0e
+        sta syncerr
+        sta zer
+        sta retries
+        sta retries+1
+        sta unstable
+        sta jit
+        sta refph
+        sta FINFLAG
+        sta aux0
+        sta aux1
+        sta aux2
+        sta irqcnt
+        sta irqst
+        lda #$ff
+        sta $d019
+        lda #<nmi
+        sta $fffa
+        lda #>nmi
+        sta $fffb
+        lda #<irqh
+        sta $fffe
+        lda #>irqh
+        sta $ffff
+        jsr cls
+        lda #<REC
+        sta wp
+        lda #>REC
+        sta wp+1
+        jsr asfound
+        jsr init_buffers
+        jsr detect_video
+        jsr start_linetimer
+        jsr detect_reu
+        jsr init_vic
+        jsr write_header
+        jsr autotune
+        jsr fix_header
+        jsr scans
+        jsr longs
+        jsr regtests
+        jsr finish
+        jsr zprest
+        ldx savesp
+        txs
+        rts
+nmi     rti
+zprest  ldx #$78
+-       lda ZPSAVE,x
+        sta $02,x
+        dex
+        bne -
+        rts
+
+; ================================================================= screen
+        .enc "screen"
+cls     lda #$20
+        ldx #0
+-       sta $0400,x
+        sta $0500,x
+        sta $0600,x
+        sta $06e8,x
+        inx
+        bne -
+        lda #0
+        sta $d020
+        sta $d021
+        ldx #0
+        lda #1
+-       sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $dae8,x
+        inx
+        bne -
+        rts
+
+at      .macro row, col
+        lda #<($0400+\row*40+\col)
+        sta cur
+        lda #>($0400+\row*40+\col)
+        sta cur+1
+        .endm
+
+say     .macro addr
+        lda #<\addr
+        sta tp
+        lda #>\addr
+        sta tp+1
+        jsr prs
+        .endm
+
+; print the zero terminated string at tp at the cursor
+prs     ldy #0
+-       lda (tp),y
+        beq +
+        sta (cur),y
+        iny
+        bne -
++       tya
+        clc
+        adc cur
+        sta cur
+        bcc +
+        inc cur+1
++       rts
+
+prhex   pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr _d
+        pla
+        and #$0f
+_d      tax
+        lda hexd,x
+        ldy #0
+        sta (cur),y
+        inc cur
+        bne +
+        inc cur+1
++       rts
+hexd    .text "0123456789abcdef"
+
+; ================================================================= recording
+put     ldy #0
+        sta (wp),y
+        inc wp
+        bne +
+        inc wp+1
++       rts
+
+; 8 byte section header: id, a, b, c, d, record count (16 bit), record size
+sechdr  .macro id, a, b, c, d, rs
+        lda wp
+        sta secbase
+        lda wp+1
+        sta secbase+1
+        lda #\id
+        jsr put
+        lda \a
+        jsr put
+        lda \b
+        jsr put
+        lda \c
+        jsr put
+        lda \d
+        jsr put
+        lda #0
+        jsr put
+        jsr put
+        lda #\rs
+        jsr put
+        .endm
+
+; one more record in the current section
+secinc  ldy #5
+        lda (secbase),y
+        clc
+        adc #1
+        sta (secbase),y
+        bne +
+        iny
+        lda (secbase),y
+        adc #0
+        sta (secbase),y
++       rts
+
+; 16 byte file header
+write_header
+        ldx #0
+-       lda hdr,x
+        jsr put
+        inx
+        cpx #4
+        bne -
+        lda #FORMAT_VERSION
+        jsr put
+        lda standard
+        jsr put
+        lda lcyc
+        jsr put
+        lda syncerr         ; byte 7, patched again after the autotune
+        jsr put
+        lda reubanks
+        jsr put
+        lda reuflag
+        jsr put
+        lda #0
+        ldx #6
+-       jsr put
+        dex
+        bne -
+        rts
+hdr     .text "REUC"
+
+fix_header
+        lda syncerr
+        sta REC+7
+        lda ndel
+        sta REC+10
+        lda nslot
+        sta REC+11
+        rts
+
+; ================================================================= set-up
+init_buffers
+        ldx #0
+-       txa
+        asl
+        asl
+        sta tmp
+        txa
+        clc
+        adc tmp             ; 5 * x
+        adc #3
+        sta BUFA,x
+        lda #$ff
+        sta BUFB,x
+        inx
+        bne -
+        rts
+
+init_vic
+        ldx #0
+-       lda #$0d
+        sta $07f8,x
+        lda #0
+        sta SPRBLK,x
+        txa
+        asl
+        asl
+        asl
+        asl
+        asl
+        clc
+        adc #$30
+        sta tmp
+        txa
+        asl
+        tay
+        lda tmp
+        sta $d000,y
+        lda #SPRY
+        sta $d001,y
+        inx
+        cpx #8
+        bne -
+        lda #0
+        sta $d010
+        sta $d017
+        sta $d01b
+        sta $d01c
+        sta $d01d
+        rts
+
+detect_video
+        lda #$80
+-       cmp $d012
+        bne -
+        lda #$ff
+        sta $dc04
+        sta $dc05
+        lda #$11
+        sta $dc0e
+        lda #$80
+-       cmp $d012
+        beq -
+-       cmp $d012
+        bne -
+        lda $dc05
+        eor #$ff            ; high byte of the elapsed cycles of one frame
+        ldx #0
+        cmp #$48
+        bcs +
+        inx
+        cmp #$42
+        bcs +
+        inx
++       stx standard
+        lda lcyc_tab,x
+        sta lcyc
+        asl
+        sta l2
+        lda #0
+        sta $dc0e
+        rts
+lcyc_tab .byte 63, 65, 64
+
+; CIA2 timer A runs for the whole program with a period of one raster line. Its value
+; at the sync point tells where the sync point is in the line, whatever the timer that
+; measures the transfer was doing: it is what autotune and every case check.
+start_linetimer
+        lda lcyc
+        sec
+        sbc #1
+        sta $dd04
+        lda #0
+        sta $dd05
+        lda #$11
+        sta $dd0e
+        rts
+
+; REU present? How many banks?
+detect_reu
+        lda #$a5
+        sta R_C64
+        lda #$5a
+        sta R_C64+1
+        lda R_C64
+        cmp #$a5
+        bne _none
+        lda R_C64+1
+        cmp #$5a
+        beq +
+_none   jmp noreu
++
+        ; write the bank number at offset $f000 of the banks 1,2,4,...,128, then 0
+        ; in bank 0; the first power of two that reads back 0 is the size
+        lda #1
+        sta tmp2
+-       sta SCR
+        #setp SCR, $00f000, 1, $90, 0
+        lda tmp2
+        sta p_reu+2
+        jsr doreu
+        asl tmp2
+        lda tmp2
+        bne -
+        lda #0
+        sta SCR
+        #setp SCR, $00f000, 1, $90, 0
+        jsr doreu
+        lda #1
+        sta tmp2
+-       #setp SCR+1, $00f000, 1, $91, 0
+        lda tmp2
+        sta p_reu+2
+        lda #$ee
+        sta SCR+1
+        jsr doreu
+        lda SCR+1
+        beq _found
+        asl tmp2
+        bne -
+        lda #0
+        sta reubanks
+        lda #1
+        sta reuflag
+        rts
+_found  lda tmp2
+        sta reubanks
+        lda #0
+        sta reuflag
+        rts
+noreu   #at 12, 0
+        #say msg_noreu
+        jsr zprest
+        ldx savesp
+        txs
+        lda #$37
+        sta $01
+        cli
+        rts
+msg_noreu .text "no reu found"
+        .byte 0
+
+; set the p_ block: c64 address, reu address (24 bit), length, command, control
+setp    .macro c64, reu, len, cmd, ctrl
+        lda #<\c64
+        sta p_c64
+        lda #>\c64
+        sta p_c64+1
+        lda #<\reu
+        sta p_reu
+        lda #>\reu
+        sta p_reu+1
+        lda #(\reu >> 16) & $ff
+        sta p_reu+2
+        lda #<\len
+        sta p_len
+        lda #>\len
+        sta p_len+1
+        lda #\cmd
+        sta p_cmd
+        lda #\ctrl
+        sta p_ctrl
+        .endm
+
+; program the registers from the p_ block and execute
+doreu   jsr setregs
+        lda p_cmd
+        sta R_CMD
+        rts
+setregs lda p_c64
+        sta R_C64
+        lda p_c64+1
+        sta R_C64+1
+        lda p_reu
+        sta R_REU
+        lda p_reu+1
+        sta R_REU+1
+        lda p_reu+2
+        sta R_BANK
+        lda p_len
+        sta R_LEN
+        lda p_len+1
+        sta R_LEN+1
+        lda p_ctrl
+        sta R_CTRL
+        rts
+
+; wait for A frames
+wframes tax
+_l      lda #$f0
+-       cmp $d012
+        bne -
+-       cmp $d012
+        beq -
+        dex
+        bne _l
+        rts
+
+; ================================================================= the raster-stable trigger
+; Main code arms the IRQ and waits for "done".  irq1 fires at line IRQ_R,
+; re-arms for the next line and waits in a NOP slide; irq2 therefore starts
+; with a jitter of at most one cycle, which the $d012 double read removes.
+; From "aligned" on, every cycle count is the same on every frame.
+irq1    lda #<irq2
+        sta $fffe
+        lda #>irq2
+        sta $ffff
+        lda #IRQ_R+1
+        sta $d012
+        lda #$ff
+        sta $d019
+        tsx
+        cli
+        .fill 24, $ea
+        jmp *               ; never reached
+
+irq2    txs
+        ldx #5
+ndelop  = *-1
+-       dex
+        bne -
+slota   bit $ea             ; patched to two NOPs: one cycle more
+slotb   bit $ea
+        nop
+        lda $d012
+        cmp $d012
+        beq aligned
+aligned lda $dd04            ; where in the line is the sync point
+        sta syncph
+        lda #$11            ; force load + start of timer A
+        sta $dc0e
+        lda t_cmd
+        jmp (dptr)
+after   ldx $dc04
+trig    sta R_CMD           ; patched: the instruction that starts the transfer
+rd1     lda $dc04           ; patched to $d012 in mode 7
+        sta r_lo
+        ldy $d012           ; mode 7: reudiag's label probe, LDA $d012 then LDY $d012
+        sty r_hi
+        lda $dc05           ; 14 cycles after the first read: the high byte of the timer
+        sta r_th
+        stx w_lo
+        lda #0
+        sta $d01a
+        lda #$ff
+        sta $d019
+        lda #1
+        sta done
+        rti
+
+; the delay slides: jmp (dptr) enters at some NOP and runs to the jmp after.
+; even slide: 8 + 2*m cycles including the jmp (dptr); odd slide: 11 + 2*m.
+slideE  .fill 128, $ea
+        jmp after
+slideO  .fill 128, $ea
+        bit $ea
+        jmp after
+
+; irq handler used by the register tests: counts, remembers the first status
+irqh    pha
+        lda irqcnt
+        bne +
+        lda R_STAT
+        sta irqst
+        inc irqcnt
+        pla
+        rti
++       lda R_STAT
+        inc irqcnt
+        pla
+        rti
+
+; ================================================================= one timing case
+; in: t_mode, t_ctx, t_spr, t_len, t_pos (VIC and sprites already set up)
+; out: el, ew, d0, g1..g3 (see FORMAT.md)
+;
+; modes: 0 STASH 1 FETCH 2 SWAP 3 VERIFY (command written by the timed STA)
+;        4 STASH started by STA $ff00   5 STASH started by INC $ff00
+;        6 no transfer (control: the CPU alone)
+;        7 FETCH, then LDA $d012 and LDY $d012 (reudiag's label probe)
+run_case
+        lda #8
+        sta tries
+_again  jsr run_raw
+        lda syncph
+        cmp refph
+        beq _ok
+        inc retries         ; the sync point was somewhere else: this case is taken again
+        bne +
+        inc retries+1
++       dec tries
+        bne _again
+        lda #1
+        sta unstable
+_ok     jsr compute
+        jmp getsamp
+
+run_raw jsr prep_mode
+        jsr set_delay
+        jmp arm
+
+prep_mode
+        ldx t_mode
+        lda m_cmd,x
+        sta t_cmd
+        lda m_trop,x
+        sta trig
+        lda m_trlo,x
+        sta trig+1
+        lda m_trhi,x
+        sta trig+2
+        lda m_rdlo,x
+        sta rd1+1
+        lda m_rdhi,x
+        sta rd1+2
+        cpx #6
+        beq _x
+        cpx #2
+        bne +
+        jsr prefill_ff
++       ldx t_mode
+        lda m_fchk,x
+        beq +
+        jsr clear_target
++       ldx t_mode
+        lda m_c64lo,x
+        sta p_c64
+        lda m_c64hi,x
+        sta p_c64+1
+        lda m_ctrl,x
+        sta p_ctrl
+        lda #<REUA
+        sta p_reu
+        lda #>REUA
+        sta p_reu+1
+        lda #(REUA >> 16) & $ff
+        sta p_reu+2
+        lda t_len
+        sta p_len
+        lda t_len+1
+        sta p_len+1
+        jsr setregs
+        ldx t_mode
+        cpx #4
+        bcc _x
+        lda #$80            ; pending STASH, started by the write of $ff00
+        sta R_CMD
+_x      rts
+
+;            0     1     2     3     4     5     6
+m_cmd   .byte $90,  $91,  $92,  $93,  $80,  $80,  $00,  $91
+m_c64lo .byte <$dc04, <SBUF, <$dc04, <BUFA, <$dc04, <$dc04, 0, <SBUF
+m_c64hi .byte >$dc04, >SBUF, >$dc04, >BUFA, >$dc04, >$dc04, 0, >SBUF
+m_ctrl  .byte $80,  0,    $80,  0,    $80,  $80,  0,    0
+m_trop  .byte $8d,  $8d,  $8d,  $8d,  $8d,  $ee,  $8d,  $8d
+m_trlo  .byte $01,  $01,  $01,  $01,  $00,  $00,  $00,  $01
+m_trhi  .byte $df,  $df,  $df,  $df,  $ff,  $ff,  $df,  $df
+m_rdlo  .byte $04,  $04,  $04,  $04,  $04,  $04,  $04,  $12
+m_rdhi  .byte $dc,  $dc,  $dc,  $dc,  $dc,  $dc,  $dc,  $d0
+
+; the FETCH target gets the complement of what the REU holds, so no byte can be right by chance
+clear_target
+        lda #<SBUF
+        sta tp
+        lda #>SBUF
+        sta tp+1
+        lda t_len
+        sta cnt
+        lda t_len+1
+        sta cnt+1
+        ldx #0
+        ldy #0
+        sty pg
+_c      lda BUFA,x
+        clc
+        adc pg
+        eor #$ff
+        sta (tp),y
+        inx
+        bne +
+        inc pg
++       inc tp
+        bne +
+        inc tp+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        bne _c
+        rts
+
+; count the bytes of the FETCH target that are not what the REU held (BUFA repeated)
+check_target
+        lda #<SBUF
+        sta tp
+        lda #>SBUF
+        sta tp+1
+        lda t_len
+        sta cnt
+        lda t_len+1
+        sta cnt+1
+        ldx #0
+        ldy #0
+        sty tmp
+        sty pg
+_c      lda BUFA,x
+        clc
+        adc pg
+        sta tmp2
+        lda (tp),y
+        cmp tmp2
+        beq +
+        inc tmp
+        bne +
+        dec tmp
++       inx
+        bne +
+        inc pg
++       inc tp
+        bne +
+        inc tp+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        bne _c
+        lda tmp
+        rts
+
+; the REU must hold $ff where a SWAP will read it
+prefill_ff
+        lda t_len+1
+        ldx t_len
+        beq +
+        clc
+        adc #1
++       sta cnt
+        bne +
+        inc cnt
++       #setp BUFB, REUA, 256, $90, 0
+-       jsr doreu
+        inc p_reu+1
+        dec cnt
+        bne -
+        rts
+
+; dptr = entry into the slide for the delay  n = 2L + pos - KDELAY
+set_delay
+        clc
+        lda l2
+        adc t_pos
+        sec
+        sbc #KDELAY
+        lsr
+        bcs _odd
+        sec
+        sbc #4              ; m = n/2 - 4
+        sta tmp
+        lda #<(slideE+128)
+        ldx #>(slideE+128)
+        jmp _set
+_odd    sec
+        sbc #5              ; m = (n-1)/2 - 5
+        sta tmp
+        lda #<(slideO+128)
+        ldx #>(slideO+128)
+_set    sec
+        sbc tmp
+        sta dptr
+        txa
+        sbc #0
+        sta dptr+1
+        rts
+
+; arm the double IRQ and wait for it
+arm     lda #<irq1
+        sta $fffe
+        lda #>irq1
+        sta $ffff
+        lda #IRQ_R
+        sta $d012
+        lda ndel
+        sta ndelop
+        ; slot patches: nslot = 0 none, 1 first, 2 both (one cycle each)
+        lda #$24
+        sta slota
+        sta slotb
+        lda #$ea
+        ldx nslot
+        beq _np
+        sta slota
+        cpx #2
+        bcc _np
+        sta slotb
+_np     lda #0
+        sta $dc0e
+        lda #$ff
+        sta $dc04
+        sta $dc05
+        lda #0
+        sta done
+        ; the first IRQ must come from a raster line in the next frame: if it were taken
+        ; late in its own line, the double IRQ below would not be stable (the first case
+        ; of every section did that)
+        lda #$f0
+-       cmp $d012
+        bne -
+        inc jit             ; 0..7: moves the main loop against the line, so that the
+        lda jit             ; interrupt finds it in every phase of its 6 cycle loop
+        and #7
+        tax
+        beq +
+-       dex
+        bne -
++       lda #$ff
+        sta $d019
+        lda #1
+        sta $d01a
+        cli
+-       lda done
+        beq -
+        sei
+        rts
+
+; Timer values: ldx $dc04 reads the timer 4 cycles before the write cycle of the
+; sta that follows; lda $dc04 is the first instruction after the CPU runs again.
+; Only low bytes are kept: el is exact below 256 cycles, ew is unwrapped by the host.
+compute lda w_lo
+        ldx t_mode
+        sec
+        sbc m_wd,x
+        sta vw              ; timer low byte at the write cycle
+        sec
+        sbc r_lo
+        sta el              ; cycles from the write to that read, modulo 256
+        lda vw
+        eor #$ff
+        sta ew              ; cycles since the timer was started, modulo 256
+        ; exact: the elapsed time at the first read from both timer bytes, minus ew
+        lda r_th
+        ldx r_lo
+        cpx #14
+        bcs +
+        adc #1              ; the low byte wrapped between the two reads
++       eor #$ff
+        sta el16+1
+        lda r_lo
+        eor #$ff
+        sta el16
+        sec
+        lda el16
+        sbc ew
+        sta el16
+        lda el16+1
+        sbc #0
+        sta el16+1
+        rts
+
+; the first samples of STASH/SWAP: fetch them back from the REU
+getsamp lda #0
+        sta d0
+        ldx #5
+-       sta g1,x
+        dex
+        bpl -
+        lda t_mode
+        cmp #7
+        bne +
+        lda r_lo            ; mode 7 keeps the two raw $d012 values in el and d0
+        sta el
+        lda r_hi
+        sta d0
++       ldx t_mode
+        lda m_stat,x
+        beq +
+        lda R_STAT          ; end of block / verify error, without the size bit
+        and #$e0
+        sta d0
++       ldx t_mode
+        lda m_fchk,x
+        beq +
+        jsr check_target
+        sta g1
++        ldx t_mode
+        lda m_sampled,x
+        beq _x
+        lda t_len
+        cmp #7
+        bcc +
+        lda #7
++       sta tmp             ; number of samples
+        #setp SBUF, REUA, 7, $91, 0
+        lda tmp
+        sta p_len
+        lda #0
+        sta p_len+1
+        jsr doreu
+        lda vw
+        sec
+        sbc SBUF
+        sta d0
+        ldx #1
+_g      cpx tmp
+        bcs _x
+        lda SBUF-1,x
+        sec
+        sbc SBUF,x
+        sta g1-1,x
+        inx
+        bne _g
+_x      rts
+m_sampled .byte 1, 0, 1, 0, 1, 1, 0, 0
+m_wd     .byte 4, 4, 4, 4, 4, 5, 4, 4   ; cycles from the read of the timer to the first write
+m_fchk   .byte 0, 1, 0, 0, 0, 0, 0, 1   ; FETCH: the target is checked
+m_stat   .byte 0, 1, 0, 1, 0, 0, 0, 0   ; FETCH, VERIFY: the status register is kept in d0
+
+; ================================================================= autotune
+; Finds the delay (ndel, nslot) with which the sync point is always in the same place
+; of the line: the phase of the line-period timer at the sync point (syncph) must be the
+; same on 80 frames, while arm moves the main loop against the line (jit). Taking only
+; the first setting would not do: the timer that measures a transfer starts at the sync
+; point, so it cannot show where that is.
+autotune
+        lda #2
+        sta t_ctx
+        lda #0
+        sta t_spr
+        sta t_len+1
+        lda #4
+        sta t_len
+        lda #6
+        sta t_mode
+        jsr set_ctx
+        lda #3
+        sta ndel
+_nd     lda #0
+        sta nslot
+_ns     jsr try_sync
+        beq _ok
+        inc nslot
+        lda nslot
+        cmp #3
+        bne _ns
+        inc ndel
+        lda ndel
+        cmp #12
+        bne _nd
+        lda #1
+        sta syncerr
+        lda #7
+        sta ndel
+        lda #0
+        sta nslot
+        sta refph
+_ok     rts
+
+try_sync
+        lda #70
+        sta t_pos
+        lda #0
+        sta t_pos+1
+        jsr run_raw
+        lda syncph
+        sta refph
+        lda #79
+        sta tmp2
+_r      jsr run_raw
+        lda syncph
+        cmp refph
+        bne _bad
+        dec tmp2
+        bne _r
+        lda #0
+        rts
+_bad    lda #1
+        rts
+
+; ================================================================= scans
+; section table entries: mode, ctx, spr, len, step
+sect_tab
+        .for m = 0, m < 4, m += 1
+        .for c = 1, c < 3, c += 1
+        .byte m, c, 0, 4, 1
+        .byte m, c, 1, 4, 1
+        .byte m, c, 8, 4, 1
+        .next
+        .next
+        .byte 6, 0, 0, 4, 1     ; the CPU alone, screen off
+        .byte 6, 1, 0, 4, 1
+        .byte 6, 1, 1, 4, 1
+        .byte 6, 1, 8, 4, 1
+        .byte 6, 2, 0, 4, 1
+        .byte 6, 2, 1, 4, 1
+        .byte 6, 2, 8, 4, 1
+        .byte 4, 1, 0, 4, 1     ; start by STA $ff00
+        .byte 5, 1, 0, 4, 1     ; start by INC $ff00
+        .for m = 0, m < 4, m += 1
+        .for c = 1, c < 3, c += 1
+        .for l = 0, l < 6, l += 1
+        .byte m, c, 0, (1,2,3,5,8,17)[l], 8
+        .next
+        .next
+        .next
+        .byte 1, 2, 0, 7, 1     ; the case of reudiag's reutiming.prg: 7 bytes, every start
+        .byte 3, 2, 0, 7, 1     ; cycle of the bad line; mode $80 + 0 = 7 timestamps per start
+        .byte $80, 2, 0, 7, 1
+        .byte 7, 2, 0, 7, 1     ; reudiag's label probe: FETCH 7, then LDA $d012, LDY $d012
+sect_end
+        .byte $ff
+SECTAB_LEN = (sect_end - sect_tab) / 5
+
+scans   lda #<sect_tab
+        sta sp0
+        lda #>sect_tab
+        sta sp0+1
+        lda #0
+        sta sct
+        #at 6, 0
+        #say msg_scan
+_n      ldy #0
+        lda (sp0),y
+        cmp #$ff
+        beq _end
+        pha
+        and #$7f
+        sta t_mode
+        pla
+        and #$80
+        sta kind4
+        iny
+        lda (sp0),y
+        sta t_ctx
+        iny
+        lda (sp0),y
+        sta t_spr
+        iny
+        lda (sp0),y
+        sta t_len
+        iny
+        lda (sp0),y
+        sta step
+        lda #0
+        sta t_len+1
+        lda sp0
+        clc
+        adc #5
+        sta sp0
+        bcc +
+        inc sp0+1
++       jsr do_section
+        inc sct
+        jmp _n
+_end    rts
+msg_scan .text "timing scans"
+        .byte 0
+
+set_ctx ldx t_ctx
+        lda d011tab,x
+        sta $d011
+        lda t_spr
+        ldx #0
+        cmp #8
+        bne +
+        ldx #$ff
++       cmp #1
+        bne +
+        ldx #1
++       stx $d015
+        lda #3
+        jsr wframes
+        ; the REU holds copies of BUFA, one per 256 bytes of the transfer, for FETCH and VERIFY
+        lda t_len+1
+        ldx t_len
+        beq +
+        clc
+        adc #1
++       sta cnt
+        bne +
+        inc cnt
++       #setp SCR, REUA, 256, $90, 0
+        lda #0
+        sta pg
+_pg     ldx #0
+-       lda BUFA,x
+        clc
+        adc pg
+        sta SCR,x
+        inx
+        bne -
+        jsr doreu
+        inc p_reu+1
+        inc pg
+        dec cnt
+        bne _pg
+        rts
+d011tab .byte $0b, $1b, $18
+
+do_section
+        jsr set_ctx
+        lda kind4
+        bne _h4
+        #sechdr 1, t_mode, t_ctx, t_spr, t_len, 6
+        jmp _hd
+_h4     #sechdr 4, t_mode, t_ctx, t_spr, t_len, 9
+_hd     lda #0
+        sta t_pos
+        sta t_pos+1
+_p      jsr run_case
+        lda el
+        jsr put
+        lda ew
+        jsr put
+        lda d0
+        jsr put
+        lda g1
+        jsr put
+        lda g2
+        jsr put
+        lda g3
+        jsr put
+        lda kind4
+        beq +
+        lda g4
+        jsr put
+        lda g5
+        jsr put
+        lda g6
+        jsr put
++       jsr secinc
+        #at 7, 0
+        lda sct
+        jsr prhex
+        lda #$2f
+        sta (cur),y
+        inc cur
+        lda #SECTAB_LEN
+        jsr prhex
+        inc cur
+        lda t_pos
+        jsr prhex
+        lda t_pos
+        clc
+        adc step
+        sta t_pos
+        cmp l2
+        bcc _p
+        rts
+
+; ================================================================= long scans
+; STASH and SWAP of LONGLEN bytes, covering many bad lines. The payload is
+;   el ew d0 modal len(2) ndev(2)  then ndev * (index(2), gap)
+; where modal is the most common gap between consecutive samples and the list
+; holds every sample whose gap differs from it (FORMAT.md, section type 2).
+long_tab .byte 0,1,0, 0,1,8, 0,2,0, 0,2,8, 2,1,0, 2,1,8, 2,2,0, 2,2,8
+        .byte 1,1,0, 1,1,8, 1,2,0, 1,2,8, $ff
+
+longs   lda #<long_tab
+        sta sp0
+        lda #>long_tab
+        sta sp0+1
+        #at 9, 0
+        #say msg_long
+_n      ldy #0
+        lda (sp0),y
+        cmp #$ff
+        beq _end
+        sta t_mode
+        iny
+        lda (sp0),y
+        sta t_ctx
+        iny
+        lda (sp0),y
+        sta t_spr
+        lda #<LONGLEN
+        sta t_len
+        lda #>LONGLEN
+        sta t_len+1
+        lda #10
+        sta t_pos
+        lda #0
+        sta t_pos+1
+        lda sp0
+        clc
+        adc #3
+        sta sp0
+        bcc +
+        inc sp0+1
++       jsr set_ctx
+        jsr run_case
+        jsr put_long
+        jmp _n
+_end    rts
+msg_long .text "long transfers"
+        .byte 0
+
+put_long
+        #sechdr 2, t_mode, t_ctx, t_spr, t_pos, 1
+        lda t_mode
+        cmp #1
+        bne _samp
+        lda g1              ; FETCH: no samples; the number of wrong bytes goes where modal is
+        sta modal
+        jmp _head
+_samp
+        ; all samples back from the REU
+        lda #<SBUF
+        sta p_c64
+        lda #>SBUF
+        sta p_c64+1
+        lda #<REUA
+        sta p_reu
+        lda #>REUA
+        sta p_reu+1
+        lda #0
+        sta p_reu+2
+        lda t_len
+        sta p_len
+        lda t_len+1
+        sta p_len+1
+        lda #$91
+        sta p_cmd
+        lda #0
+        sta p_ctrl
+        jsr doreu
+        ; histogram of the gaps
+        lda #0
+        tax
+-       sta HIST,x
+        sta HIST+256,x
+        inx
+        bne -
+        jsr gap_start
+_h      ldy #0
+        lda (tp),y
+        iny
+        sec
+        sbc (tp),y
+        tax
+        inc HIST,x
+        bne +
+        inc HIST+256,x
++       jsr gap_next
+        bne _h
+        ; most common gap
+        lda #0
+        sta tmp
+        sta tmp2
+        sta modal
+        tax
+_m      lda HIST+256,x
+        cmp tmp2
+        bcc _nx
+        bne _gt
+        lda HIST,x
+        cmp tmp
+        bcc _nx
+        beq _nx
+_gt     lda HIST,x
+        sta tmp
+        lda HIST+256,x
+        sta tmp2
+        stx modal
+_nx     inx
+        bne _m
+_head   ; payload head
+        lda el16
+        jsr put
+        lda el16+1
+        jsr put
+        lda ew
+        jsr put
+        lda d0
+        jsr put
+        lda modal
+        jsr put
+        lda t_len
+        jsr put
+        lda t_len+1
+        jsr put
+        lda wp
+        sta tq
+        lda wp+1
+        sta tq+1
+        lda #0
+        jsr put
+        jsr put
+        sta ndev
+        sta ndev+1
+        lda t_mode
+        cmp #1
+        bne _dev
+        jmp _patch
+_dev    ; the deviations
+        jsr gap_start
+_d      ldy #0
+        lda (tp),y
+        iny
+        sec
+        sbc (tp),y
+        cmp modal
+        beq _same
+        ldx ndev+1
+        cpx #>500
+        bcs _same
+        pha
+        lda idx
+        jsr put
+        lda idx+1
+        jsr put
+        pla
+        jsr put
+        inc ndev
+        bne _same
+        inc ndev+1
+_same   inc idx
+        bne +
+        inc idx+1
++       jsr gap_next
+        bne _d
+_patch  ; patch ndev and the byte count of the section
+        ldy #0
+        lda ndev
+        sta (tq),y
+        iny
+        lda ndev+1
+        sta (tq),y
+        ; payload length = 9 + 3 * ndev
+        lda ndev
+        sta tmp
+        lda ndev+1
+        sta tmp2
+        asl tmp
+        rol tmp2
+        clc
+        lda tmp
+        adc ndev
+        sta tmp
+        lda tmp2
+        adc ndev+1
+        sta tmp2
+        clc
+        lda tmp
+        adc #9
+        ldy #5
+        sta (secbase),y
+        iny
+        lda tmp2
+        adc #0
+        sta (secbase),y
+        rts
+
+; tp -> SBUF, idx = 1, cnt = number of gaps
+gap_start
+        lda #<SBUF
+        sta tp
+        lda #>SBUF
+        sta tp+1
+        lda #1
+        sta idx
+        lda #0
+        sta idx+1
+        lda t_len
+        sec
+        sbc #1
+        sta cnt
+        lda t_len+1
+        sbc #0
+        sta cnt+1
+        rts
+; next gap, Z set when there is none
+gap_next
+        inc tp
+        bne +
+        inc tp+1
++       lda cnt
+        bne +
+        dec cnt+1
++       dec cnt
+        lda cnt
+        ora cnt+1
+        rts
+idx     = $62            ; 16 bit
+
+; ================================================================= register tests
+; Records of type 3: 16 bytes, record id first (FORMAT.md lists them).
+;   snapshot record: id, st1, st2, $df01..$df0a (10 bytes), aux0, aux1, aux2
+;   data record:     id, 15 data bytes
+; st1 and st2 are two reads of $df00 in a row.
+RTA    = $010050        ; where the register tests keep their REU data
+CB     = SCR+$10        ; 8 bytes: the C64 side of the transfers
+SRC    = SCR+$30        ; 8 bytes: another pattern
+RB     = SCR+$50        ; 16 bytes: read back from the REU
+DB     = SCR+$70        ; 15 bytes: the data record being built
+ASF    = SCR+$90        ; 32 bytes: the registers as found when the program started
+
+poke    .macro src, reu, n
+        #setp \src, \reu, \n, $90, 0
+        jsr doreu
+        .endm
+peek    .macro dst, reu, n
+        #setp \dst, \reu, \n, $91, 0
+        jsr doreu
+        .endm
+
+snap    jsr put
+        lda R_STAT
+        jsr put
+        lda R_STAT
+        jsr put
+        ldx #1
+-       lda R_STAT,x
+        jsr put
+        inx
+        cpx #11
+        bne -
+        lda aux0
+        jsr put
+        lda aux1
+        jsr put
+        lda aux2
+        jsr put
+        lda #0
+        sta aux0
+        sta aux1
+        sta aux2
+        jmp secinc
+
+; record id in A, 15 bytes from DB, then DB is cleared
+datrec  jsr put
+        ldx #0
+-       lda DB,x
+        jsr put
+        lda #0
+        sta DB,x
+        inx
+        cpx #15
+        bne -
+        jmp secinc
+
+todb    .macro src, n, at
+        .for i = 0, i < \n, i += 1
+        lda \src+i
+        sta DB+\at+i
+        .next
+        .endm
+
+mkpat   ldx #7
+-       txa
+        clc
+        adc #$10
+        sta CB,x
+        txa
+        clc
+        adc #$a0
+        sta SRC,x
+        dex
+        bpl -
+        lda #0
+        ldx #14
+-       sta DB,x
+        dex
+        bpl -
+        rts
+
+regtests
+        lda #<irqh
+        sta $fffe
+        lda #>irqh
+        sta $ffff
+        #at 11, 0
+        #say msg_reg
+        #sechdr 3, zer, zer, zer, zer, 16
+        jsr rt_found
+        jsr rt_writeback
+        jsr rt_matrix
+        jsr rt_irq
+        jsr rt_fixed
+        jsr rt_ff00
+        jsr rt_len0
+        jsr rt_wrap
+        jsr rt_io
+        jsr rt_hal
+        rts
+msg_reg .text "register tests"
+        .byte 0
+
+; --- 01, 02: the registers as the program found them
+rt_found
+        ldx #14
+-       lda ASF,x
+        sta DB,x
+        dex
+        bpl -
+        lda #$01
+        jsr datrec
+        ldx #12
+-       lda ASF+15,x
+        sta DB,x
+        dex
+        bpl -
+        lda #$02
+        jmp datrec
+
+asfound ldx #0
+-       lda R_STAT,x
+        sta ASF,x
+        inx
+        cpx #28
+        bne -
+        rts
+
+; --- 11..1a: write four values to each register and read them back
+wb_vals .byte $00,$7f,$55,$2a, $00,$ff,$55,$aa
+rt_writeback
+        lda #1
+        sta sct                 ; register 1..10
+_r      lda #<(wb_vals+4)
+        ldx #>(wb_vals+4)
+        ldy sct
+        cpy #1
+        bne +
+        lda #<wb_vals
+        ldx #>wb_vals
++       sta tp
+        stx tp+1
+        ldy #0
+_v      lda (tp),y
+        ldx sct
+        sta R_STAT,x
+        pha
+        lda R_STAT,x
+        sta tmp                 ; read back
+        pla
+        sta tmp2                ; written
+        tya
+        asl
+        tax
+        lda tmp2
+        sta DB,x
+        lda tmp
+        sta DB+1,x
+        iny
+        cpy #4
+        bne _v
+        lda #$10
+        sta R_CMD
+        lda #0
+        sta R_IRQ
+        sta R_CTRL
+        lda R_STAT
+        lda sct
+        clc
+        adc #$10
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #11
+        bne _r
+        rts
+
+; --- 20..2b / 40..4b: transfer matrix: results after STASH, FETCH, VERIFY, SWAP
+; entries: command, prepare (0 REU = pattern 2, 1 REU = pattern 1, 2 = same but one
+; byte of the C64 side changed), length
+mx_tab  .byte $90,0,5, $b0,0,5, $91,0,5, $b1,0,5
+        .byte $93,1,5, $b3,1,5, $93,2,5, $b3,2,5
+        .byte $92,0,5, $b2,0,5, $90,0,1, $93,1,1
+        .byte $93,3,5, $b3,3,5, $93,4,5, $b3,4,5, $93,3,1, $b3,3,1
+MX_N    = 18
+mm_idx  .byte 0,0,2,0,4         ; prepare 2, 3, 4: the C64 byte that differs
+rt_matrix
+        lda #0
+        sta sct
+_k      jsr mkpat
+        lda sct
+        asl
+        adc sct
+        tax
+        lda mx_tab+1,x
+        bne +
+        #poke SRC, RTA, 8
+        jmp _go
++       #poke CB, RTA, 8
+        lda sct
+        asl
+        adc sct
+        tax
+        lda mx_tab+1,x
+        cmp #2
+        bcc _go
+        tay
+        ldx mm_idx,y
+        lda CB,x
+        eor #$ff
+        sta CB,x
+_go     lda sct
+        asl
+        adc sct
+        tax
+        lda mx_tab,x
+        sta p_cmd
+        lda mx_tab+2,x
+        sta p_len
+        lda #0
+        sta p_len+1
+        sta p_ctrl
+        lda #<CB
+        sta p_c64
+        lda #>CB
+        sta p_c64+1
+        lda #<RTA
+        sta p_reu
+        lda #>RTA
+        sta p_reu+1
+        lda #(RTA >> 16) & $ff
+        sta p_reu+2
+        lda R_STAT
+        jsr doreu
+        lda sct
+        clc
+        adc #$20
+        jsr snap
+        #peek RB, RTA, 7
+        #todb CB, 8, 0
+        #todb RB, 7, 8
+        lda sct
+        clc
+        adc #$40
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #MX_N
+        beq +
+        jmp _k
++       rts
+
+; --- 60..69: interrupt enable and the IRQ  (mask, 0 = STASH done / 1 = VERIFY error)
+irq_tab .byte $00,0, $40,0, $80,0, $c0,0, $a0,0, $80,1, $a0,1, $c0,1, $e0,1, $e0,0
+IRQ_N   = 10
+rt_irq  lda #0
+        sta sct
+_j      jsr mkpat
+        #poke CB, RTA, 8
+        lda sct
+        asl
+        tax
+        lda irq_tab+1,x
+        beq +
+        lda CB+1
+        eor #$ff
+        sta CB+1
++       lda R_STAT
+        lda sct
+        asl
+        tax
+        lda irq_tab,x
+        sta R_IRQ
+        lda irq_tab+1,x
+        beq _st
+        #setp CB, RTA, 4, $93, 0
+        jmp _x
+_st     #setp CB, RTA, 4, $90, 0
+_x      lda #0
+        sta irqcnt
+        sta irqst
+        jsr doreu
+        cli
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        sei
+        lda irqcnt
+        sta aux0
+        lda irqst
+        sta aux1
+        lda sct
+        clc
+        adc #$60
+        jsr snap
+        lda #0
+        sta R_IRQ
+        lda R_STAT
+        inc sct
+        lda sct
+        cmp #IRQ_N
+        beq +
+        jmp _j
++       rts
+
+; --- 70..7f / 80..8f: fixed C64 address, fixed REU address, both
+fx_ctrl .byte $00,$80,$40,$c0
+rt_fixed
+        lda #0
+        sta sct
+_k      jsr mkpat
+        lda sct
+        and #3
+        tax
+        lda fx_ctrl,x
+        sta tmp2
+        lda sct
+        cmp #4
+        bcs _fetch
+        ; STASH 6 bytes into a REU area holding $ee
+        ldx #7
+-       lda #$ee
+        sta SRC,x
+        dex
+        bpl -
+        #poke SRC, RTA, 8
+        #setp CB, RTA, 6, $90, 0
+        jmp _run
+_fetch  #poke SRC, RTA, 8
+        ldx #7
+-       lda #$ee
+        sta CB,x
+        dex
+        bpl -
+        #setp CB, RTA, 6, $91, 0
+_run    lda tmp2
+        sta p_ctrl
+        lda R_STAT
+        jsr doreu
+        lda sct
+        clc
+        adc #$70
+        jsr snap
+        lda sct
+        cmp #4
+        bcs _f
+        #peek RB, RTA, 8
+        #todb RB, 8, 0
+        jmp _rec
+_f      #todb CB, 8, 0
+_rec    lda sct
+        clc
+        adc #$80
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #8
+        beq +
+        jmp _k
++       rts
+
+; --- 90..95 / a0..a5: the $ff00 trigger  (a pending FETCH, then one access)
+ff_ins  .byte $ea,$ea,$ea
+        .byte $ad,$00,$ff       ; lda $ff00: a read
+        .byte $8d,$01,$ff       ; sta $ff01: another address
+        .byte $8d,$00,$ff       ; sta $ff00
+        .byte $ee,$00,$ff       ; inc $ff00: read, write, write
+        .byte $0e,$00,$ff       ; asl $ff00: read, write, write
+FF_N    = 6
+rt_ff00 lda #0
+        sta sct
+_j      jsr mkpat
+        #poke SRC, RTA, 8
+        ldx #7
+-       lda #$ee
+        sta CB,x
+        dex
+        bpl -
+        #setp CB, RTA, 4, $81, 0   ; $81: FETCH, execute on the write of $ff00
+        jsr setregs
+        lda sct
+        asl
+        adc sct
+        tax
+        lda ff_ins,x
+        sta _act
+        lda ff_ins+1,x
+        sta _act+1
+        lda ff_ins+2,x
+        sta _act+2
+        lda R_STAT
+        lda #$81
+        sta R_CMD
+_act    nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda sct
+        clc
+        adc #$90
+        jsr snap
+        #todb CB, 8, 0
+        lda sct
+        clc
+        adc #$a0
+        jsr datrec
+        lda #$10            ; cancel what may still be pending
+        sta R_CMD
+        inc sct
+        lda sct
+        cmp #FF_N
+        beq +
+        jmp _j
++       rts
+
+; --- b0, b1: length 0 is 65536 bytes (FETCH to a fixed C64 address, both CIA2
+; timers cascaded count the cycles it takes)
+rt_len0 jsr mkpat
+        #poke SRC, $000000, 8
+        lda #0
+        sta $dd0e
+        sta $dd0f
+        lda #$ff
+        sta $dd04
+        sta $dd05
+        sta $dd06
+        sta $dd07
+        #setp CB, $000000, 0, $91, $80
+        jsr setregs
+        lda R_STAT
+        lda #$f0            ; the transfer meets the same bad lines whatever came before
+-       cmp $d012
+        bne -
+        lda #$51            ; timer B counts underflows of timer A
+        sta $dd0f
+        lda #$11
+        sta $dd0e
+        lda #$91
+        sta R_CMD
+        lda $dd07
+        sta DB
+        lda $dd06
+        sta DB+1
+        lda $dd05
+        sta DB+2
+        lda $dd04
+        sta DB+3
+        lda $dd07
+        sta DB+4
+        lda $dd06
+        sta DB+5
+        lda #0
+        sta $dd0e
+        sta $dd0f
+        lda #$b0
+        jsr datrec
+        lda #$b1
+        jmp snap
+
+; --- c0..c9: wraps: end of C64 memory, end of a REU bank, end of the REU
+pokeb   .macro src, reu, n
+        #setp \src, \reu, \n, $90, 0
+        lda tmp2
+        sta p_reu+2
+        jsr doreu
+        .endm
+peekb   .macro dst, reu, n
+        #setp \dst, \reu, \n, $91, 0
+        lda tmp2
+        sta p_reu+2
+        jsr doreu
+        .endm
+
+rt_wrap jsr mkpat
+        ; c0/c1: STASH 4 bytes from $fffe, RAM visible
+        lda #$aa            ; the vector is not data of the machine
+        sta $fffe
+        lda #$55
+        sta $ffff
+        #setp $fffe, $010070, 4, $90, 0
+        lda R_STAT
+        jsr doreu
+        lda #$c1
+        jsr snap
+        #peek RB, $010070, 4
+        #todb RB, 4, 0
+        lda #$c0
+        jsr datrec
+        ; c2/c3: the same with the kernal ROM visible
+        lda #$37
+        sta $01
+        #setp $fffe, $010070, 4, $90, 0
+        lda R_STAT
+        jsr doreu
+        lda #$35
+        sta $01
+        lda #$c3
+        jsr snap
+        #peek RB, $010070, 4
+        #todb RB, 4, 0
+        lda #$c2
+        jsr datrec
+        ; c4/c5: FETCH 4 bytes to $fffe: $11 $22 and the processor port values
+        lda #$11
+        sta SRC
+        lda #$22
+        sta SRC+1
+        lda #$2f
+        sta SRC+2
+        lda #$37            ; if DMA reached the CPU port, $01 would change to this
+        sta SRC+3
+        #poke SRC, $010070, 4
+        #setp $fffe, $010070, 4, $91, 0
+        lda R_STAT
+        jsr doreu
+        lda #$c5
+        jsr snap
+        lda $fffe
+        sta DB
+        lda $ffff
+        sta DB+1
+        lda $00
+        sta DB+2
+        lda $01
+        sta DB+3
+        lda #$c4
+        jsr datrec
+        ; ca: STASH the 4 bytes back: a DMA access to $0000/$0001 reaches the RAM
+        ; there, which no CPU access can see
+        #setp $fffe, $010078, 4, $90, 0
+        jsr doreu
+        #peek RB, $010078, 4
+        #todb RB, 4, 0
+        lda #$ca
+        jsr datrec
+        lda #$35            ; whatever the DMA did to the port, put it back
+        sta $01
+        lda #<irqh
+        sta $fffe
+        lda #>irqh
+        sta $ffff
+        ; c6..c9: STASH 4 bytes across the end of bank 0, then of the last bank
+        lda #0
+        sta sct
+_b      ldx #7
+-       lda #$ee
+        sta SRC,x
+        dex
+        bpl -
+        lda sct
+        jsr bankn
+        sta tmp2
+        #pokeb SRC, $00fff8, 8
+        #poke SRC, $000000, 8
+        #poke SRC, $010000, 8
+        #pokeb SRC, $000000, 8
+        jsr mkpat
+        #setp CB, $00fffe, 4, $90, 0
+        lda tmp2
+        sta p_reu+2
+        lda R_STAT
+        jsr doreu
+        lda sct
+        asl
+        clc
+        adc #$c7
+        jsr snap
+        #peekb RB, $00fffe, 2
+        #peek RB+2, $000000, 2
+        #peek RB+4, $010000, 2
+        #peekb RB+6, $000000, 2
+        #todb RB, 8, 0
+        lda sct
+        asl
+        clc
+        adc #$c6
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #2
+        beq +
+        jmp _b
++       rts
+; the bank under test: A = 0 gives bank 0, A = 1 the last bank of the REU
+bankn   cmp #0
+        bne +
+        rts
++       lda reuflag
+        beq +
+        lda #$ff
+        rts
++       lda reubanks
+        sec
+        sbc #1
+        rts
+
+; --- e0..e5: the half autoload bug. After a transfer the address and length
+; registers count; a write to one half of such a register takes the other half
+; from the value programmed before, not from the counter.
+hal_tab .byte R_C64-$df00, $40, R_C64+1-$df00, $40, R_REU-$df00, $40, R_REU+1-$df00, $40
+        .byte R_LEN-$df00, $09, R_LEN+1-$df00, $09
+rt_hal  lda #0
+        sta sct
+_h      jsr mkpat
+        #setp $23fe, $0150fe, $0105, $90, 0
+        lda R_STAT
+        jsr doreu
+        lda sct
+        asl
+        tax
+        lda hal_tab,x
+        sta tmp
+        lda hal_tab+1,x
+        ldx tmp
+        sta $df00,x
+        stx DB
+        sta DB+1
+        ldx #0
+-       lda R_C64,x
+        sta DB+2,x
+        inx
+        cpx #7
+        bne -
+        lda sct
+        clc
+        adc #$e0
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #6
+        bne _h
+        rts
+
+; --- d0..d4: DMA to and from I/O against the RAM under it, depending on $01
+rt_io   jsr mkpat
+        lda #$34
+        sta $01
+        lda #$a1
+        sta $d000
+        lda #$a2
+        sta $d001
+        lda #$a3
+        sta $d002
+        lda #$a4
+        sta $d003
+        lda #$35
+        sta $01
+        ; d0..d2: STASH 4 bytes from $d000 with $01 = $35, $34, $33
+        lda #0
+        sta sct
+_s      ldx sct
+        lda io_01,x
+        sta tmp2
+        #setp $d000, $010070, 4, $80, 0
+        jsr go_ff00
+        #peek RB, $010070, 4
+        #todb RB, 4, 0
+        lda sct
+        clc
+        adc #$d0
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #3
+        beq +
+        jmp _s
++        ; d3, d4: FETCH $b1..$b4 resp. $c1..$c4 to $d000 with $01 = $35, $34, then
+        ; read the I/O registers and the RAM below with the CPU
+_f      lda #$b1
+        ldx sct
+        cpx #3
+        beq +
+        lda #$c1
++       ldx #0
+-       sta SRC,x
+        clc
+        adc #1
+        inx
+        cpx #4
+        bne -
+        #poke SRC, $010070, 4
+        ldx sct
+        lda io_01,x
+        sta tmp2
+        #setp $d000, $010070, 4, $81, 0
+        jsr go_ff00
+        ldx #3
+-       lda $d000,x
+        sta DB,x
+        dex
+        bpl -
+        lda #$34
+        sta $01
+        ldx #3
+-       lda $d000,x
+        sta DB+4,x
+        dex
+        bpl -
+        lda #$35
+        sta $01
+        jsr init_vic
+        lda sct
+        clc
+        adc #$d0
+        jsr datrec
+        inc sct
+        lda sct
+        cmp #5
+        beq +
+        jmp _f
++       rts
+io_01   .byte $35,$34,$33,$35,$34
+; arm the command (p_cmd has bit 4 clear), set $01 to tmp2 and start the transfer
+; with a write to $ff00: with I/O hidden the REU registers cannot be reached
+go_ff00 jsr setregs
+        lda p_cmd
+        sta R_CMD
+        lda R_STAT
+        lda tmp2
+        sta $01
+        sta $ff00
+        lda #$35
+        sta $01
+        rts
+
+; ================================================================= finish
+; end marker, screen, optional save
+finish  lda unstable
+        ora syncerr
+        sta REC+7
+        lda retries
+        sta REC+12
+        lda retries+1
+        sta REC+13
+        lda #$ff
+        jsr put
+        lda #0
+        ldx #7
+-       jsr put
+        dex
+        bne -
+        lda #$1b
+        sta $d011
+        lda #0
+        sta $d015
+        #at 14, 0
+        #say msg_done
+        #at 16, 0
+        #say msg_press
+        lda wp
+        sta RECPTR
+        lda wp+1
+        sta RECPTR+1
+        lda #$a5
+        sta FINFLAG
+_k      lda #$fd
+        sta $dc00
+        lda $dc01
+        and #$20
+        beq save_recording
+        lda #0
+        sta $dc00
+        lda $dc01
+        cmp #$ff
+        beq _k
+        jmp finish_exit
+save_recording lda #$36            ; kernal on, BASIC off: SAVE reads the RAM under BASIC too
+        sta $01
+        lda #1
+        ldx #8
+        ldy #0
+        jsr $ffba
+        lda #fname_end-fname
+        ldx #<fname
+        ldy #>fname
+        jsr $ffbd
+        lda #<REC
+        sta $fb
+        lda #>REC
+        sta $fc
+        lda #$fb
+        ldx wp
+        ldy wp+1
+        jsr $ffd8
+        php
+        jsr $ffb7           ; READST
+        sta tmp
+        plp
+        lda #$35
+        sta $01
+        #at 18, 0
+        bcs _bad
+        lda tmp
+        and #$bf
+        bne _bad
+        #say msg_saved
+        jmp finish_exit
+_bad    #say msg_failed
+        lda tmp
+        jsr prhex
+        jsr wait_key
+finish_exit   lda #$37
+        sta $01
+        lda #$7f
+        sta $dd0d
+        lda #$25
+        sta $dc04
+        lda #$40
+        sta $dc05
+        lda #$81
+        sta $dc0d
+        lda #1
+        sta $dc0e
+        lda #$ff
+        sta $dc00
+        cli
+        rts
+fname   .byte $40,$30,$3a,$52,$45,$55,$52,$45,$43   ; "@0:REUREC" replaces an old file
+fname_end
+wait_key
+-       lda #0
+        sta $dc00
+        lda $dc01
+        cmp #$ff
+        bne -               ; wait until no key is down
+-       lda $dc01
+        cmp #$ff
+        beq -
+        rts
+msg_saved .text "saved as reurec on device 8"
+        .byte 0
+msg_failed .text "save failed, status $"
+        .byte 0
+msg_done .text "recording complete"
+        .byte 0
+msg_press .text "s = save to device 8, other key = end"
+        .byte 0
