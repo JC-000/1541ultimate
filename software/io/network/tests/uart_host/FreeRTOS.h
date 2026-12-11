@@ -18,6 +18,9 @@ typedef void *QueueHandle_t;
 
 QueueHandle_t xQueueCreate(UBaseType_t len, UBaseType_t size);
 BaseType_t xQueueGenericReset(QueueHandle_t q, BaseType_t newQueue);
+// ClearRxBuffer suspends the scheduler around the reset of the pool; nothing else runs in these tests
+static inline void vTaskSuspendAll(void) {}
+static inline BaseType_t xTaskResumeAll(void) { return pdTRUE; }
 BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks);
 BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *woken);
 BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t ticks);

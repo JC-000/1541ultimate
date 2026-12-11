@@ -13,7 +13,7 @@ SEND_ALL_RED := $(OUTPUT_DIR)/sendAllTestLegacy
 NETWORK_TARGET_TEST := $(OUTPUT_DIR)/networkTargetTest
 TCP_BACKLOG_TEST := $(OUTPUT_DIR)/tcpBacklogTest
 TCP_BACKLOG_RED := $(OUTPUT_DIR)/tcpBacklogTestOff
-NETWORK_TARGET_SRC := ../network_target.cc
+NETWORK_TARGET_SRC := ../network_target.cc ../network_target_tls.cc
 # One case of the test, by name, for udp_mutants.py; empty runs them all.
 NETWORK_TARGET_CASE :=
 # The sanitizers; udp_mutants.py turns them off, so that a mutant dies of a failed check, not of a crash.
@@ -22,7 +22,7 @@ NETWORK_TARGET_SAN := -fsanitize=address,undefined
 # lwip/opt.h is the stand-in in target3_host (listed first); the real lwip/prot/iana.h supplies the port numbers.
 NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/network_interface.h -Itarget3_host -I../../command_interface/tests/host_uci \
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
-	-DU64=2 -I../../wifi -I../../../u64ctrl/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
+	-DU64=2 -DNET_TLS=0 -I../../wifi -I../../../u64ctrl/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
 	-I../../../lwip/src/include $(NETWORK_TARGET_SAN)
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy

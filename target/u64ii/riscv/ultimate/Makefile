@@ -160,6 +160,7 @@ SRCS_CC	 =  u64ii_init.cc \
 			command_intf.cc \
 			dos.cc \
 			network_target.cc \
+			network_target_tls.cc \
 			control_target.cc \
 			filetype_tap.cc \
 			socket_stream.cc \
@@ -208,6 +209,7 @@ SRCS_CC	 =  u64ii_init.cc \
 			wifi_cmd.cc \
 			wifi_random.cc \
 			wifi_get_random.cc \
+			wifi_tls.cc \
 			wifi.cc \
 			sntp_time.cc \
 			$(PRJ).cc

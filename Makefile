@@ -100,6 +100,7 @@ host_tests:
 	@$(MAKE) -C target/pc/linux/dhcp test
 	@$(MAKE) -C target/pc/linux/confighook test
 	@$(MAKE) -C target/pc/linux/ucitargets test
+	@$(MAKE) -C target/pc/linux/wifitls test
 	@$(MAKE) -C target/pc/linux/httpdbody test
 	@$(MAKE) -C software/io/acia/tests
 	@$(MAKE) -C software/userinterface/tests

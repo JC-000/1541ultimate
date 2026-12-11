@@ -16,7 +16,10 @@
 #include <stdio.h>
 #if U64 == 2
 #include "wifi_random.h"
+#include "wifi_call.h"
 #endif
+#include <stddef.h>
+#include <string.h>
 
 NetworkTarget net(3);
 
@@ -68,6 +71,9 @@ NetworkTarget::NetworkTarget(int id)
     quick_message.message = quick_bytes;
     socket_count = 0;
     discard_read_reply();
+#if NET_TLS
+    tls_init();
+#endif
     memset(jobs, 0, sizeof(jobs));
     job = NULL;
     queue = NULL;
@@ -105,6 +111,12 @@ bool NetworkTarget :: is_quick(Message *command)
 void NetworkTarget :: answer_quick(Message *command, Message **reply, Message **status)
 {
     NetworkInterface *interface;
+
+#if NET_TLS
+    // Every command counts as one for the TLS rules, and the TLS state belongs to the worker:
+    // this one leaves word for it (tls_before_command).
+    tls_quick_seen = true;
+#endif
 
     switch(command->message[1]) {
         case NET_CMD_IDENTIFY:
@@ -270,6 +282,10 @@ void NetworkTarget :: cancel_job(void)
     }
     portEXIT_CRITICAL();
     job = NULL;
+#if NET_TLS
+    // A call that waits for the module asks its cancel function now, instead of when its wait ends
+    wifi_wake(worker);
+#endif
     if (wake) {
         wake_worker();
     }
@@ -302,6 +318,10 @@ void NetworkTarget :: worker_task(void *a)
             t->execute(&j->command, &j->reply, &j->status);
             j->opened = t->opened_socket;
             t->cancel = NULL;
+        } else {
+#if NET_TLS
+            t->tls_quick_seen = true; // it was a command all the same
+#endif
         }
         t->close_sockets_after_reset();
         portENTER_CRITICAL();
@@ -342,6 +362,9 @@ void NetworkTarget :: close_sockets_after_reset(void)
     uint32_t seen = resets;
     if (seen != resets_closed) {
         close_all_sockets();
+#if NET_TLS
+        tls_reset();
+#endif
         resets_closed = seen;
     }
 }
@@ -356,6 +379,10 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
     // one. Dropping it here as well means no path into this target can hand a
     // client bytes left over from an earlier read.
     discard_read_reply();
+
+#if NET_TLS
+    tls_before_command(command);
+#endif
 
     switch(command->message[1]) {
         case NET_CMD_SET_IPADDR:
@@ -469,6 +496,21 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
                 break;
             }
             get_random(command, reply, status);
+            break;
+        case NET_CMD_OPEN_TLS:
+            open_tls(command, reply, status);
+            break;
+        case NET_CMD_TLS_TRUST_CA:
+            trust_ca(command, reply, status);
+            break;
+        case NET_CMD_TLS_INFO:
+            tls_info(command, reply, status);
+            break;
+        case NET_CMD_START_TLS:
+            start_tls(command, reply, status);
+            break;
+        case NET_CMD_TLS_RELEASE:
+            tls_release(command, reply, status);
             break;
         default:
             *reply  = &c_message_empty;
@@ -587,6 +629,14 @@ void NetworkTarget :: read_socket(Message *command, Message **reply, Message **s
 	uint8_t socketnr = command->message[2];
 	uint32_t length = ((uint32_t)command->message[3]) | (((uint32_t)command->message[4]) << 8);
 
+#if NET_TLS
+    TlsSocket *session = tls_find(socketnr);
+    if (session) {
+        tls_read(session, length, reply, status);
+        return;
+    }
+#endif
+
     // A complete unfragmented IPv4 UDP datagram is the most this command can
     // ever return, so that is what it accepts. Anything larger cannot arrive.
     if (length > NET_MAX_SOCKET_READ) {
@@ -704,6 +754,13 @@ void NetworkTarget :: write_socket(Message *command, Message **reply, Message **
 
     int length = command->length - 3;
     int ret;
+#if NET_TLS
+    TlsSocket *session = (command->length >= 3) ? tls_find(socketnr) : NULL;
+    if (session) {
+        tls_write(session, src, length, reply, status);
+        return;
+    }
+#endif
     if (is_receive_only(socketnr)) {
         // Remote 0.0.0.0 only filters what the socket receives. Sending to it
         // would put a broadcast frame addressed to 0.0.0.0 on the wire.
@@ -764,6 +821,16 @@ void NetworkTarget :: close_socket(Message *command, Message **reply, Message **
 {
     uint8_t socketnr = command->message[2];
     int result = -1;
+#if NET_TLS
+    // Always OK: the session goes, whatever state it is in.
+    TlsSocket *session = tls_find(socketnr);
+    if (session) {
+        tls_close_entry(session, true);
+        *reply = &c_message_empty;
+        *status = &c_status_ok;
+        return;
+    }
+#endif
     if (owns_socket(socketnr)) {
         untrack_socket(socketnr);
         result = close_after_slices(socketnr);
@@ -1081,6 +1148,9 @@ void NetworkTarget :: c64_reset(void)
 {
     cancel_job();
     resets++;
+#if NET_TLS
+    wifi_wake(worker); // the count is what the call asks for, so it is woken again after it
+#endif
     wake_worker();
 }
 
