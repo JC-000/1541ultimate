@@ -110,7 +110,7 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 | 1 | maximum sessions, 2 |
 | 2 | table entries in use, including failed ones not yet closed |
 | 3 | trust modes: bit 0 BUNDLE, bit 1 CUSTOM, bit 2 PIN (always `07`) |
-| 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time (the Ultimate's clock is not before 2025-01-01, whether SNTP or a hand set it, or the module has a time of its own while bit 0); the record does not say which; bit 3 custom CA LOADED |
+| 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time: the Ultimate has a plausible time to offer (its SNTP time or its clock, at or after 2025-01-01), or the module has a time of its own (while bit 0). It does not promise that BUNDLE and CUSTOM will validate: the module takes the Ultimate's time only if it is later than its build date, else the open answers 92. The record does not say which source; bit 3 custom CA LOADED |
 | 5 | versions: bit 0 TLS 1.2, bit 1 TLS 1.3 (always `03`) |
 | 6 | module major version (0 with no module) |
 | 7..8 | module minor version (LE). 0 while no module application is detected, and on builds without TLS |
@@ -269,13 +269,17 @@ There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so
 Where the certificate dates' time comes from, in this order:
 
 1. The module's own SNTP time, when it has one.
-2. The Ultimate's clock, sent with the open, when it is at or after 2025-01-01. This is the clock the user sees: SNTP sets
-   it when a time server answers, and a date set by hand (the menu, or UCI DOS SET_TIME) stands when none does. A clock
-   set by hand to a wrong but plausible date is therefore trusted for certificate dates when no network time is
-   available. A clock that was never set, or set before 2025-01-01, sends nothing.
-3. Otherwise 92. PIN needs no time.
+2. The Ultimate's own SNTP time, when it has one: sent with the open. A program can move the Ultimate's clock (UCI DOS
+   SET_TIME), but not this time, so it cannot make a later session accept an expired certificate.
+3. Otherwise the Ultimate's clock, sent with the open when it is at or after 2025-01-01. A date set by hand (UCI DOS
+   SET_TIME) stands in for SNTP when no time server is reachable; a clock set to a wrong but plausible date is therefore
+   trusted for certificate dates when no network time is available. A clock that was never set, or set before
+   2025-01-01, sends nothing. The module accepts the Ultimate's time only if it is later than the module's own build
+   date; a hand-set date between 2025-01-01 and that date is sent but refused, and the open answers 92.
+4. Otherwise 92. PIN needs no time.
 
-SNTP correcting the clock later takes effect with the next session.
+SNTP correcting the clock later takes effect with the next session. The clock is shown and set in the configured
+time zone, whether or not "SNTP Enable" is on.
 
 | Flag | Meaning |
 |---|---|

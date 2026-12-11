@@ -53,6 +53,7 @@ void NetworkConfig :: init()
     cfg->find_item(CFG_NETWORK_NTP_ZONE)->setListOrder(zone_order);
     // Network status starts SNTP once an interface is usable.
     cfg->set_effectuated();
+    apply_timezone(); // also with SNTP off and no network: a clock set by hand is in this zone
 }
 
 void NetworkConfig :: list_unique_id_choices(ConfigItem *it, IndexedList<char *>& strings)

@@ -14,6 +14,7 @@
 #include "lwip/tcpip.h"
 #include "command_intf.h"
 #include "rtc.h"
+#include "sntp_time.h"
 
 uint32_t world_tick;
 uint32_t world_reset_at;
@@ -30,6 +31,7 @@ int world_dns_late_writes;
 int world_lock_depth;
 int world_lock_bad;
 FakeModule world_module;
+uint32_t world_sntp;
 uint32_t world_clock;
 
 CommandInterface cmd_if;
@@ -165,6 +167,7 @@ void world_reset(void)
     m.generation = 7;
     m.entropy = true;
     m.module_time = true;
+    m.build_time = 1785000000u; // 2026-07-25
     m.open_result = -1;
     m.hello_size = 300;
     m.version = 0x0304;
@@ -177,6 +180,7 @@ void world_reset(void)
     m.stats_result = -1;
     m.close_result = -1;
     m.in_cap = 18000; // mbedTLS reads a whole record, up to 16 KB
+    world_sntp = 0;
     world_clock = 1790000000u; // 2026
 }
 
@@ -225,6 +229,11 @@ void vTaskDelay(TickType_t ticks)
 bool CommandInterface :: reset_pending(void)
 {
     return false;
+}
+
+uint32_t sntp_utc_now(void)
+{
+    return world_sntp;
 }
 
 Rtc rtc;
@@ -770,7 +779,9 @@ int wifi_tls_open(const wifi_tls_open_t *open, uint32_t timeout_ms, const wifi_t
         *reason = WIFI_TLS_REASON_NO_ENTROPY;
         return WIFI_TLS_REFUSED;
     }
-    if ((open->trust != WIFI_TLS_TRUST_PIN) && !m.module_time && (open->time_source == WIFI_TLS_TIME_NONE)) {
+    // The module takes the Ultimate's time only if it is later than the module's own build date (tls_set_clock)
+    bool offered_time = (open->time_source != WIFI_TLS_TIME_NONE) && (open->unix_time > m.build_time);
+    if ((open->trust != WIFI_TLS_TRUST_PIN) && !m.module_time && !offered_time) {
         *esp_err = WIFI_TLS_ESP_INVALID_STATE;
         *reason = WIFI_TLS_REASON_NO_TIME;
         return WIFI_TLS_REFUSED;

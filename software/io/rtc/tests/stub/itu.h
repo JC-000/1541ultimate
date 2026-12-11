@@ -1,0 +1,2 @@
+#define ENTER_SAFE_SECTION
+#define LEAVE_SAFE_SECTION

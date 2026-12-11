@@ -20,6 +20,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "rtc.h"
+#include "sntp_time.h"
 #include "wifi_tls.h"
 #endif
 
@@ -71,14 +72,21 @@ extern Message c_status_no_entropy; // network_target.cc: GET_RANDOM answers the
                                    // TCP_SLOW_INTERVAL = 2 x 500 ms, so such a close ends 0.5 to 1.5 s after it began
 #define TLS_EARLIEST_TIME     1735689600u // 2025-01-01: a clock before this has not been set to the date
 
-// The Ultimate's contribution to a session's certificate dates: its CLOCK, as UTC seconds, or 0 when the clock is
-// below the floor (never set, or set by hand to a date that cannot be right). The clock is the time the user sees and
-// can set: SNTP corrects it when a time server answers (sntp_time_received), and a date set by hand through the menu
-// or UCI DOS SET_TIME stands when none does. So a clock set by hand to a wrong but plausible date is trusted for
-// certificate dates when no network time is available. The module still prefers its own SNTP time (TLS_TIME_SNTP).
+// The Ultimate's contribution to a session's certificate dates, as UTC seconds, or 0 for none. In this order:
+//  1. Its own SNTP time, when it has one (sntp_utc_now() at or after the floor): a program can move the clock with
+//     UCI DOS SET_TIME, but not this, so it cannot make a later session accept an expired certificate.
+//  2. Otherwise its CLOCK (rtc.get_time_utc()) at or after the floor: the time the user sees, which a date set by
+//     hand through UCI DOS SET_TIME stands in for when no time server is reachable. A clock set to a wrong but
+//     plausible date is therefore trusted for certificate dates when no network time is available.
+//  3. Otherwise none, and the module answers 92 unless it has an SNTP time of its own (TLS_TIME_SNTP, which it prefers
+//     to anything sent). The module also refuses a time earlier than its own build date.
 static uint32_t tls_clock_utc(void)
 {
-    uint32_t now = rtc.get_time_utc();
+    uint32_t now = sntp_utc_now();
+    if (now >= TLS_EARLIEST_TIME) {
+        return now;
+    }
+    now = rtc.get_time_utc();
     return (now >= TLS_EARLIEST_TIME) ? now : 0;
 }
 

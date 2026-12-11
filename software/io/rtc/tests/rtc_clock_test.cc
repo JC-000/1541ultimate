@@ -1,6 +1,6 @@
 // Host test of the clock the TLS sockets send to the module: the real rtc_dummy.cc (the Elite II / C64 Ultimate clock
 // driver) over a fake seconds counter. get_time_utc() has to be UTC whatever the zone and the season: a clock set by
-// SNTP (set_time_utc) and read back, and the wall-clock fields the menu shows.
+// SNTP (set_time_utc) and read back, and the wall-clock fields the display shows.
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,7 +74,7 @@ static void zone(const char *posix, const char *name, int winter_hour, int summe
     check(clock.get_time_utc() == july, "15 July: get_time_utc is the UTC the clock was set to");
     clock.get_time(y, M, D, wd, h, m, s);
     check(h == summer_hour, "15 July: the wall clock shows %d:00 (got %d)", summer_hour, h);
-    // The date set by hand through the menu (wall clock fields in the zone), a Thursday in January and a Wednesday in July
+    // The date set by hand through UCI DOS SET_TIME (wall clock fields in the zone), a Thursday in January and a Wednesday in July
     by_hand(clock, 2026, 1, 15, 4, winter_hour, january, "15 January");
     by_hand(clock, 2026, 7, 15, 3, summer_hour, july, "15 July");
     fake_rtc_seconds = 0;

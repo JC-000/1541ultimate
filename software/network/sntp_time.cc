@@ -41,16 +41,23 @@ uint32_t sntp_utc_now(void)
     return seconds + (xTaskGetTickCount() - tick) / configTICK_RATE_HZ;
 }
 
-void start_sntp(void)
+// The configured zone, whether or not SNTP runs: the clock is shown in it and set in it (Rtc::set_time converts the
+// wall-clock fields the user gives with mktime), so a clock set by hand is UTC only if the zone is applied.
+void apply_timezone(void)
 {
-    sntp_stop();
-    if (networkConfig.cfg->get_value(CFG_NETWORK_NTP_EN) == 0) {
-        return;
-    }
     const char *timezone = networkConfig.get_posix_timezone();
     printf("Setting timezone: %s\n", timezone);
     setenv("TZ", timezone, 1);
     tzset();
+}
+
+void start_sntp(void)
+{
+    sntp_stop();
+    apply_timezone();
+    if (networkConfig.cfg->get_value(CFG_NETWORK_NTP_EN) == 0) {
+        return;
+    }
     sntp_setservername(0, networkConfig.cfg->get_string(CFG_NETWORK_NTP_SRV1));
     sntp_setservername(1, networkConfig.cfg->get_string(CFG_NETWORK_NTP_SRV2));
     sntp_setservername(2, networkConfig.cfg->get_string(CFG_NETWORK_NTP_SRV3));

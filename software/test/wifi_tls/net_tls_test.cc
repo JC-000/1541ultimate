@@ -2354,50 +2354,81 @@ static RpcCall *last_open_call(void)
 
 static void test_clock(void)
 {
-    printf("Time: the Ultimate sends its clock (SNTP or set by hand), at or above the 2025-01-01 floor\n");
+    printf("Time: the Ultimate sends its SNTP time, else its clock (set by hand), at or above the 2025-01-01 floor\n");
     const uint32_t floor = 1735689600u; // 2025-01-01
-    struct { uint32_t clock; bool sent; const char *what; } cases[] = {
-        { 0, false, "never set (0)" },
-        { 946684800u, false, "reset to the year 2000" },
-        { 1700000000u, false, "set by hand to a past date before the floor (2023)" },
-        { floor - 1, false, "one second below the floor" },
-        { floor, true, "exactly at the floor" },
-        { 1790000000u, true, "a plausible date (2026), however it was set" },
-        { 1900000000u, true, "a wrong but plausible date, set by hand: used" },
+    // offered: the Ultimate sends it (INFO bit 2); accepted: the module takes it (later than its build date, 1785000000)
+    struct { uint32_t clock; bool offered; bool accepted; const char *what; } cases[] = {
+        { 0, false, false, "never set (0)" },
+        { 946684800u, false, false, "reset to the year 2000" },
+        { 1700000000u, false, false, "set by hand to a past date before the floor (2023)" },
+        { floor - 1, false, false, "one second below the floor" },
+        { floor, true, false, "exactly at the floor: offered, but before the module's build date" },
+        { 1760000000u, true, false, "between the floor and the module's build date" },
+        { 1790000000u, true, true, "a plausible date (2026), however it was set" },
+        { 1900000000u, true, true, "a wrong but plausible date, set by hand: used" },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fresh();
         world_module.module_time = false; // the module has no SNTP time of its own
+        world_sntp = 0;                   // and neither has the Ultimate: only the clock
         world_clock = cases[i].clock;
         Res r = info(0xFF);
-        check(r.data.size() == 16 && (((r.data[4] & 0x04) != 0) == cases[i].sent),
-              "clock %s: the time bit of INFO is %s", cases[i].what, cases[i].sent ? "set" : "clear");
+        check(r.data.size() == 16 && (((r.data[4] & 0x04) != 0) == cases[i].offered),
+              "clock %s: the time bit of INFO is %s", cases[i].what, cases[i].offered ? "set" : "clear");
         world_module.calls.clear();
         r = run(open_cmd(0, 0, "example.com"));
         RpcCall *o = last_open_call();
-        if (cases[i].sent) {
-            check(o && o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == cases[i].clock && r.status == "00,OK",
-                  "clock %s: sent with the open, and BUNDLE validates", cases[i].what);
+        if (cases[i].offered) {
+            check(o && o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == cases[i].clock,
+                  "clock %s: sent with the open", cases[i].what);
         } else {
-            check(o && o->open.time_source == WIFI_TLS_TIME_NONE && o->open.unix_time == 0 && r.status == "92,NO TRUSTED TIME",
-                  "clock %s: no time is sent, BUNDLE answers 92", cases[i].what);
+            check(o && o->open.time_source == WIFI_TLS_TIME_NONE && o->open.unix_time == 0, "clock %s: no time is sent",
+                  cases[i].what);
         }
+        check(r.status == (cases[i].accepted ? "00,OK" : "92,NO TRUSTED TIME"), "clock %s: BUNDLE answers %s (got %s)",
+              cases[i].what, cases[i].accepted ? "00" : "92", r.status.c_str());
     }
+    // With an SNTP time the clock does not matter: a program moving it back (UCI DOS SET_TIME) changes nothing
+    struct { uint32_t sntp; uint32_t clock; const char *what; } both[] = {
+        { 1790000500u, 1760000000u, "the clock moved back to a plausible date" },
+        { 1790000500u, 0, "the clock reset to 0" },
+        { 1790000500u, 1900000000u, "the clock moved forward" },
+    };
+    for (size_t i = 0; i < sizeof(both) / sizeof(both[0]); i++) {
+        fresh();
+        world_module.module_time = false;
+        world_sntp = both[i].sntp;
+        world_clock = both[i].clock;
+        world_module.calls.clear();
+        Res r = run(open_cmd(0, 0, "example.com"));
+        RpcCall *o = last_open_call();
+        check(r.status == "00,OK" && o && o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == both[i].sntp,
+              "SNTP time present, %s: the SNTP time is what is sent", both[i].what);
+    }
+    // An SNTP value below the floor is no time: the clock is used
+    fresh();
+    world_module.module_time = false;
+    world_sntp = 5;
+    world_clock = 1790000000u;
+    world_module.calls.clear();
+    Res r = run(open_cmd(0, 0, "example.com"));
+    RpcCall *o = last_open_call();
+    check(r.status == "00,OK" && o && o->open.unix_time == 1790000000u, "SNTP value below the floor: the clock is sent");
     // SNTP corrects the clock later: the next session carries the new value
     fresh();
     world_module.module_time = false;
+    world_sntp = 0;
     world_clock = 0;
     check(run(open_cmd(0, 0, "example.com")).status == "92,NO TRUSTED TIME", "clock: before it is set, 92");
     world_clock = 1790000123u;
     world_module.calls.clear();
-    Res r = run(open_cmd(0, 0, "example.com"));
-    RpcCall *o = last_open_call();
+    r = run(open_cmd(0, 0, "example.com"));
+    o = last_open_call();
     check(r.status == "00,OK" && o && o->open.unix_time == 1790000123u, "clock: once set, the next open carries the new value");
-    // The module's own SNTP time wins; the clock is still sent (the module decides)
+    // The module's own SNTP time wins in the module; the Ultimate's time is still sent
     fresh();
     world_module.module_time = true;
     world_clock = 1790000000u;
-    world_module.calls.clear();
     r = run(open_cmd(0, 0, "example.com"));
     check(r.status == "00,OK", "clock: the module's own time and the Ultimate's clock together: 00");
     // A PIN session never needed the time
