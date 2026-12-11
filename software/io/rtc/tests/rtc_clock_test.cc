@@ -41,6 +41,23 @@ static uint32_t utc(int y, int M, int D, int h, int m, int s)
     return r;
 }
 
+// Dirties the stack below the caller, so that a struct tm that set_time leaves uninitialised holds garbage
+__attribute__((noinline)) static void poison_stack(void)
+{
+    volatile unsigned char junk[4096];
+    for (size_t i = 0; i < sizeof(junk); i++) {
+        junk[i] = 0x7F;
+    }
+}
+
+// The user sets the date by hand: local wall-clock fields in, UTC out
+static void by_hand(Rtc &clock, int year, int M, int D, int wd, int h, uint32_t want_utc, const char *what)
+{
+    poison_stack();
+    clock.set_time(year - 1980, M, D, wd, h, 0, 0);
+    check(clock.get_time_utc() == want_utc, "set by hand, %s: get_time_utc is the UTC of that wall-clock time", what);
+}
+
 static void zone(const char *posix, const char *name, int winter_hour, int summer_hour)
 {
     printf("%s (%s)\n", name, posix);
@@ -57,6 +74,9 @@ static void zone(const char *posix, const char *name, int winter_hour, int summe
     check(clock.get_time_utc() == july, "15 July: get_time_utc is the UTC the clock was set to");
     clock.get_time(y, M, D, wd, h, m, s);
     check(h == summer_hour, "15 July: the wall clock shows %d:00 (got %d)", summer_hour, h);
+    // The date set by hand through the menu (wall clock fields in the zone), a Thursday in January and a Wednesday in July
+    by_hand(clock, 2026, 1, 15, 4, winter_hour, january, "15 January");
+    by_hand(clock, 2026, 7, 15, 3, summer_hour, july, "15 July");
     fake_rtc_seconds = 0;
     check(clock.get_time_utc() == 0, "never set: 0");
 }
