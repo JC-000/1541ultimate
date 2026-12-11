@@ -291,13 +291,13 @@ static void test_info(void)
     world_module.available = true;
     world_module.entropy = false;
     world_module.module_time = false;
-    world_sntp = 0;
+    world_clock = 0;
     r = info(0xFF);
     check(r.data.size() == 16 && r.data[4] == 0x01, "info: no entropy, no time anywhere -> ready 01 (got %02x)",
           r.data.size() == 16 ? r.data[4] : 0xEE);
-    world_sntp = 1790000000u;
+    world_clock = 1790000000u;
     r = info(0xFF);
-    check(r.data.size() == 16 && r.data[4] == 0x05, "info: the Ultimate's SNTP alone gives the time bit");
+    check(r.data.size() == 16 && r.data[4] == 0x05, "info: the Ultimate's clock alone gives the time bit");
     check(run(B({ 0x03, 0x23 })).status == "81,INVALID PARAMS", "info: 2 bytes -> 81");
     check(run(B({ 0x03, 0x23, 0xFF, 0x00 })).status == "81,INVALID PARAMS", "info: 4 bytes -> 81");
     check(info(5).status == "81,INVALID PARAMS" && info(5).data.empty(), "info: not a TLS handle -> empty, 81");
@@ -361,8 +361,8 @@ static void test_open(void)
     if (o) {
         check(o->open.trust == 0 && o->sni == "example.com" && o->open.slot == 0 && o->open.tag != 0,
               "open: RPC trust 0, sni example.com, slot 0, tag %u != 0", o->open.tag);
-        check(o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == world_sntp,
-              "open: the Ultimate's SNTP time goes along (time_source 1)");
+        check(o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == world_clock,
+              "open: the Ultimate's clock goes along (time_source 1)");
         check(o->open.opts == 0 && o->open.ca_tag == 0 && o->pin.empty(), "open: opts 0, ca_tag 0, no pin");
         check(o->cancel_given, "open: the RPC wait has a cancel predicate");
     }
@@ -558,7 +558,7 @@ static void test_precedence(void)
           "precedence: module reason 1 -> 87, before DNS");
     fresh();
     world_module.module_time = false;
-    world_sntp = 0;
+    world_clock = 0;
     r = run(open_cmd(0, 0, "example.com"));
     check(r.status == "92,NO TRUSTED TIME" && world_dns_calls == 0, "precedence: module reason 2 -> 92");
     r = run(open_cmd(2, 0, "10.0.0.5", PIN()));
@@ -952,10 +952,10 @@ static void test_start_tls(void)
     expect_kept(t, start_cmd(t, 0, 0, "mail.example"), "87,NO ENTROPY SOURCE", "module reason 1");
     world_module.entropy = true;
     world_module.module_time = false;
-    world_sntp = 0;
+    world_clock = 0;
     expect_kept(t, start_cmd(t, 0, 0, "mail.example"), "92,NO TRUSTED TIME", "module reason 2");
     world_module.module_time = true;
-    world_sntp = 1790000000u;
+    world_clock = 1790000000u;
     // The TCP handle still carries plaintext after all of that.
     server_push(t, EV_DATA, S("220 hello\r\n"));
     r = read_cmd(t, 100);
@@ -2339,6 +2339,76 @@ static void test_late_send_failures(void)
     check(close_cmd(h).status == "00,OK" && !sock(h).open, "latch: CLOSE -> 00,OK");
 }
 
+// --- the Ultimate's contribution to certificate dates is its clock -----------------------------------------------
+
+static RpcCall *last_open_call(void)
+{
+    RpcCall *o = NULL;
+    for (size_t k = 0; k < world_module.calls.size(); k++) {
+        if (world_module.calls[k].cmd == 0x30) {
+            o = &world_module.calls[k];
+        }
+    }
+    return o;
+}
+
+static void test_clock(void)
+{
+    printf("Time: the Ultimate sends its clock (SNTP or set by hand), at or above the 2025-01-01 floor\n");
+    const uint32_t floor = 1735689600u; // 2025-01-01
+    struct { uint32_t clock; bool sent; const char *what; } cases[] = {
+        { 0, false, "never set (0)" },
+        { 946684800u, false, "reset to the year 2000" },
+        { 1700000000u, false, "set by hand to a past date before the floor (2023)" },
+        { floor - 1, false, "one second below the floor" },
+        { floor, true, "exactly at the floor" },
+        { 1790000000u, true, "a plausible date (2026), however it was set" },
+        { 1900000000u, true, "a wrong but plausible date, set by hand: used" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fresh();
+        world_module.module_time = false; // the module has no SNTP time of its own
+        world_clock = cases[i].clock;
+        Res r = info(0xFF);
+        check(r.data.size() == 16 && (((r.data[4] & 0x04) != 0) == cases[i].sent),
+              "clock %s: the time bit of INFO is %s", cases[i].what, cases[i].sent ? "set" : "clear");
+        world_module.calls.clear();
+        r = run(open_cmd(0, 0, "example.com"));
+        RpcCall *o = last_open_call();
+        if (cases[i].sent) {
+            check(o && o->open.time_source == WIFI_TLS_TIME_NIOS && o->open.unix_time == cases[i].clock && r.status == "00,OK",
+                  "clock %s: sent with the open, and BUNDLE validates", cases[i].what);
+        } else {
+            check(o && o->open.time_source == WIFI_TLS_TIME_NONE && o->open.unix_time == 0 && r.status == "92,NO TRUSTED TIME",
+                  "clock %s: no time is sent, BUNDLE answers 92", cases[i].what);
+        }
+    }
+    // SNTP corrects the clock later: the next session carries the new value
+    fresh();
+    world_module.module_time = false;
+    world_clock = 0;
+    check(run(open_cmd(0, 0, "example.com")).status == "92,NO TRUSTED TIME", "clock: before it is set, 92");
+    world_clock = 1790000123u;
+    world_module.calls.clear();
+    Res r = run(open_cmd(0, 0, "example.com"));
+    RpcCall *o = last_open_call();
+    check(r.status == "00,OK" && o && o->open.unix_time == 1790000123u, "clock: once set, the next open carries the new value");
+    // The module's own SNTP time wins; the clock is still sent (the module decides)
+    fresh();
+    world_module.module_time = true;
+    world_clock = 1790000000u;
+    world_module.calls.clear();
+    r = run(open_cmd(0, 0, "example.com"));
+    check(r.status == "00,OK", "clock: the module's own time and the Ultimate's clock together: 00");
+    // A PIN session never needed the time
+    fresh();
+    world_module.module_time = false;
+    world_clock = 0;
+    check(run(open_cmd(2, 0, "10.0.0.5", PIN())).status == "00,OK", "clock: PIN needs no time");
+    world_clock = 1790000000u;
+    world_module.module_time = true;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -2346,6 +2416,7 @@ int main(int argc, char **argv)
     world_abort_hook = [] { net.abort(0); };
     net.worker = (TaskHandle_t)&world_wake_task;
     test_info();
+    test_clock();
     test_open();
     test_grammar();
     test_precedence();

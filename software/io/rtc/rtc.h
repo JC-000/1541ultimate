@@ -53,6 +53,8 @@ public:
 
 	void get_time(int &y, int &M, int &D, int &wd, int &h, int &m, int &s);
 	void set_time(int y, int M, int D, int wd, int h, int m, int s);
+	uint32_t get_time_utc(void); // the clock as UTC seconds, whoever set it (SNTP or by hand). Only the Elite II / C64 Ultimate
+	                             // driver (rtc_dummy.cc) defines it: the one product with TLS sockets, its only caller
     void set_time_utc(int seconds);
 	const char* get_time_string(char *dest, int len);
 	const char* get_date_string(char *dest, int len);

@@ -210,7 +210,8 @@ static time_t tls_build_time(void)
 }
 
 // The clock an OPEN may use. SNTP wins: the Ultimate's time is only taken when the ESP32 has no SNTP time,
-// and only when the Ultimate says it is SNTP time too (time_source). Reports the source used for this OPEN;
+// and only when the Ultimate sends one (time_source TLS_TIME_NIOS: its clock, which SNTP sets when it can and the user
+// sets by hand otherwise; the Ultimate sends none below 2025-01-01). Reports the source used for this OPEN;
 // a clock an earlier OPEN set does not count.
 static uint8_t tls_set_clock(uint8_t time_source, uint32_t unix_time)
 {

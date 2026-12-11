@@ -110,7 +110,7 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 | 1 | maximum sessions, 2 |
 | 2 | table entries in use, including failed ones not yet closed |
 | 3 | trust modes: bit 0 BUNDLE, bit 1 CUSTOM, bit 2 PIN (always `07`) |
-| 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time (SNTP time not before 2025-01-01, or the module's clock while bit 0); bit 3 custom CA LOADED |
+| 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time (the Ultimate's clock is not before 2025-01-01, whether SNTP or a hand set it, or the module has a time of its own while bit 0); the record does not say which; bit 3 custom CA LOADED |
 | 5 | versions: bit 0 TLS 1.2, bit 1 TLS 1.3 (always `03`) |
 | 6 | module major version (0 with no module) |
 | 7..8 | module minor version (LE). 0 while no module application is detected, and on builds without TLS |
@@ -246,7 +246,7 @@ A pending chunk of `$16` is dropped by any other command, as for plain sockets.
 | 87 | NO ENTROPY SOURCE | OPEN, START_TLS | no entropy source is on, so there is no random seed. Answered only at the module's OPEN (step 5), before anything is sent: the radio is off and the ADC source did not read back. The handle is always unchanged, so 87 never ends a handle. A source that is lost after the OPEN is answered as `13,TLS HANDSHAKE FAILED: NO ENTROPY` and the handle is gone, as for every 13: only a random draw that lands inside a radio change, or after a failed readback, finds no source (a finished radio stop leaves the ADC source on; a voltage read only delays a draw while its hold of the entropy gate stays under the 60 ms a draw waits, and a longer hold fails the draw. A read with the radio on holds the gate shared and delays no draw; only with the radio off, when the read switches the ADC source off, can a long hold fail one). A draw that finds the entropy gate busy for that whole wait is answered the same way, `13,TLS HANDSHAKE FAILED: NO ENTROPY`, even with the source on. A radio change is also started by the WiFi connector when it enables a disabled radio. A radio change or a voltage read never waits for the handshake's computing: each draw holds the source only for itself |
 | 90 | TLS NOT AVAILABLE | OPEN, START_TLS, TRUST | the module's application has not been detected (no module, or it has not answered yet), a module image without TLS, or a build without TLS. A radio that is off is not a cause: the module answers then and seeds from its ADC source, and an OPEN succeeds; only an ADC source that failed its readback ends in 87 |
 | 91 | TLS SESSIONS IN USE | OPEN, START_TLS | both table entries are used, failed ones included; none is ever evicted |
-| 92 | NO TRUSTED TIME | OPEN, START_TLS | BUNDLE and CUSTOM need a trusted clock; PIN does not |
+| 92 | NO TRUSTED TIME | OPEN, START_TLS | BUNDLE and CUSTOM need a trusted clock (see Trust modes and flags); PIN does not |
 | 93 | CERTIFICATE NOT TRUSTED: 0xNNNNNNNN | OPEN | chain not trusted, bad signature, weak key or hash, bad key usage; `0xFFFFFFFF` when verification did not complete |
 | 94 | CERTIFICATE NAME MISMATCH: 0xNNNNNNNN | OPEN | the certificate is not for the server name |
 | 95 | CERTIFICATE EXPIRED: 0xNNNNNNNN | OPEN | expired or not yet valid by the trusted clock |
@@ -264,7 +264,18 @@ client matches on those.
 | 1 CUSTOM | the one CA uploaded with `$22`, and nothing else |
 | 2 PIN | the SHA-256 of the server leaf's SubjectPublicKeyInfo. The certificate chain and name are not checked; key usage and extended key usage still are |
 
-There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
+There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until a clock is set.
+
+Where the certificate dates' time comes from, in this order:
+
+1. The module's own SNTP time, when it has one.
+2. The Ultimate's clock, sent with the open, when it is at or after 2025-01-01. This is the clock the user sees: SNTP sets
+   it when a time server answers, and a date set by hand (the menu, or UCI DOS SET_TIME) stands when none does. A clock
+   set by hand to a wrong but plausible date is therefore trusted for certificate dates when no network time is
+   available. A clock that was never set, or set before 2025-01-01, sends nothing.
+3. Otherwise 92. PIN needs no time.
+
+SNTP correcting the clock later takes effect with the next session.
 
 | Flag | Meaning |
 |---|---|

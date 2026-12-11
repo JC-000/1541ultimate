@@ -92,7 +92,7 @@ WIFI_SETTING = "WiFi Enabled"
 # U64 == 2 products (Elite II, C64 Ultimate; names as net_target_test.U64_MK2_PRODUCTS). The module serves
 # TLS over Ethernet with the radio off there, so "WiFi Enabled" is neither required nor set.
 RADIO_OPTIONAL_PRODUCTS = ("Ultimate 64-II", "C64 Ultimate")
-# INFO $FF [4]: module, entropy, trusted time. How long the module and SNTP may
+# INFO $FF [4]: module, entropy, trusted time. How long the module and the Ultimate's clock (set by SNTP here) may
 # take to come up after the settings above.
 READY_BITS = 0x07
 READY_WAIT_SECONDS = 90.0
@@ -422,7 +422,7 @@ def s1_capability(ctx: Ctx) -> None:
             raise Failure(f"[2] = {cap.entries}, [14] = {cap.unclaimed}")
     with check("ready bits match the configured state: module, entropy, time (0x07)"):
         if cap.ready & READY_BITS != READY_BITS:
-            raise Failure(f"[4] = 0x{cap.ready:02X}: Wi-Fi and SNTP are set on, so b0-b2 are owed")
+            raise Failure(f"[4] = 0x{cap.ready:02X}: Wi-Fi and SNTP are set on (the clock is set by SNTP), so b0-b2 are owed")
         if cap.ready & 0x08:
             raise Failure("[4] b3 (custom CA LOADED) is set after the startup reset")
     with check("module version set and [9..11] = FF FF FF while b0 is set"):

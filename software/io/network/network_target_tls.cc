@@ -19,7 +19,7 @@
 #include "lwip/tcpip.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "sntp_time.h"
+#include "rtc.h"
 #include "wifi_tls.h"
 #endif
 
@@ -69,7 +69,18 @@ extern Message c_status_no_entropy; // network_target.cc: GET_RANDOM answers the
                                    // lwip_netconn_do_close_internal). The limit is checked only when lwIP's poll or
                                    // sent callback runs that again; the poll comes every NETCONN_TCP_POLL_INTERVAL x
                                    // TCP_SLOW_INTERVAL = 2 x 500 ms, so such a close ends 0.5 to 1.5 s after it began
-#define TLS_EARLIEST_TIME     1735689600u // 2025-01-01: an SNTP time before this is not one
+#define TLS_EARLIEST_TIME     1735689600u // 2025-01-01: a clock before this has not been set to the date
+
+// The Ultimate's contribution to a session's certificate dates: its CLOCK, as UTC seconds, or 0 when the clock is
+// below the floor (never set, or set by hand to a date that cannot be right). The clock is the time the user sees and
+// can set: SNTP corrects it when a time server answers (sntp_time_received), and a date set by hand through the menu
+// or UCI DOS SET_TIME stands when none does. So a clock set by hand to a wrong but plausible date is trusted for
+// certificate dates when no network time is available. The module still prefers its own SNTP time (TLS_TIME_SNTP).
+static uint32_t tls_clock_utc(void)
+{
+    uint32_t now = rtc.get_time_utc();
+    return (now >= TLS_EARLIEST_TIME) ? now : 0;
+}
 
 #define CA_EMPTY     0
 #define CA_UPLOADING 1
@@ -663,9 +674,9 @@ Message *NetworkTarget :: tls_prepare(TlsSocket *e, uint8_t trust, uint8_t flags
     open.slot = e->slot;
     open.tag = e->tag;
     open.opts = flags & WIFI_TLS_OPT_REQUIRE_TLS13;
-    uint32_t now = sntp_utc_now();
-    open.time_source = (now >= TLS_EARLIEST_TIME) ? WIFI_TLS_TIME_NIOS : WIFI_TLS_TIME_NONE;
-    open.unix_time = (now >= TLS_EARLIEST_TIME) ? now : 0;
+    uint32_t now = tls_clock_utc();
+    open.time_source = now ? WIFI_TLS_TIME_NIOS : WIFI_TLS_TIME_NONE; // the name is historical: the Ultimate's clock
+    open.unix_time = now;
     open.ca_tag = (trust == WIFI_TLS_TRUST_CUSTOM) ? ca_tag : 0;
     open.pin = (trust == WIFI_TLS_TRUST_PIN) ? pin : NULL;
     open.sni = name;
@@ -1207,9 +1218,8 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
         m[2] = (uint8_t)tls_in_use(false);
         m[3] = 0x07; // BUNDLE, CUSTOM, PIN
         m[5] = 0x03; // TLS 1.2 (hardened), TLS 1.3
-        uint32_t now = sntp_utc_now();
         uint8_t ready = (ca_state == CA_LOADED) ? 0x08 : 0x00;
-        if (now >= TLS_EARLIEST_TIME) {
+        if (tls_clock_utc()) {
             ready |= 0x04;
         }
         if (wifi_tls_module_available()) {

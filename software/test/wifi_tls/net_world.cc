@@ -13,7 +13,7 @@
 #include "lwip/dns.h"
 #include "lwip/tcpip.h"
 #include "command_intf.h"
-#include "sntp_time.h"
+#include "rtc.h"
 
 uint32_t world_tick;
 uint32_t world_reset_at;
@@ -30,7 +30,7 @@ int world_dns_late_writes;
 int world_lock_depth;
 int world_lock_bad;
 FakeModule world_module;
-uint32_t world_sntp;
+uint32_t world_clock;
 
 CommandInterface cmd_if;
 CommandTarget *command_targets[CMD_IF_MAX_TARGET + 1];
@@ -177,7 +177,7 @@ void world_reset(void)
     m.stats_result = -1;
     m.close_result = -1;
     m.in_cap = 18000; // mbedTLS reads a whole record, up to 16 KB
-    world_sntp = 1790000000u; // 2026
+    world_clock = 1790000000u; // 2026
 }
 
 int world_count(int cmd)
@@ -227,9 +227,11 @@ bool CommandInterface :: reset_pending(void)
     return false;
 }
 
-uint32_t sntp_utc_now(void)
+Rtc rtc;
+
+uint32_t Rtc :: get_time_utc(void)
 {
-    return world_sntp;
+    return world_clock;
 }
 
 // --- DNS and the core lock --------------------------------------------------

@@ -293,6 +293,7 @@ software/6502/sidcrt/target
 software/io/command_interface/tests/paletteCommandTest
 software/io/command_interface/tests/uciDeferralTest
 software/io/rtc/tests/timezonesTest
+software/io/rtc/tests/rtcClockTest
 software/io/c64/tests/build
 *.d
 tools/dump_bus_trace

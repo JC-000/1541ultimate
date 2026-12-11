@@ -109,6 +109,11 @@ void Rtc::set_time(int y, int M, int D, int wd, int h, int m, int s)
     RTC_TIMER_SECONDS = seconds;
 }
 
+uint32_t Rtc::get_time_utc(void)
+{
+    return RTC_TIMER_SECONDS; // the counter holds UTC; get_time() and set_time() convert with the zone
+}
+
 void Rtc::set_time_utc(int seconds)
 {
     RTC_TIMER_SECONDS = seconds;

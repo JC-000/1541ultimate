@@ -20,7 +20,7 @@ extern uint32_t world_reset_at;      // the UCI Server task notes a C64 reset at
 extern uint32_t world_abort_at;      // ... and an abort of the running command (world_abort_hook); ~0 for never
 extern void (*world_reset_hook)(void);
 extern void (*world_abort_hook)(void);
-extern uint32_t world_sntp;          // what sntp_utc_now() answers
+extern uint32_t world_clock;         // the Ultimate's clock as UTC seconds: what rtc.get_time_utc() answers
 
 // A record of the pretend TLS.
 bytes record(char type, size_t length, uint32_t seed = 0);

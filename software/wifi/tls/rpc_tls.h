@@ -37,7 +37,7 @@ typedef enum {
 
 typedef enum {
     TLS_TIME_NONE = 0, // clock not later than the build date
-    TLS_TIME_NIOS = 1, // set from unix_time in a CMD_TLS_OPEN (the Ultimate's SNTP time); the name is historical: any Ultimate
+    TLS_TIME_NIOS = 1, // set from unix_time in a CMD_TLS_OPEN (the Ultimate's clock: SNTP, or set by hand); the name is historical: any Ultimate
     TLS_TIME_SNTP = 2, // already valid without the Ultimate: SNTP over the ESP32's own Wi-Fi (STATS only)
 } tls_time_source_t;
 
@@ -72,7 +72,7 @@ typedef struct {
     uint8_t trust;        // tls_trust_t
     uint8_t sni_len;      // 0..TLS_SNI_MAX_LEN, no terminator; 0 = no name (PIN only)
     uint8_t slot;         // 0..TLS_MAX_SESSIONS-1, chosen by the Ultimate
-    uint8_t time_source;  // TLS_TIME_NONE, or TLS_TIME_NIOS when unix_time is the Ultimate's SNTP time
+    uint8_t time_source;  // TLS_TIME_NONE, or TLS_TIME_NIOS when unix_time is the Ultimate's clock
     uint32_t unix_time;   // UTC seconds
     uint16_t tag;         // names the session with slot; never 0
     uint8_t opts;         // TLS_OPT_*

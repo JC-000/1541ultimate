@@ -32,7 +32,7 @@
 
 // Where the time in an OPEN came from.
 #define WIFI_TLS_TIME_NONE 0
-#define WIFI_TLS_TIME_NIOS 1 // SNTP on this side
+#define WIFI_TLS_TIME_NIOS 1 // the Ultimate's clock (SNTP or set by hand); the name is historical
 
 #define WIFI_TLS_HANDSHAKING    0
 #define WIFI_TLS_ESTABLISHED    1
