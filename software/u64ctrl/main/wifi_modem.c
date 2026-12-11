@@ -33,6 +33,7 @@
 #include "button_handler.h"
 #include "wol_magic.h"
 #include "recovery.h"
+#include "wifi_radio.h"
 
 #define NET_CMD_BUFSIZE 512
 
@@ -396,7 +397,7 @@ esp_err_t wifi_start_at_boot(void)
         disabled_g = 1;
         return ESP_OK;
     }
-    return esp_wifi_start();
+    return radio_start();
 }
 
 // Initialize Wi-Fi as sta
@@ -850,7 +851,7 @@ esp_err_t enable_wifi_if_needed(ConnectState_t state)
     if (state == Disabled) {
         ESP_LOGI(TAG, "Starting WiFi.");
         xQueueReset(connect_events); // nothing from before the start applies
-        esp_err_t err = esp_wifi_start();
+        esp_err_t err = radio_start();
         if (err == ESP_OK) {
             // Cleared first: a connection query the dispatcher answers in between must not
             // send EVENT_DISABLED after the EVENT_DISCONNECTED of the start
@@ -897,7 +898,7 @@ int handle_connect_command(ConnectCommand_t *cmd, ConnectState_t *state)
                 }
             }
             ESP_LOGI(TAG, "Stopping WiFi.");
-            err = esp_wifi_stop();
+            err = radio_stop();
             if (err == ESP_OK) {
                 // What the radio reported before it stopped does not apply to the next
                 // start. The event of the stop itself can come after this, so every
@@ -919,7 +920,7 @@ int handle_connect_command(ConnectCommand_t *cmd, ConnectState_t *state)
                 user_disconnected = false;
                 ESP_LOGI(TAG, "Starting WiFi.");
                 xQueueReset(connect_events); // nothing from before the start applies
-                err = esp_wifi_start();
+                err = radio_start();
                 if (err == ESP_OK) {
                     disabled_g = 0; // before the event, as in enable_wifi_if_needed
                     send_event(EVENT_DISCONNECTED, 0);
@@ -1259,6 +1260,13 @@ void setup_modem()
 
     ESP_LOGI(TAG, "wifi_init...");
     wifi_init();
+    radio_entropy_init();
+    // The first read of the voltages, so that a later one that cannot get the ADC has
+    // values to give
+    uint16_t seed_voltages[7];
+    if (read_adc_channels(seed_voltages) != ESP_OK) {
+        ESP_LOGW(TAG, "No first read of the voltages");
+    }
     ESP_LOGI(TAG, "dispatch... switching UART pins!");
     vTaskDelay(100 / portTICK_PERIOD_MS);
     ESP_ERROR_CHECK( uart_set_pin(UART_NUM_0, 0, -1, -1, -1));

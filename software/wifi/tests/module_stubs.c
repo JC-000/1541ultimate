@@ -284,22 +284,10 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait)
 }
 
 // The radio and the UART
-#ifdef MODULE_HAS_SWITCH
-// The U64 and U2+L modules start and stop the radio through radio_start() and radio_stop()
+// All three modules start and stop the radio through radio_start() and radio_stop()
 // (wifi/common) and nowhere else: a direct call fails and leaves a trace letter
 esp_err_t esp_wifi_start(void) { note('!'); return ESP_FAIL; }
 esp_err_t esp_wifi_stop(void) { note('!'); return ESP_FAIL; }
-#else
-esp_err_t esp_wifi_start(void)
-{
-    note('T');
-    // The start attaches the lwIP netif and the event task reports STA_START
-    netif_attach();
-    wifi_event_handler(NULL, 0, WIFI_EVENT_STA_START, NULL);
-    return ESP_OK;
-}
-esp_err_t esp_wifi_stop(void) { return radio_stop(); }
-#endif
 esp_err_t esp_wifi_disconnect(void)
 {
     note('D');
@@ -321,6 +309,11 @@ int radio_start(void)
         return ESP_FAIL;
     }
     note('T');
+#ifdef MODULE_U64CTRL
+    // The start attaches the lwIP netif and the event task reports STA_START
+    netif_attach();
+    wifi_event_handler(NULL, 0, WIFI_EVENT_STA_START, NULL);
+#endif
     return ESP_OK;
 }
 int radio_stop(void)

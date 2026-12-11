@@ -1,9 +1,9 @@
 /*
  * wifi_radio_esp.c
  *
- * The chip side of wifi_radio.c, for the ESP32 (software/wifi/raw_u64) and the ESP32-C3
- * (software/wifi/raw_c3). This file holds the only calls of esp_wifi_start() and
- * esp_wifi_stop() of those modules.
+ * The chip side of wifi_radio.c, for the ESP32 (software/wifi/raw_u64), the ESP32-C3
+ * (software/wifi/raw_c3) and the ESP32-S3 (software/u64ctrl). This file holds the only
+ * calls of esp_wifi_start() and esp_wifi_stop() of those modules.
  */
 
 #include "esp_wifi.h"

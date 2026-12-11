@@ -15,6 +15,7 @@
 #include "nvs_flash.h"
 #include "power_state.h"
 #include "driver/uart.h"
+#include "esp_random.h"
 #include "rpc_calls.h"
 #include <stddef.h>
 #include "rpc_dispatch.h"
@@ -250,11 +251,10 @@ void cmd_wifi_endisable(command_buf_t *buf)
 
 void cmd_get_voltages(command_buf_t *buf)
 {
-    extern esp_err_t read_adc_channels(uint16_t *adc_data);
-
     rpc_get_voltages_resp *resp = (rpc_get_voltages_resp *)buf->data;
-    resp->esp_err = ESP_OK;
-    read_adc_channels(&(resp->vbus));
+    // The answer overlays the request: an error must not carry what was in the buffer
+    memset(&resp->vbus, 0, sizeof(rpc_get_voltages_resp) - offsetof(rpc_get_voltages_resp, vbus));
+    resp->esp_err = read_adc_channels(&(resp->vbus));
     ESP_LOGI(TAG, "Vbus = %d, Vaux = %d, V50 = %d, V33 = %d, V18 = %d, V10 = %d, Vusb = %d", resp->vbus, resp->vaux, resp->v50, resp->v33, resp->v18, resp->v10, resp->vusb);
     buf->size = sizeof(rpc_get_voltages_resp);
     my_uart_transmit_packet(UART_CHAN, buf);
@@ -414,6 +414,15 @@ void cmd_get_recovery_url(command_buf_t *buf)
     my_uart_transmit_packet(UART_CHAN, buf);
 }
 
+_Static_assert(RPC_ERR_ENTROPY_BUSY == ESP_ERR_TIMEOUT, "RPC_ERR_ENTROPY_BUSY is an esp_err_t");
+
+void cmd_get_random(command_buf_t *buf)
+{
+    buf->size = radio_entropy_serve_get_random(buf->data, buf->size, (void (*)(void *, size_t))esp_fill_random);
+    // The gate is released: the answer is sent without it
+    my_uart_transmit_packet(UART_CHAN, buf);
+}
+
 void cmd_not_implemented(command_buf_t *buf)
 {
     rpc_espcmd_resp *resp = (rpc_espcmd_resp *)buf->data;
@@ -477,6 +486,8 @@ static bool rpc_request_too_short(const command_buf_t *buf)
     }
     case CMD_GET_TIME:
         return size < (int)sizeof(rpc_get_time_req);
+    case CMD_GET_RANDOM:
+        return size < (int)sizeof(rpc_get_random_req); // the Ultimate sends the length; answered ESP_ERR_INVALID_ARG, which it reads as a refusal (UCI status 87)
 #ifdef CMD_SET_SERIAL
     case CMD_SET_SERIAL:
         return size < (int)sizeof(rpc_set_serial_req);
@@ -606,6 +617,9 @@ void dispatch(void *ct)
             break;
         case CMD_GET_RECOVERY_URL:
             cmd_get_recovery_url(pbuffer);
+            break;
+        case CMD_GET_RANDOM:
+            cmd_get_random(pbuffer);
             break;
         default:
             cmd_not_implemented(pbuffer);
