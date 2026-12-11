@@ -1,4 +1,4 @@
-# Root list for u64ctrl's network recovery
+# Root list for u64ctrl's network recovery and the TLS sockets' bundle trust mode
 
 `cacert.pem` is curl's copy of Mozilla's root list of 2026-11-05 (112 roots) without the roots in `REMOVED`
 (see below); its sha256 is pinned in `tests/lib/u64ctrl_ca_test.py` (`CACERT_SHA256`). u64ctrl's recovery trusts it

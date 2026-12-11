@@ -27,6 +27,8 @@
 #include "sntp.h"
 #include "recovery.h"
 #include "recovery_url.h"
+#include "esp_timer.h"
+#include "tls_rpc.h"
 
 // not officially supported
 #include "../lwip/esp_netif_lwip_internal.h"
@@ -499,7 +501,7 @@ static bool rpc_request_too_short(const command_buf_t *buf)
         return size < (int)sizeof(rpc_set_recovery_url_req);
 #endif
     default:
-        return false; // the header is all the other commands (and the unknown ones) read
+        return false; // the header is all the others read (and the unknown ones); CMD_TLS_* check their own sizes in tls_rpc.c
     }
 }
 
@@ -538,6 +540,7 @@ void dispatch(void *ct)
             }
             continue;
         }
+        int64_t start = esp_timer_get_time();
         switch(hdr->command) {
         case CMD_SEND_PACKET:
             cmd_send_eth_packet(pbuffer);
@@ -621,15 +624,29 @@ void dispatch(void *ct)
         case CMD_GET_RANDOM:
             cmd_get_random(pbuffer);
             break;
+        case CMD_TLS_OPEN:
+        case CMD_TLS_STEP:
+        case CMD_TLS_CLOSE:
+        case CMD_TLS_STATS:
+        case CMD_TLS_CLOSE_ALL:
+        case CMD_TLS_SET_CA:
+            tls_rpc_dispatch(pbuffer);
+            break;
         default:
             cmd_not_implemented(pbuffer);
             break;
+        }
+        // MACHINE_OFF and MACHINE_REBOOT sleep 1 s and 3 s on purpose, to power the machine down and up; that is
+        // not the dispatcher being held against traffic, so it is not counted in TLS_STATS block_max_ms.
+        if (hdr->command != CMD_MACHINE_OFF && hdr->command != CMD_MACHINE_REBOOT) {
+            tls_rpc_note_block((esp_timer_get_time() - start) / 1000);
         }
     }
 }
 
 void start_dispatch(QueueHandle_t queue)
 {
+    tls_rpc_start();
     // Core 1, above the system tasks: the UART ISR that feeds this queue runs on core 1 too
     xTaskCreatePinnedToCore( dispatch, "Dispatch Task", DISPATCHER_STACK, queue, 19, NULL, 1 );
 }

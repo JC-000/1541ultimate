@@ -238,6 +238,7 @@ VPATH +=	$(PATH_SW)/u64ii
 VPATH +=	$(PATH_SW)/u64
 VPATH +=	$(PATH_SW)/u64ctrl/main
 VPATH +=	$(PATH_SW)/wifi/common
+VPATH +=	$(PATH_SW)/wifi/tls
 
 SRCS_ASM =
 

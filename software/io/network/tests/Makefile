@@ -22,7 +22,7 @@ NETWORK_TARGET_SAN := -fsanitize=address,undefined
 # lwip/opt.h is the stand-in in target3_host (listed first); the real lwip/prot/iana.h supplies the port numbers.
 NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/network_interface.h -Itarget3_host -I../../command_interface/tests/host_uci \
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
-	-DU64=2 -I../../wifi -I../../../u64ctrl/main -I../../../wifi/common -I../../../wifi/tests/stub \
+	-DU64=2 -I../../wifi -I../../../u64ctrl/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
 	-I../../../lwip/src/include $(NETWORK_TARGET_SAN)
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy
