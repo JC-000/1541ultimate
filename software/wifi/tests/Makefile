@@ -50,13 +50,13 @@ FUNCS_RPC   := cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connecti
 NEEDED      := send_event wifi_event_handler attempt_connect wifi_connect_to_scanned enable_wifi_if_needed \
                handle_connect_command connect_thread cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connection
 
-.PHONY: all test clean radio entropy voltages shortreq
+.PHONY: all test clean radio entropy random voltages shortreq
 
 all: test
 
 test:
 	@set -e; for m in $(MODULE); do $(MAKE) --no-print-directory M=$$m run; done
-	@$(MAKE) --no-print-directory radio entropy voltages shortreq
+	@$(MAKE) --no-print-directory radio entropy random voltages shortreq
 
 # --- one module: M=<module> -------------------------------------------------------------
 
@@ -111,6 +111,15 @@ entropy:
 	    -o $(OUT)/entropy/radio_entropy_test radio_entropy_test.c \
 	    $(PATH_SW)/wifi/common/radio_entropy.c $(PATH_SW)/wifi/common/wifi_radio.c
 	@echo "== entropy"; $(OUT)/entropy/radio_entropy_test
+
+# --- the check on the module's answer to GET_RANDOM (io/wifi/wifi_random.cc), against the headers of
+# the module that serves it: u64ctrl (U64 == 2) -----------------------------------------------------
+
+random:
+	@mkdir -p $(OUT)/random
+	$(CXX) -std=gnu++11 -g -O0 -Wall -Wextra -Wno-unused-parameter -DU64=2 -Istub -I$(PATH_SW)/io/wifi \
+	    -I$(DIR_u64ctrl) -I$(PATH_SW)/wifi/common -o $(OUT)/random/u64ctrl wifi_random_test.cc $(PATH_SW)/io/wifi/wifi_random.cc
+	@echo "== random, u64ctrl"; $(OUT)/random/u64ctrl
 
 # --- cmd_get_voltages of u64ctrl: a read that fails says so and carries no stale bytes ---------------
 

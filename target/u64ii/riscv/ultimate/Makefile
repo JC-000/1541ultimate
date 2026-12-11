@@ -206,6 +206,8 @@ SRCS_CC	 =  u64ii_init.cc \
 			esp32.cc \
 			network_esp32.cc \
 			wifi_cmd.cc \
+			wifi_random.cc \
+			wifi_get_random.cc \
 			wifi.cc \
 			sntp_time.cc \
 			$(PRJ).cc

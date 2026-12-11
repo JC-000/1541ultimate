@@ -696,3 +696,26 @@ TEST(WifiSwitchTask, a_failed_boot_enable_is_asked_again_at_the_deadline)
     CHECK(!wifi.RadioSettingChanged(true), "the setting is applied");
     CHECK(waited == pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS), "at the deadline");
 }
+
+#if U64 == 2
+// The input voltage the control module reports when the Ultimate finds it: a low one is
+// warned about, a module that has no reading to give (the read of the voltages failed) is not
+// taken for a low voltage
+TEST(WifiSwitchTask, low_input_voltage_is_warned_about)
+{
+    reset_world();
+    world.voltages_result = 0;
+    world.voltages_vbus = 8000;
+    boot({ EVENT_CONNECTED, EVENT_GOTIP });
+    CHECK(strstr(messages, "Low input voltage.") != NULL, "8 V is a low input voltage");
+}
+
+TEST(WifiSwitchTask, no_voltage_reading_is_no_low_voltage)
+{
+    reset_world();
+    world.voltages_result = -1;
+    world.voltages_vbus = 0;
+    boot({ EVENT_CONNECTED, EVENT_GOTIP });
+    CHECK(strstr(messages, "Low input voltage.") == NULL, "a failed read is no warning");
+}
+#endif
