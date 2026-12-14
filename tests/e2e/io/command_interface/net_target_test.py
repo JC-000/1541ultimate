@@ -2189,6 +2189,11 @@ def run_udp_local_remote_port_filters(net: Net, peer: Peer) -> bool:
                 raise Failure(got.describe())
     finally:
         other.close()
+        if handle is not None:
+            net.close(handle)
+    return True
+
+
 @functools.cache
 def same_offset_limit(common: int) -> int | None:
     """How many same-offset matches fail a pair with `common` offsets in common.
