@@ -1,0 +1,17 @@
+# Pinned third-party sources. fetch.sh checks out each TAG and refuses to
+# continue unless the checked-out commit equals the COMMIT recorded here.
+# To try another release set both variables for the same name, for example
+#   MBEDTLS_TAG=mbedtls-3.6.7 MBEDTLS_COMMIT=<commit of that tag> ./fetch.sh
+
+# Mbed TLS 3.6.2 is the version GideonZ names in the PR #936 discussion.
+MBEDTLS_URL=https://github.com/Mbed-TLS/mbedtls.git
+MBEDTLS_TAG=mbedtls-3.6.2
+MBEDTLS_COMMIT=107ea89daaefb9867ea9121002fbbdf926780e98
+
+MLKEM_URL=https://github.com/pq-code-package/mlkem-native.git
+MLKEM_TAG=v2.1.0
+MLKEM_COMMIT=4d69d6b0358e678e3a694ea1bb8404a41770f68e
+
+MLDSA_URL=https://github.com/pq-code-package/mldsa-native.git
+MLDSA_TAG=v2.1.0
+MLDSA_COMMIT=c9999d77599a9f0f0281ad745ad59a83f177b22c

@@ -1,0 +1,77 @@
+/* TLS crypto benchmark kit: portable core interface.
+ *
+ * The core measures a fixed list of cryptographic operations. Everything that
+ * depends on the platform lives in a port (port/<name>/): a counter, a way to
+ * print text and a main() that calls bench_main().
+ */
+#ifndef BENCH_H
+#define BENCH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One operation. All functions are optional except name, setup, run, check. */
+typedef struct bench_op {
+    const char *name;
+    /* Untimed, once per operation: load vectors, build contexts that a TLS
+     * stack would also keep across calls. Return 0 on success. */
+    int (*setup)(void);
+    /* Untimed, before every timed run (for example to restore a buffer that
+     * run() overwrites). May be NULL. */
+    void (*prep)(void);
+    /* Timed. Does the work of exactly one operation and leaves its result in
+     * static storage. The return value is passed on to check(). */
+    int (*run)(void);
+    /* Untimed, after every run. Compares the result with the expected value
+     * built into the kit. Returns 0 when the result is right. */
+    int (*check)(int run_rc);
+    /* Untimed, once after the last run. May be NULL. */
+    void (*teardown)(void);
+} bench_op;
+
+/* ---- provided by the port -------------------------------------------- */
+
+/* Monotonic counter. The unit is fixed per port and returned by
+ * bench_unit(): "ns", "cycles" or "instr". */
+uint64_t bench_now(void);
+const char *bench_unit(void);
+/* Short port name for the output header, for example "host". */
+const char *bench_port_name(void);
+/* Extra header lines, "key: value\n" each, or NULL. */
+const char *bench_port_info(void);
+/* Write a NUL-terminated string to the result channel. */
+void bench_puts(const char *s);
+
+/* ---- provided by the core -------------------------------------------- */
+
+/* Parses the options below, runs the selected operations and prints the
+ * result. Returns 0 only if every selected operation passed its check.
+ *   --json        JSON instead of text lines
+ *   --n N         runs per operation (default BENCH_DEFAULT_N)
+ *   --op A,B,...  only these operations
+ *   --list        print the operation names and exit
+ * Ports without a command line pass the options through BENCH_ARGS. */
+int bench_main(int argc, char **argv);
+
+/* Fill buf with the deterministic pattern byte(i) = (i * 251 + seed) & 0xFF.
+ * tools/gen_vectors.py uses the same formula. */
+void bench_pattern(uint8_t *buf, size_t n, uint8_t seed);
+
+/* Deterministic, NOT secure random source for the Mbed TLS functions that
+ * want an RNG for blinding. Matches mbedtls_f_rng_t. */
+int bench_rng(void *ctx, unsigned char *out, size_t len);
+
+/* Version and configuration text of the crypto libraries, one "key: value\n"
+ * per line (defined in bench_info.c). */
+const char *bench_lib_info(void);
+
+/* Operation table (bench_table.c). */
+extern const bench_op *const bench_ops[];
+extern const size_t bench_ops_count;
+
+#ifndef BENCH_DEFAULT_N
+#define BENCH_DEFAULT_N 11
+#endif
+#define BENCH_MAX_N 64
+
+#endif
