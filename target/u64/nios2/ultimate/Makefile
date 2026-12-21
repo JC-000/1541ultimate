@@ -262,6 +262,11 @@ LINK 	 = $(BSP)/linker.x
 LIBS2    = $(BSP)/libhal_bsp.a ../../../libs/nios2/lwip/result/liblwip.a
 LFLAGS   = --gc-sections -msys-crt0=$(BSP)/obj/HAL/src/crt0.o -Wl,--wrap=malloc,--wrap=_malloc_r,--wrap=free,--wrap=_free_r,--wrap=realloc,--wrap=_realloc_r,--wrap=calloc,--wrap=_calloc_r
 
+# Bench only, default off: the TLS crypto kit (see target/common/cryptokit.mk). 333312 = ((CLOCK_FREQ >> 8) / 200) << 8 clocks per reload
+# of the ITU interrupt timer that drives the RTOS tick (software/portable/nios/nios_main.c).
+CRYPTOKIT_ARCH_DEFS = -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5
+include ../../../common/cryptokit.mk
+
 include ../../../common/rules.mk
 
 mps_png.o: mps_png.cc
