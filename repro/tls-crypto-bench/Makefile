@@ -17,7 +17,7 @@ include $(here)/VERSIONS
 include $(here)/port/$(PORT)/port.mk
 
 TP     := $(here)/third_party
-BUILD  := $(here)/build/$(PORT)-$(CONFIG)
+BUILD  := $(here)/build/$(PORT)-$(CONFIG)$(BUILD_TAG)-$(shell uname -s)-$(shell uname -m)
 BIN    := $(BUILD)/bench
 
 ifeq ($(CONFIG),small)
@@ -52,7 +52,7 @@ CORE_OBJS = $(BUILD)/bench_main.o $(BUILD)/bench_info.o $(BUILD)/bench_table.o \
             $(BUILD)/ops_classic.o $(BUILD)/ops_mlkem.o $(BUILD)/ops_mldsa65.o $(BUILD)/ops_mldsa87.o \
             $(BUILD)/mlkem.o $(BUILD)/mldsa65.o $(BUILD)/mldsa87.o \
             $(BUILD)/libmbedcrypto.a
-PORT_OBJS = $(patsubst %.c,$(BUILD)/port/%.o,$(PORT_SRCS)) $(patsubst %.S,$(BUILD)/port/%.o,$(filter %.S,$(PORT_SRCS)))
+PORT_OBJS = $(addprefix $(BUILD)/,$(addsuffix .o,$(basename $(PORT_SRCS))))
 
 .PHONY: all build run host rv32im clean
 all: build
@@ -93,9 +93,12 @@ $(BUILD)/mldsa65.o: $(TP)/mldsa-native/mldsa/mldsa_native.c $(BUILD)/cflags.txt
 $(BUILD)/mldsa87.o: $(TP)/mldsa-native/mldsa/mldsa_native.c $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(call MLD_DEFS,87) $(MLD_INC) -c $< -o $@
 
-$(BUILD)/port/%.o: %.c $(BUILD)/cflags.txt
+$(BUILD)/port/%.o: port/%.c $(BUILD)/cflags.txt
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(PORT_EXTRA_CFLAGS) -DBENCH_ARGS='"$(ARGS)"' -c $< -o $@
+$(BUILD)/port/%.o: port/%.S $(BUILD)/cflags.txt
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_ONE) -c $< -o $@
 
 $(BIN): $(CORE_OBJS) $(PORT_OBJS)
 	$(CC) $(CFLAGS_ONE) $(PORT_LDFLAGS) $^ $(PORT_LIBS) -o $@

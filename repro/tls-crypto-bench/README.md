@@ -7,10 +7,9 @@ the elliptic-curve and RSA primitives of today's handshakes and the
 post-quantum ones (ML-KEM, ML-DSA, Keccak), so acceleration work is not tuned
 for P-384 alone.
 
-Status: the portable core, the host port, `tools/compare.py` and the vectors
-are built and tested. The RV32IM instruction-count port and the ESP-IDF port
-are described below as plans and are **not built yet**; there are no
-instruction-count results in this kit yet.
+Status: the portable core, the host port, the RV32IM instruction-count port
+(QEMU), `tools/compare.py` and the vectors are built and tested. The ESP-IDF
+port is not written yet (see "Adding a port").
 
 ## What it measures, and what it does not
 
@@ -116,22 +115,44 @@ exchange (`x25519` = keygen + shared secret, `p256`, `mlkem768` = keygen +
 decaps, `x25519mlkem768` = both). Nothing else is counted. It is a model
 for comparing platforms, not a prediction of a real handshake.
 
-## RV32IM instruction counts (PLAN, not built yet)
+## RV32IM instruction counts
 
-Target: bare-metal RV32IM image built with `-march=rv32im -mabi=ilp32 -Os
--mno-div -msave-restore`, run in a pinned container (Ubuntu 24.04 digest,
-`gcc-riscv64-unknown-elf` with newlib, `qemu-system-riscv32`).
+An RV32IM bare-metal image built with `-march=rv32im -mabi=ilp32 -Os -mno-div
+-msave-restore`, run under QEMU in a pinned container (Ubuntu 24.04 by digest;
+`gcc-riscv64-unknown-elf` 13.2, `picolibc-riscv64-unknown-elf`,
+`qemu-system-riscv32` 8.2). Docker is the only host requirement:
 
-- Counting: QEMU `-machine virt -icount shift=0`; the port's `bench_now()`
-  reads the `instret` CSR immediately before and after `run()`. The count
-  includes the few instructions of the call itself (`timer_overhead` in the
-  header). The counter would be checked against a loop of known length.
-- `-mno-div` means no hardware divide: the port must provide software
-  division (the distribution libgcc divides in hardware) and the build must
-  fail if a div/rem instruction is in the image.
-- This is not the GNU `riscv32-unknown-elf-run` simulator; instruction counts
-  of the same binary should match, but the C library and compiler version
-  change counts, so compare only runs with the same header.
+    docker/run.sh PORT=rv32im CONFIG=small run       # builds the image on first use
+    docker/run.sh PORT=rv32im CONFIG=default MEM=word ARGS="--json" run
+
+The build directory inside the kit is shared with the host; names include
+the OS and CPU, so macOS and container builds do not collide.
+
+How instructions are counted: QEMU runs with `-icount shift=0`, which counts
+translated instructions exactly, and the `instret` CSR then reads the number
+of retired RISC-V instructions. `bench_now()` reads it immediately before and
+after `run()`, so the count includes the call overhead (the header shows
+`timer_overhead`, 8 instructions). A calibration with a loop of 100000
+iterations of three instructions read 300006. The image, one `bench`
+binary, is run once per CONFIG; `n` is 3 by default (counts are
+deterministic, small differences between runs come from the heap state and
+the fixed RNG's blinding).
+
+Things that change the count and are therefore in the header:
+
+- `-mno-div`: the distribution libgcc divides in hardware, so the port ships
+  `softdiv.c` (shift-and-subtract) and the build fails if a div/rem
+  instruction is found in the image. The firmware's own division routine is
+  probably cheaper per call; divisions are a negligible share of the totals.
+- C library `memcpy`/`memset`: picolibc built for size copies byte by byte,
+  newlib (and most firmware C libraries) copy words. `MEM=word` links
+  `port/rv32im/fastmem.c`. The difference is about 12 percent of an ECDSA
+  verify. Both are reported; compare only results with the same `# mem` line.
+- Compiler version and flags, Mbed TLS version and `CONFIG`.
+
+This is not the GNU `riscv32-unknown-elf-run` simulator. For the same
+binary the two should count the same retired instructions; that has not
+been checked.
 
 ## Adding a port
 
