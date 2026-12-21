@@ -8,7 +8,7 @@
 #   CRYPTOKIT_CONFIG     kit configuration: default or small (elliptic curve tables)
 #   CRYPTOKIT_OPT        optimisation flag for the kit objects, e.g. -O2; empty = the
 #                        firmware's own (-Os)
-CRYPTOKIT ?= 0
+CRYPTOKIT ?= 1
 CRYPTOKIT_CONFIG ?= default
 CRYPTOKIT_OPT ?=
 ifeq ($(CRYPTOKIT),1)
