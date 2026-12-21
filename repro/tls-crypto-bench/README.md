@@ -389,11 +389,16 @@ the Makefile glue) lives in the firmware branch that uses the kit, not here.
   (`port/u64/timer_itu.c`), which both firmwares use: a 16 bit counter of milliseconds, and the RTOS tick
   source, a down counter that runs on the system clock and reloads every `U64_ITU_PERIOD` clocks, of which only
   the low 16 bits can be read. Each timestamp is tied to a 1 ms edge (the start waits for one, the end waits
-  for the next one after the timestamp and counts the clocks that pass), so the resolution is one system clock
-  and the uncertainty about one poll interval (printed as `timer_poll_gap_clocks`). Calibrated against the 1 ms
-  counter at start (`timer_clocks_per_ms`, which also gives the real system clock); readings disturbed by a
-  longer interruption are counted (`timer_glitches_so_far`).
-  `port/u64/test/sim_test.c` runs both timers against a model of the registers on a host computer.
+  for the next one after the timestamp and counts the clocks that pass). All register reads happen with interrupts
+  off, for at most about 1 ms at a time (hooks `u64_hw_critical_enter/exit`), so no interrupt or task can get
+  between two of them. The error of one interval is within about one poll period (`timer_poll_period_clocks`,
+  printed in ns as `timer_resolution_ns`; `timer_overhead` below that is 0). The clocks per ms are measured at start
+  (`timer_clocks_per_ms`) as the mean over 64 whole milliseconds, each inside its own critical section, and
+  only scale the sub-millisecond part. A reading that fails a plausibility check (`timer_errors_so_far`) makes the core
+  repeat the timed run (hook `bench_sample_ok`, at most 4 times, counted in `timer_discarded_samples_so_far`; a sample that
+  cannot be had is reported `check=FAIL why=timer`). A failed reading never produces an absolute counter value.
+  `port/u64/test/run_sim.sh` runs the timer and its first version against a model of the registers with injected
+  preemption on a host computer (`sim_test.c`).
 - The core's header is printed once per group of operations: the slow ECC and RSA operations get few runs
   (`n_slow`), the middle group more (`n_mid`), the short ones the most (`n_fast`), because the
   slowest operations take tens of seconds on the Nios II. Each group is one `bench_main` call with `--op`

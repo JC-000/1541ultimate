@@ -65,6 +65,12 @@ static inline int bench_cmp(const void *got, const void *expected, size_t n)
  * bench_unit(): "ns", "cycles" or "instr". */
 uint64_t bench_now(void);
 const char *bench_unit(void);
+/* Optional. Called right after the second bench_now() of every timed run: 0 means the timer saw something
+ * that invalidates this sample, and the run is repeated (at most BENCH_SAMPLE_RETRIES times, then the
+ * operation is reported with check=FAIL why=timer). The default (a weak definition in bench_main.c) is 1:
+ * ports that cannot tell never discard anything. */
+int bench_sample_ok(void);
+#define BENCH_SAMPLE_RETRIES 4
 /* Short port name for the output header, for example "host". */
 const char *bench_port_name(void);
 /* Extra header lines, "key: value\n" each, or NULL. */

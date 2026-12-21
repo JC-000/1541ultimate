@@ -25,6 +25,10 @@ uint32_t u64_hw_tick_count(void);
  * which counts every system clock and reloads after U64_ITU_PERIOD clocks
  * (the FreeRTOS tick source). */
 uint16_t u64_hw_irq_cnt16(void);
+/* Interrupts off / on (taskENTER_CRITICAL / taskEXIT_CRITICAL; nestable). The timer holds them for at most
+ * about one millisecond at a time, around its register reads, so that nothing can get between two of them. */
+void u64_hw_critical_enter(void);
+void u64_hw_critical_exit(void);
 /* ---- compile-time constants (-D from the host build) ------------------ */
 /* U64_ITU_PERIOD = clocks per reload of the ITU interrupt timer, ((reload value + 1) * 256), which
  *                  the firmware programs as the RTOS tick source: ((CLOCK_FREQ >> 8) / 200) << 8.
@@ -49,10 +53,11 @@ const char *u64_port_output(size_t *len);
 void u64_port_progress(int *done, int *total);
 /* Timer facts for the header and the status. */
 typedef struct {
-    uint32_t cycles_per_ms;   /* measured */
-    uint32_t glitches;        /* disturbed readings (preemption longer than the counter window) */
-    uint32_t sync_retries;
-    uint32_t poll_gap_clocks; /* shortest interval between two polls of the counters (RISC-V), clocks */
+    uint32_t cycles_per_ms;      /* measured */
+    uint32_t errors;             /* readings that failed a plausibility check */
+    uint32_t discarded;          /* timed runs thrown away and repeated because of such a failure */
+    uint32_t poll_period_clocks; /* clocks between two polls of the counters (mean) */
+    uint32_t resolution_ns;      /* one poll period in ns: the error of one interval is within +- this */
     const char *method;
 } u64_timer_info;
 void u64_timer_get_info(u64_timer_info *i);
@@ -63,6 +68,8 @@ int u64_timer_init(void);
 uint64_t u64_timer_begin(void);
 uint64_t u64_timer_end(void);
 const char *u64_timer_describe(void); /* "key: value\n" lines */
+/* 0 if the sample just timed had a failed reading (counted as discarded; the core repeats the run), else 1. */
+int u64_timer_sample_ok(void);
 
 /* Number of run groups and their operations (port.c). */
 #define U64_NS_MAX_OUT (28 * 1024)

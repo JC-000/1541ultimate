@@ -36,6 +36,7 @@ uint64_t bench_now(void)
     return g_phase ? u64_timer_begin() : u64_timer_end();
 }
 const char *bench_unit(void) { return "ns"; }
+int bench_sample_ok(void) { return u64_timer_sample_ok(); }
 #ifdef U64_CPU_NIOS
 const char *bench_port_name(void) { return "ultimate-nios2"; }
 #else
@@ -82,9 +83,10 @@ const char *bench_port_info(void)
     size_t at = cat(0, g_host_info);
     at = cat(at, u64_timer_describe());
     at = cat_num(at, "timer_clocks_per_ms", ti.cycles_per_ms);
-    at = cat_num(at, "timer_poll_gap_clocks", ti.poll_gap_clocks);
-    at = cat_num(at, "timer_glitches_so_far", ti.glitches);
-    at = cat_num(at, "timer_sync_retries_so_far", ti.sync_retries);
+    at = cat_num(at, "timer_poll_period_clocks", ti.poll_period_clocks);
+    at = cat_num(at, "timer_resolution_ns", ti.resolution_ns);
+    at = cat_num(at, "timer_errors_so_far", ti.errors);
+    at = cat_num(at, "timer_discarded_samples_so_far", ti.discarded);
     at = cat_num(at, "runs_slow_group", (uint32_t)g_cfg_slow);
     at = cat_num(at, "runs_mid_group", (uint32_t)g_cfg_mid);
     at = cat_num(at, "runs_fast_group", (uint32_t)g_cfg_fast);

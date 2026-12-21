@@ -90,6 +90,8 @@ static int selected(const char *list, const char *name)
     return 0;
 }
 
+__attribute__((weak)) int bench_sample_ok(void) { return 1; }
+
 static uint64_t timer_overhead(void)
 {
     uint64_t best = ~(uint64_t)0;
@@ -202,10 +204,17 @@ int bench_main(int argc, char **argv)
 
         if (op->setup() != 0) why = "setup";
         for (int r = 0; !why && r < n; r++) {
-            if (op->prep) op->prep();
-            uint64_t t0 = bench_now();
-            int rc = op->run();
-            uint64_t t1 = bench_now();
+            uint64_t t0, t1;
+            int rc;
+            for (int attempt = 0;; attempt++) {
+                if (op->prep) op->prep();
+                t0 = bench_now();
+                rc = op->run();
+                t1 = bench_now();
+                if (bench_sample_ok()) break;       /* the timer invalidated this sample: run it again */
+                if (attempt >= BENCH_SAMPLE_RETRIES) { why = "timer"; break; }
+            }
+            if (why) break;
             dt[r] = t1 - t0;
             done++;
             if (op->check(rc) != 0) why = "result";
