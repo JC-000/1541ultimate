@@ -29,7 +29,8 @@ static int setup_ok(void) { return 0; }
 
 /* The verifier gets mu, the 64-byte message representative, instead of a
  * message (ACVP "external mu" interface), the same input size for both
- * parameter sets. Hashing a message into mu is not timed. prep() restores
+ * parameter sets. Not timed: tr = SHAKE256(pk) and the hashing of tr, context and
+ * message into mu (see README, "Test vectors"). prep() restores
  * the valid mu; negprep() flips one bit of it. */
 static uint8_t g_mu[sizeof V_MU];
 

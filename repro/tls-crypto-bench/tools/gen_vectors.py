@@ -265,8 +265,8 @@ def main():
     # (external, not pre-hash) passing case with a small message for both
     # parameter sets (smallest: ML-DSA-65 1-byte message with a 217-byte
     # context, ML-DSA-87 7096 bytes), so the externalMu groups are used: the
-    # input is 64 bytes for both. The kit then does not time the hashing of
-    # the message into mu (SHAKE256 over tr || 0x00 || ctxlen || ctx || msg).
+    # input is 64 bytes for both. The kit then does not time tr =
+    # SHAKE256(pk) nor the hashing of tr || 0x00 || ctxlen || ctx || msg into mu.
     d = get("mldsa_sigver")
     for ps, tag in (("ML-DSA-65", "MLDSA65"), ("ML-DSA-87", "MLDSA87")):
         g = next(g for g in d["testGroups"] if g["parameterSet"] == ps and g["signatureInterface"] == "internal" and g["externalMu"] is True)

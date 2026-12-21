@@ -1,0 +1,33 @@
+Third-party data in this kit
+============================
+
+core/vectors.h holds test vectors that tools/gen_vectors.py extracted from
+two public data sets. The generated header lists the exact files and their
+sha256 values.
+
+Project Wycheproof (C2SP/wycheproof)
+  https://github.com/C2SP/wycheproof
+  commit cb2308fa39a7451e03405ef4796d62dc9924d82d
+  Licence: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+  Used: one valid test case each of ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384,
+  ecdh_secp256r1_ecpoint, x25519 and rsa_signature_3072_sha256 (testvectors_v1).
+  The data are copied unmodified into byte arrays; the SHA-256/SHA-384 digests
+  of the test messages were computed by the script.
+
+NIST ACVP-Server (usnistgov/ACVP-Server)
+  https://github.com/usnistgov/ACVP-Server
+  commit c719d09ba78c58c8a2083f0967c23fafb2e088bc
+  Source of the ML-KEM-keyGen-FIPS203, ML-KEM-encapDecap-FIPS203 and
+  ML-DSA-sigVer-FIPS204 internalProjection.json files (gen-val/json-files).
+  Terms (from that repository's README, "License"): NIST-developed software
+  is provided by NIST as a public service; it may be used, copied and
+  distributed provided the notice is kept intact; modified works must carry a
+  notice stating that they were changed; NIST is to be acknowledged as the
+  source; software developed by NIST employees is not subject to copyright
+  protection within the United States. This kit extracts single test cases
+  into byte arrays and changes nothing else. Source: National Institute of
+  Standards and Technology.
+
+The cryptographic code under test (Mbed TLS, mlkem-native, mldsa-native) is
+not part of this repository: fetch.sh downloads it, and each keeps its own
+licence (see the table in README.md).
