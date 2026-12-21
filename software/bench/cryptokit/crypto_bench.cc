@@ -36,6 +36,9 @@ uint32_t u64_hw_tick_count(void) { return (uint32_t)xTaskGetTickCount(); }
 // The ITU interrupt timer is the RTOS tick source on both CPUs (software/portable/{nios,riscv}/*_main.c): it reloads every
 // ((CLOCK_FREQ >> 8) / 200) << 8 system clocks.
 static_assert(U64_ITU_PERIOD == (((CLOCK_FREQ >> 8) / 200) << 8), "the ITU reload period of the RTOS tick");
+// Interrupts off around the timer's register reads (at most about 1 ms at a time; the tick interrupt then runs late, never lost).
+void u64_hw_critical_enter(void) { taskENTER_CRITICAL(); }
+void u64_hw_critical_exit(void) { taskEXIT_CRITICAL(); }
 uint16_t u64_hw_irq_cnt16(void)
 {
     uint8_t h, l, h2;
@@ -174,7 +177,9 @@ API_CALL(GET, machine, crypto_bench, NULL, ARRAY( { {"offset", P_OPTIONAL} }))
     resp->json->add("ops_done", done);
     resp->json->add("ops_total", total);
     resp->json->add("elapsed_ms", state == 2 ? (int)bench_elapsed_ms : (int)((xTaskGetTickCount() - bench_ticks0) * (1000u / configTICK_RATE_HZ)));
-    resp->json->add("timer_glitches", (int)ti.glitches);
+    resp->json->add("timer_glitches", (int)ti.errors);   // readings that failed a plausibility check (key kept for the runners)
+    resp->json->add("timer_discarded_samples", (int)ti.discarded);
+    resp->json->add("timer_resolution_ns", (int)ti.resolution_ns);
     resp->json->add("timer_clocks_per_ms", (int)ti.cycles_per_ms);
     resp->json->add("heap_free_bytes", (int)xPortGetFreeHeapSize());
     resp->json->add("heap_min_free_bytes_ever", (int)xPortGetMinimumEverFreeHeapSize());
