@@ -67,6 +67,10 @@ $(BUILD)/cflags.txt: FORCE
 $(BUILD)/args.txt: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(ARGS)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+# The kit commit is compiled into the header: rebuild bench_main.o when it changes.
+$(BUILD)/commit.txt: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(KIT_COMMIT)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 FORCE:
 
 CFLAGS_ONE = $(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)
@@ -77,7 +81,7 @@ $(BUILD)/mbedtls/%.o: $(TP)/mbedtls/library/%.c $(BUILD)/cflags.txt
 $(BUILD)/libmbedcrypto.a: $(MBED_OBJS)
 	rm -f $@; $(AR) rcs $@ $^
 
-$(BUILD)/bench_main.o: core/bench_main.c $(CORE_HDRS) $(BUILD)/cflags.txt
+$(BUILD)/bench_main.o: core/bench_main.c $(CORE_HDRS) $(BUILD)/cflags.txt $(BUILD)/commit.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(INFO_DEFS) -DBENCH_CC_NAME='"$(shell $(CC_NAME_CMD))"' \
 	  -DBENCH_CC_FLAGS='"$(CFLAGS_ONE)"' -c $< -o $@
 $(BUILD)/bench_info.o: core/bench_info.c $(CORE_HDRS) $(BUILD)/cflags.txt
