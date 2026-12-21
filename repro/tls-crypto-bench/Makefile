@@ -40,6 +40,7 @@ define MLD_DEFS
 endef
 MLD_INC   = -I$(TP)/mldsa-native/mldsa
 CORE_INC  = -I$(here)/core
+CORE_HDRS = $(wildcard $(here)/core/*.h)
 
 CC_NAME_CMD = $(CC) --version | head -n 1
 INFO_DEFS = -DBENCH_KIT_COMMIT='"$(KIT_COMMIT)"' -DBENCH_CONFIG_NAME='"$(CONFIG)"' \
@@ -71,20 +72,20 @@ $(BUILD)/mbedtls/%.o: $(TP)/mbedtls/library/%.c $(BUILD)/cflags.txt
 $(BUILD)/libmbedcrypto.a: $(MBED_OBJS)
 	rm -f $@; $(AR) rcs $@ $^
 
-$(BUILD)/bench_main.o: core/bench_main.c $(BUILD)/cflags.txt
+$(BUILD)/bench_main.o: core/bench_main.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(INFO_DEFS) -DBENCH_CC_NAME='"$(shell $(CC_NAME_CMD))"' \
 	  -DBENCH_CC_FLAGS='"$(CFLAGS_ONE)"' -c $< -o $@
-$(BUILD)/bench_info.o: core/bench_info.c $(BUILD)/cflags.txt
+$(BUILD)/bench_info.o: core/bench_info.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(MBED_DEFS) $(MBED_INC) $(INFO_DEFS) -c $< -o $@
-$(BUILD)/bench_table.o: core/bench_table.c
+$(BUILD)/bench_table.o: core/bench_table.c $(CORE_HDRS)
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) -c $< -o $@
-$(BUILD)/ops_classic.o: core/ops_classic.c core/vectors.h $(BUILD)/cflags.txt
+$(BUILD)/ops_classic.o: core/ops_classic.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(MBED_DEFS) $(MBED_INC) $(BENCH_EXTRA) -c $< -o $@
-$(BUILD)/ops_mlkem.o: core/ops_mlkem.c core/vectors.h $(BUILD)/cflags.txt
+$(BUILD)/ops_mlkem.o: core/ops_mlkem.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(MLK_DEFS) $(MLK_INC) $(BENCH_EXTRA) -c $< -o $@
-$(BUILD)/ops_mldsa65.o: core/ops_mldsa.c core/vectors.h $(BUILD)/cflags.txt
+$(BUILD)/ops_mldsa65.o: core/ops_mldsa.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(call MLD_DEFS,65) $(MLD_INC) $(BENCH_EXTRA) -c $< -o $@
-$(BUILD)/ops_mldsa87.o: core/ops_mldsa.c core/vectors.h $(BUILD)/cflags.txt
+$(BUILD)/ops_mldsa87.o: core/ops_mldsa.c $(CORE_HDRS) $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(call MLD_DEFS,87) $(MLD_INC) $(BENCH_EXTRA) -c $< -o $@
 $(BUILD)/mlkem.o: $(TP)/mlkem-native/mlkem/mlkem_native.c $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(MLK_DEFS) $(MLK_INC) -c $< -o $@

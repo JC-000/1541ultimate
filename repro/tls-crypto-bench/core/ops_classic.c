@@ -22,12 +22,7 @@
 
 #include <string.h>
 
-/* BENCH_CORRUPT_VECTORS=1 flips one bit of the expected result of every
- * operation, to show that a wrong vector is reported. See README. */
-#ifndef BENCH_CORRUPT_VECTORS
-#define BENCH_CORRUPT_VECTORS 0
-#endif
-static uint8_t flip(uint8_t b) { return (uint8_t)(b ^ (BENCH_CORRUPT_VECTORS ? 1 : 0)); }
+#define MARK 0xA5 /* fill byte of output buffers before every run */
 
 /* ---- ECDSA verify --------------------------------------------------- */
 /* run(): load the group, load the public key point, parse the DER signature
@@ -50,30 +45,41 @@ static int ecdsa_run(mbedtls_ecp_group_id gid, const uint8_t *pub, size_t publen
 static int setup_ok(void) { return 0; }
 static int check_rc0(int rc) { return rc; }
 
+/* Working copies of the inputs. prep() restores the valid ones, negprep()
+ * flips one bit of the digest. */
+static uint8_t g_edig[48], g_esig[112];
+typedef char sig_fits[(sizeof V_ECDSA_P256_SIG <= sizeof g_esig && sizeof V_ECDSA_P384_SIG <= sizeof g_esig) ? 1 : -1];
+
+static void ecdsa_load(const uint8_t *dig, size_t dl, const uint8_t *sig, size_t sl, int bad)
+{
+    memcpy(g_edig, dig, dl);
+    memcpy(g_esig, sig, sl);
+    if (bad) g_edig[0] ^= 1u;
+}
+static void p256_prep(void) { ecdsa_load(V_ECDSA_P256_DIGEST, 32, V_ECDSA_P256_SIG, sizeof V_ECDSA_P256_SIG, BENCH_CORRUPT_VECTORS); }
+static void p256_neg(void) { ecdsa_load(V_ECDSA_P256_DIGEST, 32, V_ECDSA_P256_SIG, sizeof V_ECDSA_P256_SIG, 1); }
 static int p256_run(void)
 {
-    uint8_t d[32];
-    memcpy(d, V_ECDSA_P256_DIGEST, 32);
-    d[0] = flip(d[0]);
     return ecdsa_run(MBEDTLS_ECP_DP_SECP256R1, V_ECDSA_P256_PUB, sizeof V_ECDSA_P256_PUB,
-                     d, 32, V_ECDSA_P256_SIG, sizeof V_ECDSA_P256_SIG);
+                     g_edig, 32, g_esig, sizeof V_ECDSA_P256_SIG);
 }
+static void p384_prep(void) { ecdsa_load(V_ECDSA_P384_DIGEST, 48, V_ECDSA_P384_SIG, sizeof V_ECDSA_P384_SIG, BENCH_CORRUPT_VECTORS); }
+static void p384_neg(void) { ecdsa_load(V_ECDSA_P384_DIGEST, 48, V_ECDSA_P384_SIG, sizeof V_ECDSA_P384_SIG, 1); }
 static int p384_run(void)
 {
-    uint8_t d[48];
-    memcpy(d, V_ECDSA_P384_DIGEST, 48);
-    d[0] = flip(d[0]);
     return ecdsa_run(MBEDTLS_ECP_DP_SECP384R1, V_ECDSA_P384_PUB, sizeof V_ECDSA_P384_PUB,
-                     d, 48, V_ECDSA_P384_SIG, sizeof V_ECDSA_P384_SIG);
+                     g_edig, 48, g_esig, sizeof V_ECDSA_P384_SIG);
 }
-const bench_op bench_op_ecdsa_verify_p256 = {"ecdsa_verify_p256", setup_ok, NULL, p256_run, check_rc0, NULL};
-const bench_op bench_op_ecdsa_verify_p384 = {"ecdsa_verify_p384", setup_ok, NULL, p384_run, check_rc0, NULL};
+const bench_op bench_op_ecdsa_verify_p256 = {"ecdsa_verify_p256", setup_ok, p256_prep, p256_run, check_rc0, NULL, p256_neg};
+const bench_op bench_op_ecdsa_verify_p384 = {"ecdsa_verify_p384", setup_ok, p384_prep, p384_run, check_rc0, NULL, p384_neg};
 
 /* ---- ECDH / X25519 -------------------------------------------------- */
 
 static uint8_t g_shared[32];
 static uint8_t g_pub[65];
 
+static void shared_prep(void) { memset(g_shared, MARK, sizeof g_shared); }
+static void pub_prep(void) { memset(g_pub, MARK, sizeof g_pub); }
 static int ecdh_p256_run(void)
 {
     mbedtls_ecp_group g;
@@ -97,9 +103,9 @@ static int ecdh_p256_run(void)
 }
 static int ecdh_p256_check(int rc)
 {
-    return rc || memcmp(g_shared, V_ECDH_P256_SHARED, 32) || (BENCH_CORRUPT_VECTORS != 0);
+    return rc || bench_cmp(g_shared, V_ECDH_P256_SHARED, 32);
 }
-const bench_op bench_op_ecdh_p256 = {"ecdh_p256", setup_ok, NULL, ecdh_p256_run, ecdh_p256_check, NULL};
+const bench_op bench_op_ecdh_p256 = {"ecdh_p256", setup_ok, shared_prep, ecdh_p256_run, ecdh_p256_check, NULL};
 
 /* Key generation: public = d * G with the generator's comb table. The private
  * scalar is fixed by the vector instead of drawn from an RNG. */
@@ -124,9 +130,9 @@ static int ecdh_p256_keygen_run(void)
 }
 static int ecdh_p256_keygen_check(int rc)
 {
-    return rc || memcmp(g_pub, V_ECDH_P256_PUB, 65) || (BENCH_CORRUPT_VECTORS != 0);
+    return rc || bench_cmp(g_pub, V_ECDH_P256_PUB, 65);
 }
-const bench_op bench_op_ecdh_p256_keygen = {"ecdh_p256_keygen", setup_ok, NULL, ecdh_p256_keygen_run, ecdh_p256_keygen_check, NULL};
+const bench_op bench_op_ecdh_p256_keygen = {"ecdh_p256_keygen", setup_ok, pub_prep, ecdh_p256_keygen_run, ecdh_p256_keygen_check, NULL};
 
 /* X25519. Private keys are clamped as in RFC 7748 (what the TLS stack's key
  * generation does) and read little endian. */
@@ -158,9 +164,9 @@ static int x25519_run(void)
 }
 static int x25519_check(int rc)
 {
-    return rc || memcmp(g_shared, V_X25519_SHARED, 32) || (BENCH_CORRUPT_VECTORS != 0);
+    return rc || bench_cmp(g_shared, V_X25519_SHARED, 32);
 }
-const bench_op bench_op_x25519 = {"x25519", setup_ok, NULL, x25519_run, x25519_check, NULL};
+const bench_op bench_op_x25519 = {"x25519", setup_ok, shared_prep, x25519_run, x25519_check, NULL};
 
 static int x25519_keygen_run(void)
 {
@@ -186,51 +192,58 @@ static int x25519_keygen_run(void)
 }
 static int x25519_keygen_check(int rc)
 {
-    return rc || memcmp(g_pub, V_X25519_KG_PUB, 32) || (BENCH_CORRUPT_VECTORS != 0);
+    return rc || bench_cmp(g_pub, V_X25519_KG_PUB, 32);
 }
-const bench_op bench_op_x25519_keygen = {"x25519_keygen", setup_ok, NULL, x25519_keygen_run, x25519_keygen_check, NULL};
+const bench_op bench_op_x25519_keygen = {"x25519_keygen", setup_ok, pub_prep, x25519_keygen_run, x25519_keygen_check, NULL};
 
 /* ---- RSA-3072 verify, PKCS#1 v1.5, SHA-256, e = 65537 ---------------- */
 /* run() builds the key from N and e, completes it and verifies, so the
  * Montgomery constants are computed in every run, as for a freshly parsed
  * certificate key. */
+static uint8_t g_rdig[32];
+static void rsa_load(int bad)
+{
+    memcpy(g_rdig, V_RSA3072_DIGEST, 32);
+    if (bad) g_rdig[0] ^= 1u;
+}
+static void rsa_prep(void) { rsa_load(BENCH_CORRUPT_VECTORS); }
+static void rsa_neg(void) { rsa_load(1); }
 static int rsa_run(void)
 {
     static const uint8_t e[3] = {0x01, 0x00, 0x01};
-    uint8_t d[32];
     mbedtls_rsa_context r;
     int rc;
-    memcpy(d, V_RSA3072_DIGEST, 32);
-    d[0] = flip(d[0]);
     mbedtls_rsa_init(&r);
     rc = mbedtls_rsa_import_raw(&r, V_RSA3072_N, sizeof V_RSA3072_N, NULL, 0, NULL, 0, NULL, 0, e, 3);
     if (rc == 0) rc = mbedtls_rsa_complete(&r);
-    if (rc == 0) rc = mbedtls_rsa_pkcs1_verify(&r, MBEDTLS_MD_SHA256, 32, d, V_RSA3072_SIG);
+    if (rc == 0) rc = mbedtls_rsa_pkcs1_verify(&r, MBEDTLS_MD_SHA256, 32, g_rdig, V_RSA3072_SIG);
     mbedtls_rsa_free(&r);
     return rc;
 }
-const bench_op bench_op_rsa3072_verify = {"rsa3072_verify", setup_ok, NULL, rsa_run, check_rc0, NULL};
+const bench_op bench_op_rsa3072_verify = {"rsa3072_verify", setup_ok, rsa_prep, rsa_run, check_rc0, NULL, rsa_neg};
 
 /* ---- hashes and AEAD over 1 KiB / 16 KiB ----------------------------- */
 
 #define REC 16384
 static uint8_t g_in[REC], g_out[REC], g_dig[64];
 
+static void dig_prep(void) { memset(g_dig, MARK, sizeof g_dig); }
 static int sha256_setup(void) { bench_pattern(g_in, 1024, 1); return 0; }
 static int sha256_run(void) { return mbedtls_sha256(g_in, 1024, g_dig, 0); }
-static int sha256_check(int rc) { return rc || memcmp(g_dig, V_SHA256_1K, 32) || (BENCH_CORRUPT_VECTORS != 0); }
-const bench_op bench_op_sha256_1k = {"sha256_1k", sha256_setup, NULL, sha256_run, sha256_check, NULL};
+static int sha256_check(int rc) { return rc || bench_cmp(g_dig, V_SHA256_1K, 32); }
+const bench_op bench_op_sha256_1k = {"sha256_1k", sha256_setup, dig_prep, sha256_run, sha256_check, NULL};
 
 static int sha384_setup(void) { bench_pattern(g_in, 1024, 2); return 0; }
 static int sha384_run(void) { return mbedtls_sha512(g_in, 1024, g_dig, 1); }
-static int sha384_check(int rc) { return rc || memcmp(g_dig, V_SHA384_1K, 48) || (BENCH_CORRUPT_VECTORS != 0); }
-const bench_op bench_op_sha384_1k = {"sha384_1k", sha384_setup, NULL, sha384_run, sha384_check, NULL};
+static int sha384_check(int rc) { return rc || bench_cmp(g_dig, V_SHA384_1K, 48); }
+const bench_op bench_op_sha384_1k = {"sha384_1k", sha384_setup, dig_prep, sha384_run, sha384_check, NULL};
 
 /* One 16 KiB record. The key schedule is done in setup(): a TLS connection
  * sets the key once and then protects many records. */
 static mbedtls_gcm_context g_gcm;
 static uint8_t g_tag[16], g_iv[12], g_aad[13];
 
+static void aead_prep(void) { memset(g_out, MARK, sizeof g_out); memset(g_tag, MARK, sizeof g_tag); }
 static int gcm_setup(void)
 {
     uint8_t key[16];
@@ -250,11 +263,11 @@ static int aead_check(int rc, const uint8_t *tag, const uint8_t *ctsha)
     uint8_t h[32];
     if (rc) return rc;
     if (mbedtls_sha256(g_out, REC, h, 0)) return 1;
-    return memcmp(g_tag, tag, 16) || memcmp(h, ctsha, 32) || (BENCH_CORRUPT_VECTORS != 0);
+    return bench_cmp(g_tag, tag, 16) || bench_cmp(h, ctsha, 32);
 }
 static int gcm_check(int rc) { return aead_check(rc, V_AESGCM_TAG, V_AESGCM_CT_SHA256); }
 static void gcm_teardown(void) { mbedtls_gcm_free(&g_gcm); }
-const bench_op bench_op_aes128gcm_16k = {"aes128gcm_16k", gcm_setup, NULL, gcm_run, gcm_check, gcm_teardown};
+const bench_op bench_op_aes128gcm_16k = {"aes128gcm_16k", gcm_setup, aead_prep, gcm_run, gcm_check, gcm_teardown};
 
 static mbedtls_chachapoly_context g_cp;
 static uint8_t g_nonce[12];
@@ -275,4 +288,4 @@ static int cp_run(void)
 }
 static int cp_check(int rc) { return aead_check(rc, V_CHACHA_TAG, V_CHACHA_CT_SHA256); }
 static void cp_teardown(void) { mbedtls_chachapoly_free(&g_cp); }
-const bench_op bench_op_chacha20poly1305_16k = {"chacha20poly1305_16k", cp_setup, NULL, cp_run, cp_check, cp_teardown};
+const bench_op bench_op_chacha20poly1305_16k = {"chacha20poly1305_16k", cp_setup, aead_prep, cp_run, cp_check, cp_teardown};

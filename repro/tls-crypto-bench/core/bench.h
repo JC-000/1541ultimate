@@ -16,8 +16,10 @@ typedef struct bench_op {
     /* Untimed, once per operation: load vectors, build contexts that a TLS
      * stack would also keep across calls. Return 0 on success. */
     int (*setup)(void);
-    /* Untimed, before every timed run (for example to restore a buffer that
-     * run() overwrites). May be NULL. */
+    /* Untimed, before every timed run: put the valid input in place and fill
+     * every output buffer with a marker byte, so a run() that does nothing, or
+     * works only on its first call, fails check(). May be NULL only if run()
+     * has no inputs it changes and no outputs. */
     void (*prep)(void);
     /* Timed. Does the work of exactly one operation and leaves its result in
      * static storage. The return value is passed on to check(). */
@@ -27,7 +29,35 @@ typedef struct bench_op {
     int (*check)(int run_rc);
     /* Untimed, once after the last run. May be NULL. */
     void (*teardown)(void);
+    /* Verify operations only, otherwise NULL. Untimed, once after the last
+     * timed run: put a wrong input in place (one bit of the digest or message
+     * flipped). The runner then calls run() once more, which must return
+     * non-zero; if it returns 0 the operation fails its check. prep() puts
+     * the valid input back before the next timed run. */
+    void (*negprep)(void);
 } bench_op;
+
+/* BENCH_CORRUPT_VECTORS=1 (build option, see README): every check compares
+ * against an expected value with one bit flipped (bench_cmp), and verify
+ * operations are given an input with one bit flipped, so every check must
+ * FAIL. The failure comes from the comparison or from the verification. */
+#ifndef BENCH_CORRUPT_VECTORS
+#define BENCH_CORRUPT_VECTORS 0
+#endif
+
+/* Compare n bytes of a result with the expected value. Returns 0 when equal.
+ * With BENCH_CORRUPT_VECTORS=1 bit 0 of expected[0] is flipped first. */
+static inline int bench_cmp(const void *got, const void *expected, size_t n)
+{
+    const uint8_t *g = (const uint8_t *)got, *e = (const uint8_t *)expected;
+    uint8_t d = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t x = e[i];
+        if (BENCH_CORRUPT_VECTORS && i == 0) x ^= 1u;
+        d |= (uint8_t)(g[i] ^ x);
+    }
+    return d != 0;
+}
 
 /* ---- provided by the port -------------------------------------------- */
 

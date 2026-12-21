@@ -210,6 +210,12 @@ int bench_main(int argc, char **argv)
             done++;
             if (op->check(rc) != 0) why = "result";
         }
+        if (!why && op->negprep) {
+            /* Must-fail check of a verify operation: a wrong input must be
+             * rejected by the same run() that was timed. */
+            op->negprep();
+            if (op->run() == 0) why = "accepted-bad-input";
+        }
         if (op->teardown) op->teardown();
         if (why) failed++;
 

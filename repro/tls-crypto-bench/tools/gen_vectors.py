@@ -38,14 +38,14 @@ ACVP = "c719d09ba78c58c8a2083f0967c23fafb2e088bc"
 WYCH = "cb2308fa39a7451e03405ef4796d62dc9924d82d"
 
 FILES = {
-    "mlkem_keygen": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json" % ACVP, None),
-    "mlkem_encdec": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json" % ACVP, None),
-    "mldsa_sigver": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json" % ACVP, None),
-    "ecdsa256": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdsa_secp256r1_sha256_test.json" % WYCH, None),
-    "ecdsa384": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdsa_secp384r1_sha384_test.json" % WYCH, None),
-    "ecdh256": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdh_secp256r1_ecpoint_test.json" % WYCH, None),
-    "x25519": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/x25519_test.json" % WYCH, None),
-    "rsa3072": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/rsa_signature_3072_sha256_test.json" % WYCH, None),
+    "mlkem_keygen": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json" % ACVP, "1708c2d54d17a53577cd56694c002ef7a6687baaf05d567a077fee770a56d713"),
+    "mlkem_encdec": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json" % ACVP, "42d4cf0816c9998fd43259ffd28773944be096a94dff2140346fa3f6de75f055"),
+    "mldsa_sigver": ("https://raw.githubusercontent.com/usnistgov/ACVP-Server/%s/gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json" % ACVP, "4854f7925098fab1a5d934ad9d18c7173588257fded326749977630d5fe9173a"),
+    "ecdsa256": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdsa_secp256r1_sha256_test.json" % WYCH, "182db4f3e230f6f9fa9f800d2a614dede30284b8e8438bbfe1171905402e9332"),
+    "ecdsa384": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdsa_secp384r1_sha384_test.json" % WYCH, "8a5b3ae1760975143414811f13588c24d951d9d8c904195087ba327591dfe9cc"),
+    "ecdh256": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/ecdh_secp256r1_ecpoint_test.json" % WYCH, "648f16d077caf2400d02331ca51f44744c72c799830c8d0595d0b18b6dd9f886"),
+    "x25519": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/x25519_test.json" % WYCH, "35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d"),
+    "rsa3072": ("https://raw.githubusercontent.com/C2SP/wycheproof/%s/testvectors_v1/rsa_signature_3072_sha256_test.json" % WYCH, "0f5f18cabfaad3e2792e82f7e9882f8999049b456714de924b8a5e202f61ca43"),
 }
 
 
@@ -56,6 +56,10 @@ def fetch(cache, name):
         with urllib.request.urlopen(url) as r, open(path, "wb") as f:
             f.write(r.read())
     data = open(path, "rb").read()
+    want = FILES[name][1]
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        raise SystemExit("%s: sha256 %s does not match the pinned %s (delete %s to download again)" % (name, got, want, path))
     return json.loads(data), hashlib.sha256(data).hexdigest(), url
 
 
@@ -256,17 +260,20 @@ def main():
     arr("V_MLKEM768_SS", h(t["k"]), "expected shared secret")
     arr("V_MLKEM768_DK", h(t["dk"]), "decapsulation key belonging to ek (same test case)")
 
-    # ML-DSA verify
+    # ML-DSA verify, "external mu" interface: the verifier is given the 64-byte
+    # message representative mu instead of the message. ACVP has no pure
+    # (external, not pre-hash) passing case with a small message for both
+    # parameter sets (smallest: ML-DSA-65 1-byte message with a 217-byte
+    # context, ML-DSA-87 7096 bytes), so the externalMu groups are used: the
+    # input is 64 bytes for both. The kit then does not time the hashing of
+    # the message into mu (SHAKE256 over tr || 0x00 || ctxlen || ctx || msg).
     d = get("mldsa_sigver")
     for ps, tag in (("ML-DSA-65", "MLDSA65"), ("ML-DSA-87", "MLDSA87")):
-        g = next(g for g in d["testGroups"] if g["parameterSet"] == ps and g["signatureInterface"] == "external" and g["preHash"] == "pure")
+        g = next(g for g in d["testGroups"] if g["parameterSet"] == ps and g["signatureInterface"] == "internal" and g["externalMu"] is True)
         t = first(g["tests"], lambda t: t["testPassed"] is True)
-        arr("V_%s_PK" % tag, h(t["pk"]), "ACVP ML-DSA-sigVer tcId %d (%s, external, pure, testPassed): public key" % (t["tcId"], ps))
-        arr("V_%s_MSG" % tag, h(t["message"]), "message")
-        ctx = h(t["context"]) if t["context"] else b""
-        arr("V_%s_CTX" % tag, ctx, "context string (%d bytes)" % len(ctx))
-        out.append("#define V_%s_CTX_LEN %d" % (tag, len(ctx)))
-        out.append("")
+        arr("V_%s_PK" % tag, h(t["pk"]), "ACVP ML-DSA-sigVer tgId %d tcId %d (%s, internal interface, externalMu, testPassed): public key" % (g["tgId"], t["tcId"], ps))
+        assert len(h(t["mu"])) == 64
+        arr("V_%s_MU" % tag, h(t["mu"]), "mu, 64 bytes (the message representative; no message or context is used)")
         arr("V_%s_SIG" % tag, h(t["signature"]), "signature")
 
     hdr = [
