@@ -127,6 +127,7 @@ const char *bench_port_info(void)
              "target: " CONFIG_IDF_TARGET " rev=%d.%d cores=%d\n"
              "cpu_mhz_rom_runtime: %u\n"
              "cpu_mhz_measured_vs_esp_timer: %u\n"
+             "mem: C library memcpy/memset of the IDF toolchain\n"
              "timer: cpu cycle counter, converted to ns with the configured clock\n"
              "code_data: code and constants execute from flash through the cache\n",
              ci.revision / 100, ci.revision % 100, ci.cores, (unsigned)esp_rom_get_cpu_ticks_per_us(),

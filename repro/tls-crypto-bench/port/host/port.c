@@ -17,7 +17,7 @@ uint64_t bench_now(void)
 }
 const char *bench_unit(void) { return "ns"; }
 const char *bench_port_name(void) { return "host"; }
-const char *bench_port_info(void) { return NULL; }
+const char *bench_port_info(void) { return "mem: C library memcpy/memset of this system\n"; }
 void bench_puts(const char *s) { fputs(s, stdout); }
 
 int main(int argc, char **argv) { return bench_main(argc, argv); }

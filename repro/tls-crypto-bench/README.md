@@ -127,7 +127,7 @@ the verification, not from a shortcut), then rebuild without it.
 
 Output: a header (`# kit`, `# mbedtls`, `# config`, `# cc`, `# cflags`,
 `# port`, `# unit`, `# timer_overhead`, `# runs`; the RV32IM and ESP-IDF ports
-add `# mem`, `# toolchain`, `# variant`, `# engine_*` and so on), then one line per
+add `# toolchain`, `# variant`, `# engine_*` and so on; every port prints `# mem`), then one line per
 operation:
 
     op=ecdsa_verify_p384 n=5 unit=ns min=791250 median=808083 max=831542 check=ok
