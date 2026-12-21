@@ -1,0 +1,41 @@
+# tls-crypto-bench
+# kit: bfff331c6d63
+# esp_idf: v6.1.1
+# mbedtls: bundled with ESP-IDF, version.h 4.1.1 (not the kit's pinned release)
+# mbedtls_ecp: ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=1
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: 160mhz-mpi-Os
+# cc: xtensa/riscv gcc of the IDF toolchain 15.2.0
+# cflags: ESP-IDF project flags with CONFIG_COMPILER_OPTIMIZATION_SIZE (-Os)
+# port: esp-idf-esp32s3
+# variant: cpu=160MHz mpi=on opt=-Os
+# mbedtls_opt: -Os
+# hw_accel: mpi=on sha=on aes=on
+# target: esp32s3 rev=0.2 cores=2
+# cpu_mhz_rom_runtime: 160
+# cpu_mhz_measured_vs_esp_timer: 160
+# timer: cpu cycle counter, converted to ns with the configured clock
+# code_data: code and constants execute from flash through the cache
+# timer_overhead: 787
+# unit: ns
+# runs: 11
+op=ecdsa_verify_p256 n=11 unit=ns min=290517563 median=290521813 max=291228794 check=ok
+op=ecdsa_verify_p384 n=11 unit=ns min=565479025 median=565497462 max=565895275 check=ok
+op=ecdh_p256 n=11 unit=ns min=191163619 median=191564919 max=191905569 check=ok
+op=ecdh_p256_keygen n=11 unit=ns min=65552869 median=65817512 max=65992531 check=ok
+op=x25519 n=11 unit=ns min=125582156 median=125689644 max=126024606 check=ok
+op=x25519_keygen n=11 unit=ns min=125109632 median=125590375 max=125873663 check=ok
+op=rsa3072_verify n=11 unit=ns min=60373231 median=60390631 max=60953756 check=ok
+op=sha256_1k n=11 unit=ns min=468700 median=468700 max=659581 check=ok
+op=sha384_1k n=11 unit=ns min=77419 median=77419 max=567500 check=ok
+op=aes128gcm_16k n=11 unit=ns min=36009069 median=36017250 max=36175500 check=ok
+op=chacha20poly1305_16k n=11 unit=ns min=10735219 median=10735419 max=10901850 check=ok
+op=keccak_f1600 n=11 unit=ns min=95881 median=95881 max=354375 check=ok
+op=shake256_1k n=11 unit=ns min=854400 median=854400 max=875018 check=ok
+op=mlkem768_keygen n=11 unit=ns min=6884607 median=6893362 max=7099581 check=ok
+op=mlkem768_encaps n=11 unit=ns min=8033544 median=8042587 max=8184962 check=ok
+op=mlkem768_decaps n=11 unit=ns min=9806806 median=9807925 max=9966050 check=ok
+op=mldsa65_verify n=11 unit=ns min=26691088 median=26699588 max=27366219 check=ok
+op=mldsa87_verify n=11 unit=ns min=50575531 median=50576794 max=51430731 check=ok
+# result: ok

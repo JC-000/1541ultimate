@@ -217,7 +217,7 @@ Builds land in `build/esp-idf/<variant>/` (logs next to them). Flashing runs
 on the host with `esptool`; the serial port is taken from `BENCH_PORT`, never
 guessed, so check which board is behind it first. The capture tool opens the
 console UART at 115200 baud, sends a key press and keeps the first complete
-run. The app prints once after boot (a full run takes about one minute) and
+run. The app prints once after boot (a full run takes 15 to 30 seconds depending on the clock) and
 then idles, blocked on the UART; any key runs it again.
 
 Rules of the app: it links no WiFi, Bluetooth, network stack, NVS or PHY
@@ -243,10 +243,11 @@ wrong-vector demonstration for the board: every operation must then print
   and constants are read from flash through the cache); it shows up as `max`.
 - **Hardware MPI has a per-call setup cost.** Every multiply or modular
   exponentiation handed to the accelerator costs a fixed amount of register
-  and memory traffic, so it pays off for long operands (RSA-3072) and can lose
-  or gain little for the short ones inside P-256/P-384 point arithmetic and
-  for X25519. That is why the matrix has both settings: the right choice depends
-  on the operation mix, and it is not the same for every curve.
+  and memory traffic, so it pays off for long operands and loses for the short
+  ones inside elliptic-curve point arithmetic. On the ESP32-S3 measured here
+  RSA-3072 verify is 1.5 to 1.8 times faster with it, while ECDSA/ECDH P-256 and
+  P-384 are slower with it (X25519 about equal). The matrix has both settings
+  because the right choice depends on the operation mix.
 - Hardware SHA and AES have a setup cost too: a 1 KiB hash is short enough
   for it to matter. `sha256_1k` and `sha384_1k` go through different driver
   paths (see above), so compare each across variants, not against each other.
