@@ -22,7 +22,13 @@ your application. */
 #define configTICK_RATE_HZ                      200
 #define configMAX_PRIORITIES                    5
 #define configMINIMAL_STACK_SIZE                1600
+#ifdef CRYPTOKIT_HEAP_TRIM
+// Bench only (CRYPTOKIT=1 on the C64 Ultimate): the kit needs 0.3 MB of static memory and the image has 0.14 MB to spare in its
+// linker region, so the RTOS heap gives that much back. Not defined in any other build: the value below is then unchanged.
+#define configTOTAL_HEAP_SIZE                   (0x800000 - CRYPTOKIT_HEAP_TRIM)
+#else
 #define configTOTAL_HEAP_SIZE                   0x800000
+#endif
 #define configMAX_TASK_NAME_LEN                 16
 #define configUSE_16_BIT_TICKS                  0
 #define configIDLE_SHOULD_YIELD                 1

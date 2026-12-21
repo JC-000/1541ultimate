@@ -259,6 +259,12 @@ LIBS    = ../../../libs/riscv/lwip/result/liblwip.a
 LFLAGS   = --gc-sections --wrap=malloc --wrap=_malloc_r --wrap=free --wrap=_free_r --wrap=realloc --wrap=_realloc_r --wrap=calloc --wrap=_calloc_r
 LINKMETHOD = ld
 
+# Bench only, default off: the TLS crypto kit (see target/common/cryptokit.mk). 499968 = ((CLOCK_FREQ >> 8) / 200) << 8 clocks per reload
+# of the ITU interrupt timer that drives the RTOS tick (software/portable/riscv/riscv_main.c). CRYPTOKIT_HEAP_TRIM: the kit does not fit
+# the linker region of this image otherwise (see FreeRTOSConfig.h).
+CRYPTOKIT_ARCH_DEFS = -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000
+include ../../../common/cryptokit.mk
+
 include ../../../common/rules.mk
 
 mps_png.o: mps_png.cc
