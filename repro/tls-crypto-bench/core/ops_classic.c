@@ -4,6 +4,11 @@
 #include "bench.h"
 #include "vectors.h"
 
+#ifdef BENCH_MBEDTLS_4X
+/* Mbed TLS 4.x (TF-PSA-Crypto), as bundled with ESP-IDF 6.x: the legacy
+ * APIs moved to mbedtls/private/ and ecdh.h is gone. See that header. */
+#include "mbedtls_compat4.h"
+#else
 #include "mbedtls/aes.h"
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/ecdh.h"
@@ -13,6 +18,7 @@
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/sha512.h"
+#endif
 
 #include <string.h>
 

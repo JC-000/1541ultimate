@@ -1,0 +1,28 @@
+# Common settings of every variant. The variant files (sdkconfig.cpu*, .mpi*,
+# .opt*) are layered on top by build.sh.
+
+# One task, pinned to core 0, with a stack large enough for ML-DSA-87 verify.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=131072
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
+# The long operations never yield; the task watchdog would trip.
+CONFIG_ESP_TASK_WDT_INIT=n
+
+# Console on UART0, 115200 baud.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+
+# No radio: nothing here may start WiFi or Bluetooth.
+CONFIG_ESP_WIFI_ENABLED=n
+CONFIG_BT_ENABLED=n
+
+# Mbed TLS: the settings the product firmware's sdkconfig files use for
+# elliptic curves (fixed-point comb tables on), hardware SHA and AES left at
+# the IDF default (on).
+CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
+CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
+CONFIG_MBEDTLS_CHACHA20_C=y
+CONFIG_MBEDTLS_CHACHAPOLY_C=y
+
+# Small image, no PSRAM (not needed, and one variable less).
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_SINGLE_APP=y

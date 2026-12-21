@@ -8,8 +8,8 @@ post-quantum ones (ML-KEM, ML-DSA, Keccak), so acceleration work is not tuned
 for P-384 alone.
 
 Status: the portable core, the host port, the RV32IM instruction-count port
-(QEMU), `tools/compare.py` and the vectors are built and tested. The ESP-IDF
-port is not written yet (see "Adding a port").
+(QEMU), the ESP-IDF port (wall-clock time on an ESP32-S3), `tools/compare.py`
+and the vectors are built and tested.
 
 ## What it measures, and what it does not
 
@@ -154,15 +154,116 @@ This is not the GNU `riscv32-unknown-elf-run` simulator. For the same
 binary the two should count the same retired instructions; that has not
 been checked.
 
+## ESP-IDF port: wall-clock time on ESP32 silicon
+
+`port/esp-idf/` is an ESP-IDF v6.1.1 project. It runs the same 18 operations
+with the same vectors and checks, on the chip, and prints the same result
+lines. The unit is `ns`, taken from the CPU cycle counter (`ccount`, so a
+resolution of a few nanoseconds) and converted with the configured clock; the
+header also prints the clock as measured against `esp_timer` as a cross-check.
+
+What runs where:
+
+- The classical operations use the Mbed TLS that is bundled with the IDF
+  (4.1.x, the PSA era library), **not** the pinned 3.6.2 of the other ports, and
+  with the IDF's own configuration: hardware SHA and AES on, hardware MPI as
+  selected by the variant, fixed-point comb tables on (as in the Ultimate's
+  ESP32 sdkconfig files). That is what the product firmware gets. The header says
+  so (`# mbedtls:`, `# hw_accel:`) and `HAVE_ASM=1` there means the IDF's Mbed TLS
+  has assembler multiply code, unlike the other ports: do not compare the
+  ESP columns with `# mbedtls_ecp: ... HAVE_ASM=0` columns as "the same library".
+- ML-KEM-768, ML-DSA-65/87 and Keccak use the kit's pinned mlkem-native and
+  mldsa-native (portable C), compiled as part of the project with the
+  project's optimisation level.
+- `core/ops_classic.c` is shared with the other ports. For Mbed TLS 4.x it
+  includes `core/mbedtls_compat4.h` instead of the 3.6 headers (selected by
+  `-DBENCH_MBEDTLS_4X`). The header does four things and nothing else: the
+  headers come from `mbedtls/private/`; `mbedtls_ecdh_compute_shared()` (gone
+  in 4.x) is rebuilt from the 3.6 body (check peer point, `ecp_mul`, reject
+  infinity, X coordinate); `mbedtls_rsa_import_raw()`/`_complete()` (gone) are
+  replaced by versions that store N and e of a public key; and the one-shot
+  `mbedtls_sha512()` (not built when the SHA-512 engine is hardware) calls
+  `psa_hash_compute()`, so `sha384_1k` goes through the PSA hash API and its
+  hardware driver while `sha256_1k` uses the legacy call. Vectors and checks
+  are untouched.
+
+### Variants
+
+One `build.sh` argument selects a variant of the three settings, each as an
+`sdkconfig.*` fragment layered over `sdkconfig.defaults`:
+
+| setting | values | sdkconfig |
+|---|---|---|
+| CPU clock | 160, 240 MHz | `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_*` |
+| hardware MPI | on, off | `CONFIG_MBEDTLS_HARDWARE_MPI` |
+| optimisation | `-Os`, `-O2` | `CONFIG_COMPILER_OPTIMIZATION_*` and `CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_*` together |
+
+The header of every run states the three settings as the build itself saw
+them (`# variant: cpu=240MHz mpi=on opt=-Os`, from the sdkconfig macros), not
+as the script was called. `# config:` carries the same, so
+`tools/compare.py` labels columns correctly.
+
+### Build, flash, capture
+
+    ./fetch.sh                                   # once
+    port/esp-idf/build.sh esp32s3 240 mpi Os     # one variant (Docker, espressif/idf:v6.1.1)
+    port/esp-idf/build.sh matrix                 # all 8 ESP32-S3 variants
+    port/esp-idf/build.sh classic                # esp32 (classic), build only
+    BENCH_PORT=<serial port> port/esp-idf/flash.sh build/esp-idf/esp32s3-240-mpi-Os [--erase]
+    tools/esp_capture.py <serial port> results/s3-240-mpi-Os.txt     # needs pyserial
+    tools/compare.py results/*.txt
+
+Builds land in `build/esp-idf/<variant>/` (logs next to them). Flashing runs
+on the host with `esptool`; the serial port is taken from `BENCH_PORT`, never
+guessed, so check which board is behind it first. The capture tool opens the
+console UART at 115200 baud, sends a key press and keeps the first complete
+run. The app prints once after boot (a full run takes about one minute) and
+then idles, blocked on the UART; any key runs it again.
+
+Rules of the app: it links no WiFi, Bluetooth, network stack, NVS or PHY
+component (`set(COMPONENTS main)`), so there is no radio code in the image;
+`port/esp-idf/check_no_radio.sh <build dir>` shows the linked libraries and
+the radio settings of a build. It configures no GPIO. It runs in the main task,
+pinned to core 0 (128 KiB stack, enough for ML-DSA-87 verify), with the task
+watchdog off because the long operations never yield.
+
+The classic ESP32 target builds with the same sources (`build.sh classic`,
+240 MHz, hardware MPI, `-Os`). It has been built only: no classic board was
+available to run it.
+
+`BENCH_CORRUPT_VECTORS=1 port/esp-idf/build.sh esp32s3 240 mpi Os` builds the
+wrong-vector demonstration for the board: every operation must then print
+`check=FAIL`.
+
+### What the numbers mean
+
+- One number is one call of the operation as the kit defines it (see the table
+  at the top), measured on the chip, median of 11 runs; min and max are printed.
+  The first run of an operation can be slower (cold instruction cache, code
+  and constants are read from flash through the cache); it shows up as `max`.
+- **Hardware MPI has a per-call setup cost.** Every multiply or modular
+  exponentiation handed to the accelerator costs a fixed amount of register
+  and memory traffic, so it pays off for long operands (RSA-3072) and can lose
+  or gain little for the short ones inside P-256/P-384 point arithmetic and
+  for X25519. That is why the matrix has both settings: the right choice depends
+  on the operation mix, and it is not the same for every curve.
+- Hardware SHA and AES have a setup cost too: a 1 KiB hash is short enough
+  for it to matter. `sha256_1k` and `sha384_1k` go through different driver
+  paths (see above), so compare each across variants, not against each other.
+- Clock and optimisation are a trade of time against power and size; the table
+  has both. Nothing is measured about power, the second core, WiFi load or
+  anything running next to the crypto: this is one task, alone on the chip.
+- The RNG is the kit's fixed xorshift generator, as everywhere: not secure.
+
 ## Adding a port
 
 A port is `port/<name>/port.mk` plus a small C file implementing, from
 `core/bench.h`: `bench_now()` (monotonic counter), `bench_unit()`,
 `bench_port_name()`, `bench_port_info()`, `bench_puts()` and a `main()` that
 calls `bench_main(argc, argv)`. Ports without a command line pass options at
-build time (`ARGS="--json"`). For ESP-IDF, `bench_now()` is the cycle counter
-(unit `cycles`) and the core files plus the three library trees become one
-component. For a real device with a cycle counter the same applies. A Nios II
+build time (`ARGS="--json"`). The ESP-IDF port (above) is an example: `bench_now()`
+is the cycle counter converted to `ns`, and the core files plus the library
+trees become one component. A Nios II
 port needs only the counter and the print hook.
 
 ## Adding an accelerator variant
