@@ -60,10 +60,10 @@ build: $(BIN)
 
 $(BUILD)/cflags.txt: FORCE
 	@mkdir -p $(BUILD)
-	@echo '$(COMMON_CFLAGS) $(PORT_DEFS)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+	@echo '$(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 FORCE:
 
-CFLAGS_ONE = $(COMMON_CFLAGS) $(PORT_DEFS)
+CFLAGS_ONE = $(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)
 
 $(BUILD)/mbedtls/%.o: $(TP)/mbedtls/library/%.c $(BUILD)/cflags.txt
 	@mkdir -p $(dir $@)
