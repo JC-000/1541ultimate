@@ -67,6 +67,22 @@ def parse(path):
     return res
 
 
+# Header keys that must match for two columns to be comparable.
+COMPARE_KEYS = [("mem", "C library memcpy/memset (rv32im)"), ("mbedtls", "Mbed TLS version or source"),
+                ("mbedtls_ecp", "Mbed TLS ECP configuration"), ("config", "kit configuration"),
+                ("unit", "unit"), ("kit", "kit commit")]
+
+
+def mismatch_warnings(labels, results):
+    """One line per header key whose value is not the same in all files."""
+    out = []
+    for key, what in COMPARE_KEYS:
+        vals = [r["header"].get(key, "(absent)") for r in results]
+        if len(set(vals)) > 1:
+            out.append("%s (%s) differs: %s" % (what, key, "; ".join("%s=%s" % (l, v) for l, v in zip(labels, vals))))
+    return out
+
+
 def seconds(value, unit, cpi, mhz):
     if unit == "ns":
         return value / 1e9
@@ -108,10 +124,16 @@ def main():
             lab = "%s (%s)" % (lab, os.path.basename(r["path"]))
         labels.append(lab)
 
+    warnings = mismatch_warnings(labels, results)
+    for w in warnings:
+        sys.stderr.write("WARNING: columns are not directly comparable: %s\n" % w)
+
     conv = a.cpi or a.mhz
     print("Median per operation%s. Unit per column: %s.\n" % (
         " converted to time (cpi=%s, mhz=%s)" % (a.cpi, a.mhz) if conv else ", raw",
         ", ".join("%s=%s" % (l, r["unit"]) for l, r in zip(labels, results))))
+    for w in warnings:
+        print("> **WARNING, not directly comparable:** %s\n" % w)
     print("| operation | " + " | ".join(labels) + " |")
     print("|---|" + "---:|" * len(labels))
     bad = 0
@@ -144,7 +166,10 @@ def main():
                 print("| %s | missing: %s |" % (lab, ", ".join(n for n in need if n not in r["ops"])))
                 continue
             tot = sum(r["ops"][n]["median"] for n in need)
-            print("| %s | %s |" % (lab, fmt(tot, r["unit"], a.cpi, a.mhz) + ("" if conv or r["unit"] == "ns" else " " + r["unit"])))
+            failed = [n for n in need if r["ops"][n]["check"] != "ok"]
+            mark = " CHECK FAIL (%s)" % ", ".join(failed) if failed else ""
+            bad += len(failed)
+            print("| %s | %s |" % (lab, fmt(tot, r["unit"], a.cpi, a.mhz) + ("" if conv or r["unit"] == "ns" else " " + r["unit"]) + mark))
     return 1 if bad else 0
 
 
