@@ -370,6 +370,39 @@ wrong-vector demonstration for the board: every operation must then print
   anything running next to the crypto: this is one task, alone on the chip.
 - The RNG is the kit's fixed xorshift generator, as everywhere: not secure.
 
+## On-device port: Ultimate 64 Elite and C64 Ultimate (`port/u64`)
+
+Wall-clock time on the two soft CPUs of the Ultimate hardware (a Nios II without hardware multiply
+and divide, and a RISC-V RV32IM core without a divider), measured inside the Ultimate firmware. This
+port is not standalone: it is plain C that the firmware builds as a library, and the firmware supplies
+a handful of hooks (`port/u64/u64_port.h`): the millisecond counter, the RTOS tick count and the
+tick timer's counter. The firmware side (an RTOS task, a REST call to start it and to fetch the text,
+the Makefile glue) lives in the firmware branch that uses the kit, not here.
+
+- `make -f port/u64/lib.mk lib U64_CC=... U64_AR=... U64_CFLAGS=... U64_DEFS=... BUILD=... CONFIG=default|small KIT_COMMIT=...`
+  builds `libcryptokit.a` (core, operations, mlkem-native, mldsa-native, the port) and
+  `libmbedcrypto.a`. The kit objects are compiled with the firmware's own compiler and flags
+  (`-Os -mno-div` / `-mno-hw-mul -mno-hw-div`), or with a flag substituted for `-Os`; the header of the
+  result prints the compiler and the flags actually used.
+- Unit: nanoseconds. Neither CPU has a cycle counter (the RISC-V core has no `mcycle`, the Nios II no
+  timestamp timer in this system), so the port builds its timer from the ITU of the Ultimate FPGA
+  (`port/u64/timer_itu.c`), which both firmwares use: a 16 bit counter of milliseconds, and the RTOS tick
+  source, a down counter that runs on the system clock and reloads every `U64_ITU_PERIOD` clocks, of which only
+  the low 16 bits can be read. Each timestamp is tied to a 1 ms edge (the start waits for one, the end waits
+  for the next one after the timestamp and counts the clocks that pass), so the resolution is one system clock
+  and the uncertainty about one poll interval (printed as `timer_poll_gap_clocks`). Calibrated against the 1 ms
+  counter at start (`timer_clocks_per_ms`, which also gives the real system clock); readings disturbed by a
+  longer interruption are counted (`timer_glitches_so_far`).
+  `port/u64/test/sim_test.c` runs both timers against a model of the registers on a host computer.
+- The core's header is printed once per group of operations: the slow ECC and RSA operations get few runs
+  (`n_slow`), the middle group more (`n_mid`), the short ones the most (`n_fast`), because the
+  slowest operations take tens of seconds on the Nios II. Each group is one `bench_main` call with `--op`
+  and `--n`, so the text has one header block per group.
+- The numbers include whatever else the firmware does while the task runs (the tick interrupt, the
+  network stack, the web server answering the polls that fetch the result): the task runs at a low priority
+  on purpose, and the timer counts every preemption as time of the operation. Use the minimum, not the
+  median, to see the CPU; the median shows what a TLS stack on that CPU would get.
+
 ## Results in this directory
 
 `results/` holds the output of every port at one commit: the files were produced
