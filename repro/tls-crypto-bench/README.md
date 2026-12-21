@@ -103,8 +103,9 @@ to go on unless the commit equals the recorded hash.
 
 To try another Mbed TLS release set both variables, for example
 `MBEDTLS_TAG=mbedtls-3.6.7 MBEDTLS_COMMIT=<commit> ./fetch.sh`, edit
-`VERSIONS` the same way, and rebuild. The kit's own files are not licensed
-for reuse until the repository owner adds a licence file.
+`VERSIONS` the same way, and rebuild. The kit's own code is MIT licensed (`LICENSE`). The libraries above are
+fetched, not vendored, and keep their own licences; the vendored test vectors
+are attributed in `NOTICE`.
 
 ## Mbed TLS configuration variants (`CONFIG=`)
 

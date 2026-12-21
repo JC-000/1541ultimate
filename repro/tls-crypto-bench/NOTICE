@@ -1,5 +1,7 @@
-Third-party data in this kit
+Licence and third-party data
 ============================
+
+The kit's own code is MIT licensed: see LICENSE.
 
 core/vectors.h holds test vectors that tools/gen_vectors.py extracted from
 two public data sets. The generated header lists the exact files and their
@@ -29,5 +31,5 @@ NIST ACVP-Server (usnistgov/ACVP-Server)
   Standards and Technology.
 
 The cryptographic code under test (Mbed TLS, mlkem-native, mldsa-native) is
-not part of this repository: fetch.sh downloads it, and each keeps its own
+fetched, not vendored: fetch.sh downloads it, and each keeps its own
 licence (see the table in README.md).
