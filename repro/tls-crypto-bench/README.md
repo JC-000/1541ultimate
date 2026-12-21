@@ -28,7 +28,7 @@ against an expected value that is built in.
 | `aes128gcm_16k`, `chacha20poly1305_16k` | protect one 16 KiB record (key schedule done beforehand) |
 | `keccak_f1600`, `shake256_1k` | one permutation; SHAKE256 of 1 KiB, 32 bytes out |
 | `mlkem768_keygen`, `_encaps`, `_decaps` | ML-KEM-768 with fixed coins |
-| `mldsa65_verify`, `mldsa87_verify` | ML-DSA verify of a 64-byte mu (external-mu API, see Test vectors): the hashing of the public key and the message into mu is not timed |
+| `mldsa65_verify`, `mldsa87_verify` | ML-DSA verify of a 64-byte mu (external-mu API, see Test vectors). This is the mu form: a full verify of a short TLS message costs about 7 % (ML-DSA-65) and 5.5 % (ML-DSA-87) more, and more again when a certificate's TBS is hashed. The ECDSA rows likewise take the digest as given |
 
 Not measured: network, certificate parsing, UART, TLS record layer, HKDF,
 transcript hashing, memory allocation outside the operation, anything

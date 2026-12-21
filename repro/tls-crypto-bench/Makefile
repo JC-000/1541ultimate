@@ -61,7 +61,7 @@ build: $(BIN)
 
 $(BUILD)/cflags.txt: FORCE
 	@mkdir -p $(BUILD)
-	@echo '$(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+	@echo '$(CC): $(shell $(CC) --version | head -n 1): $(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 # ARGS is compiled into the port's main(): rebuild the port objects (only
 # those) when it changes.
 $(BUILD)/args.txt: FORCE
@@ -71,6 +71,11 @@ $(BUILD)/args.txt: FORCE
 $(BUILD)/commit.txt: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(KIT_COMMIT)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+# Library tags and commits (VERSIONS, or MBEDTLS_TAG=... on the command line)
+# are compiled into the header.
+$(BUILD)/versions.txt: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(MBEDTLS_TAG) $(MBEDTLS_COMMIT) $(MLKEM_TAG) $(MLKEM_COMMIT) $(MLDSA_TAG) $(MLDSA_COMMIT)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 FORCE:
 
 CFLAGS_ONE = $(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)
@@ -81,10 +86,10 @@ $(BUILD)/mbedtls/%.o: $(TP)/mbedtls/library/%.c $(BUILD)/cflags.txt
 $(BUILD)/libmbedcrypto.a: $(MBED_OBJS)
 	rm -f $@; $(AR) rcs $@ $^
 
-$(BUILD)/bench_main.o: core/bench_main.c $(CORE_HDRS) $(BUILD)/cflags.txt $(BUILD)/commit.txt
+$(BUILD)/bench_main.o: core/bench_main.c $(CORE_HDRS) $(BUILD)/cflags.txt $(BUILD)/commit.txt $(BUILD)/versions.txt
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(INFO_DEFS) -DBENCH_CC_NAME='"$(shell $(CC_NAME_CMD))"' \
 	  -DBENCH_CC_FLAGS='"$(CFLAGS_ONE)"' -c $< -o $@
-$(BUILD)/bench_info.o: core/bench_info.c $(CORE_HDRS) $(BUILD)/cflags.txt
+$(BUILD)/bench_info.o: core/bench_info.c $(CORE_HDRS) $(BUILD)/cflags.txt $(BUILD)/versions.txt $(TP)/mbedtls/include/mbedtls/version.h $(TP)/mbedtls/include/mbedtls/build_info.h
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(MBED_DEFS) $(MBED_INC) $(INFO_DEFS) -c $< -o $@
 $(BUILD)/bench_table.o: core/bench_table.c $(CORE_HDRS)
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) -c $< -o $@
