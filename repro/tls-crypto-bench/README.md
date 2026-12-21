@@ -74,13 +74,16 @@ the generated header; the licences and commits are in `NOTICE`):
   permutations at a rate of 136 bytes), and then SHAKE256 over tr, the
   context and the message to get mu (one or two more permutations for a
   TLS CertificateVerify message of about 130 bytes). The size of that
-  omission is an estimate: 15 and 20 permutations (tr alone) times the
-  `keccak_f1600` row is about 0.96 ms and 1.28 ms on the ESP32-S3 at 240 MHz
-  with `-Os` (6 percent of `mldsa65_verify`, 4.5 percent of `mldsa87_verify`),
-  and about 204,000 and 272,000 instructions on RV32IM (6 and 4 percent), plus
-  one or two permutations for mu. The earlier version of these two rows (a
-  1-byte message with a 217-byte context, and a 7096-byte message) included
-  that hashing, which is why they were 7 and 16 percent slower on the ESP32-S3.
+  omission is an estimate: one SHAKE256 absorb block costs about 15.0 thousand
+  instructions on RV32IM (`shake256_1k` divided by 8 blocks, more than the bare
+  13.6 thousand of `keccak_f1600`), and a full verify of a short TLS message
+  absorbs 15 (ML-DSA-65) or 20 (ML-DSA-87) blocks for tr plus about 2 for mu.
+  That is about 7 percent of `mldsa65_verify` and 5.5 percent of
+  `mldsa87_verify`, and more again when a certificate's TBS is hashed. The mu
+  form leaves all of it out, and the ECDSA rows likewise take the digest as
+  given. The earlier version of these two rows (a 1-byte message with a
+  217-byte context, and a 7096-byte message) included that hashing, which is
+  why they were 7 and 16 percent slower on the ESP32-S3.
 - SHA, AES-GCM, ChaCha20-Poly1305, SHAKE256, Keccak-f[1600], X25519 key
   generation: inputs are `byte(i) = (i*251 + seed) & 255`; expected values
   computed by the script with hashlib and OpenSSL (not with the code under
@@ -342,14 +345,15 @@ wrong-vector demonstration for the board: every operation must then print
   optimisation level gives a narrower one. The matrix has both settings
   because the right choice depends on the operation mix.
 - **`-O2` against `-Os`.** Time at `-O2` divided by time at `-Os`, same clock
-  and MPI setting: the elliptic-curve, X25519 and RSA rows take 0.68 to 0.82
-  (18 to 32 percent less time); `chacha20poly1305_16k` 0.57; SHA 0.67 to 0.90;
+  and MPI setting: the elliptic-curve, X25519 and RSA rows take 0.67 to 0.82
+  (18 to 33 percent less time); `chacha20poly1305_16k` 0.57; SHA 0.67 to 0.90;
   `aes128gcm_16k` 1.07 to 1.09. The post-quantum and Keccak code is slower at
   `-O2`: `keccak_f1600` 1.65, `shake256_1k` 1.56, ML-KEM-768 1.26 to 1.34,
   ML-DSA 1.31 to 1.34. The `-O2` Keccak permutation (`mlk_keccakf1600_permute_c`)
   is larger and has more stack traffic in these images: 6184 bytes against
-  3884, and 707 loads and 411 stores through the stack pointer against 342 and
-  174 (counted in the disassembly, 240 MHz, MPI on). That this is the cause of
+  3884, and 798 loads and 502 stores through the stack pointer against 342 and
+  174 (counted in the disassembly of the symbol's address range, 240 MHz, MPI
+  on: `l32i`/`s32i`, wide and narrow `.n` forms, base register a1). That this is the cause of
   the slowdown is likely, not proven.
 - Hardware SHA and AES have a setup cost too: a 1 KiB hash is short enough
   for it to matter, and the AEAD rows time a whole `psa_aead_encrypt()` call.
@@ -369,8 +373,9 @@ wrong-vector demonstration for the board: every operation must then print
 
 `results/` holds the output of every port at one commit: the files were produced
 at kit commit `999dc36944b5` with a clean tree (the header's `# kit:` line has no
-`-dirty`), and the commit that adds them changes only `results/` and this
-text.
+`-dirty`), and the commits after it changed only the Makefile's dependency tracking
+(so a changed compiler or library tag rebuilds the header objects) and this
+text; the commit that adds the results changed only `results/` and the text.
 
 | files | what |
 |---|---|
@@ -397,6 +402,22 @@ Commands:
 
     tools/compare.py results/esp-idf-esp32s3-240-mpi-Os.txt results/esp-idf-esp32s3-240-nompi-Os.txt
     tools/compare.py --chain p384,p384,p256 --kex x25519 results/esp-idf-esp32s3-240-mpi-Os.txt
+
+## Known limitations
+
+1. `sha384_1k` on the ESP varies by up to about 35 % with code placement
+   between builds and is not comparable across variants (cause not found).
+2. At `-Os` the kit's static byte buffers land on odd addresses, so the
+   hardware SHA and AES rows at `-Os` include unaligned-input handling that a
+   TLS stack with heap buffers would not pay.
+3. The checks rely on `prep()` clearing the outputs. Corrupt mode cannot
+   distinguish a check that compares a buffer with itself.
+4. That the AES-GCM hardware driver is the path that runs is inferred from the
+   call order and the timing, not observed.
+5. RV32IM numbers are instruction counts, not time.
+6. The classic ESP32 target is build-only.
+7. `compare.py` does not warn on differing cflags, compiler, toolchain or ESP
+   variant.
 
 ## Adding a port
 
