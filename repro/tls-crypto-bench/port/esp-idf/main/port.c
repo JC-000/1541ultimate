@@ -37,7 +37,7 @@ void bench_puts(const char *s)
 void app_main(void)
 {
     static char *argv[] = {(char *)"bench", NULL};
-    psa_crypto_init(); /* needed by the PSA hash call that maps sha384_1k */
+    psa_crypto_init(); /* the hash and AEAD rows go through PSA */
     uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0);
     setvbuf(stdout, NULL, _IOFBF, 512);
     for (;;) {

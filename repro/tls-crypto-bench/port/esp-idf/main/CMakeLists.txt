@@ -49,3 +49,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function)
 if("$ENV{BENCH_CORRUPT_VECTORS}" STREQUAL "1")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE BENCH_CORRUPT_VECTORS=1)
 endif()
+
+# build.sh derives the engine lines of the header from the first link and
+# passes the directory of the generated engines.h in the second pass.
+if(BENCH_ENGINES_DIR)
+    target_include_directories(${COMPONENT_LIB} PRIVATE ${BENCH_ENGINES_DIR})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE BENCH_HAVE_ENGINES=1)
+endif()

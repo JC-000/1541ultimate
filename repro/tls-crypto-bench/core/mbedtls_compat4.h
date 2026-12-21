@@ -7,11 +7,16 @@
  *    calls in ops_classic.c are not changed; only the includes are.
  *  - <mbedtls/ecdh.h> is gone. mbedtls_ecdh_compute_shared() is provided here
  *    with the 3.6 body: check the peer point, multiply, reject the point at
- *    infinity, return the X coordinate. Same work, same checks.
+ *    infinity, return the X coordinate. The one addition: it runs
+ *    mbedtls_ecp_check_pubkey() on the peer point. Mbed TLS 3.6's own
+ *    mbedtls_ecdh_compute_shared() does not, because its callers (the ECDH
+ *    context) check the point earlier, so this row includes one public-key
+ *    check (a few field operations; on P-256 it is small next to the scalar
+ *    multiplication) that the host rows do not.
  *  - mbedtls_rsa_import_raw()/mbedtls_rsa_complete() are gone: public-key-only
  *    stand-ins below.
- *  - The one-shot mbedtls_sha512() is not built with the hardware SHA-512
- *    engine: mapped to the PSA hash API below.
+ *  - The legacy hash and AEAD calls bypass the hardware drivers: SHA-256,
+ *    SHA-384, AES-GCM and ChaCha20-Poly1305 go through PSA (see below).
  * Vectors, expected values and checks are untouched.
  */
 #ifndef BENCH_MBEDTLS_COMPAT4_H
@@ -69,11 +74,25 @@ static inline int mbedtls_rsa_complete(mbedtls_rsa_context *ctx)
     return mbedtls_rsa_check_pubkey(ctx);
 }
 
-/* With the SHA-512 engine in hardware, ESP-IDF 6.x builds no legacy
- * mbedtls_sha512*() at all: SHA-384/512 are served through the PSA hash API
- * (accelerator driver). The one-shot used by the kit is therefore mapped to
- * psa_hash_compute(). The caller must have run psa_crypto_init(). */
+/* Hashes and AEAD go through PSA, the path the product firmware's TLS takes.
+ * With Mbed TLS 4.x the legacy mbedtls_sha256()/mbedtls_gcm_*() calls link the
+ * builtin software code and bypass the ESP-IDF hardware drivers (SHA engine,
+ * AES), so a row measured through them would not show what the firmware gets.
+ * The one-shot hash calls of ops_classic.c are therefore mapped to
+ * psa_hash_compute(), and BENCH_PSA_AEAD makes ops_classic.c use
+ * psa_aead_encrypt() for AES-GCM and ChaCha20-Poly1305. The caller must have
+ * run psa_crypto_init(). Which driver a PSA call ends in depends on the
+ * build; the port reports it in the result header. */
+#define BENCH_PSA_AEAD 1
 #define mbedtls_sha512 bench_sha512_oneshot
+#define mbedtls_sha256 bench_sha256_oneshot
+static inline int bench_sha256_oneshot(const unsigned char *input, size_t ilen,
+                                       unsigned char *output, int is224)
+{
+    size_t olen = 0;
+    psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, input, ilen, output, 32, &olen);
+    return (!is224 && st == PSA_SUCCESS && olen == 32u) ? 0 : -1;
+}
 static inline int bench_sha512_oneshot(const unsigned char *input, size_t ilen,
                                        unsigned char *output, int is384)
 {

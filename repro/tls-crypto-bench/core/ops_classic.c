@@ -105,7 +105,7 @@ static int ecdh_p256_check(int rc)
 {
     return rc || bench_cmp(g_shared, V_ECDH_P256_SHARED, 32);
 }
-const bench_op bench_op_ecdh_p256 = {"ecdh_p256", setup_ok, shared_prep, ecdh_p256_run, ecdh_p256_check, NULL};
+const bench_op bench_op_ecdh_p256 = {"ecdh_p256", setup_ok, shared_prep, ecdh_p256_run, ecdh_p256_check, NULL, NULL};
 
 /* Key generation: public = d * G with the generator's comb table. The private
  * scalar is fixed by the vector instead of drawn from an RNG. */
@@ -132,7 +132,7 @@ static int ecdh_p256_keygen_check(int rc)
 {
     return rc || bench_cmp(g_pub, V_ECDH_P256_PUB, 65);
 }
-const bench_op bench_op_ecdh_p256_keygen = {"ecdh_p256_keygen", setup_ok, pub_prep, ecdh_p256_keygen_run, ecdh_p256_keygen_check, NULL};
+const bench_op bench_op_ecdh_p256_keygen = {"ecdh_p256_keygen", setup_ok, pub_prep, ecdh_p256_keygen_run, ecdh_p256_keygen_check, NULL, NULL};
 
 /* X25519. Private keys are clamped as in RFC 7748 (what the TLS stack's key
  * generation does) and read little endian. */
@@ -166,7 +166,7 @@ static int x25519_check(int rc)
 {
     return rc || bench_cmp(g_shared, V_X25519_SHARED, 32);
 }
-const bench_op bench_op_x25519 = {"x25519", setup_ok, shared_prep, x25519_run, x25519_check, NULL};
+const bench_op bench_op_x25519 = {"x25519", setup_ok, shared_prep, x25519_run, x25519_check, NULL, NULL};
 
 static int x25519_keygen_run(void)
 {
@@ -194,7 +194,7 @@ static int x25519_keygen_check(int rc)
 {
     return rc || bench_cmp(g_pub, V_X25519_KG_PUB, 32);
 }
-const bench_op bench_op_x25519_keygen = {"x25519_keygen", setup_ok, pub_prep, x25519_keygen_run, x25519_keygen_check, NULL};
+const bench_op bench_op_x25519_keygen = {"x25519_keygen", setup_ok, pub_prep, x25519_keygen_run, x25519_keygen_check, NULL, NULL};
 
 /* ---- RSA-3072 verify, PKCS#1 v1.5, SHA-256, e = 65537 ---------------- */
 /* run() builds the key from N and e, completes it and verifies, so the
@@ -225,25 +225,73 @@ const bench_op bench_op_rsa3072_verify = {"rsa3072_verify", setup_ok, rsa_prep, 
 /* ---- hashes and AEAD over 1 KiB / 16 KiB ----------------------------- */
 
 #define REC 16384
-static uint8_t g_in[REC], g_out[REC], g_dig[64];
+static uint8_t g_in[REC], g_dig[64];
 
 static void dig_prep(void) { memset(g_dig, MARK, sizeof g_dig); }
 static int sha256_setup(void) { bench_pattern(g_in, 1024, 1); return 0; }
 static int sha256_run(void) { return mbedtls_sha256(g_in, 1024, g_dig, 0); }
 static int sha256_check(int rc) { return rc || bench_cmp(g_dig, V_SHA256_1K, 32); }
-const bench_op bench_op_sha256_1k = {"sha256_1k", sha256_setup, dig_prep, sha256_run, sha256_check, NULL};
+const bench_op bench_op_sha256_1k = {"sha256_1k", sha256_setup, dig_prep, sha256_run, sha256_check, NULL, NULL};
 
 static int sha384_setup(void) { bench_pattern(g_in, 1024, 2); return 0; }
 static int sha384_run(void) { return mbedtls_sha512(g_in, 1024, g_dig, 1); }
 static int sha384_check(int rc) { return rc || bench_cmp(g_dig, V_SHA384_1K, 48); }
-const bench_op bench_op_sha384_1k = {"sha384_1k", sha384_setup, dig_prep, sha384_run, sha384_check, NULL};
+const bench_op bench_op_sha384_1k = {"sha384_1k", sha384_setup, dig_prep, sha384_run, sha384_check, NULL, NULL};
 
-/* One 16 KiB record. The key schedule is done in setup(): a TLS connection
- * sets the key once and then protects many records. */
-static mbedtls_gcm_context g_gcm;
+/* One 16 KiB record. With the legacy API the key schedule is done in setup():
+ * a TLS connection sets the key once and then protects many records. With
+ * BENCH_PSA_AEAD (ESP-IDF port) the key is imported once in setup() and
+ * run() is one psa_aead_encrypt() call, which does what PSA does per record
+ * (key lookup, key schedule in the driver, encryption). The ciphertext
+ * and the 16-byte tag come out in one buffer, tag last. */
 static uint8_t g_tag[16], g_iv[12], g_aad[13];
+static uint8_t g_out[REC + 16];
 
 static void aead_prep(void) { memset(g_out, MARK, sizeof g_out); memset(g_tag, MARK, sizeof g_tag); }
+
+static int aead_check(int rc, const uint8_t *tag, const uint8_t *tagexp, const uint8_t *ctsha)
+{
+    uint8_t h[32];
+    if (rc) return rc;
+    if (mbedtls_sha256(g_out, REC, h, 0)) return 1;
+    return bench_cmp(tag, tagexp, 16) || bench_cmp(h, ctsha, 32);
+}
+
+#ifdef BENCH_PSA_AEAD
+static psa_key_id_t g_key;
+static int psa_key_setup(psa_key_type_t type, psa_algorithm_t alg, const uint8_t *key, size_t klen)
+{
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, type);
+    psa_set_key_bits(&a, klen * 8);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_ENCRYPT);
+    psa_set_key_algorithm(&a, alg);
+    return psa_import_key(&a, key, klen, &g_key) == PSA_SUCCESS ? 0 : -1;
+}
+static int psa_seal(psa_algorithm_t alg, const uint8_t *nonce, const uint8_t *aad)
+{
+    size_t olen = 0;
+    psa_status_t st = psa_aead_encrypt(g_key, alg, nonce, 12, aad, 13, g_in, REC, g_out, sizeof g_out, &olen);
+    return (st == PSA_SUCCESS && olen == REC + 16) ? 0 : -1;
+}
+static void psa_key_free(void) { psa_destroy_key(g_key); }
+#endif
+
+#ifdef BENCH_PSA_AEAD
+static int gcm_setup(void)
+{
+    uint8_t key[16];
+    bench_pattern(key, 16, 3);
+    bench_pattern(g_iv, 12, 4);
+    bench_pattern(g_aad, 13, 5);
+    bench_pattern(g_in, REC, 6);
+    return psa_key_setup(PSA_KEY_TYPE_AES, PSA_ALG_GCM, key, 16);
+}
+static int gcm_run(void) { return psa_seal(PSA_ALG_GCM, g_iv, g_aad); }
+static int gcm_check(int rc) { return aead_check(rc, g_out + REC, V_AESGCM_TAG, V_AESGCM_CT_SHA256); }
+static void gcm_teardown(void) { psa_key_free(); }
+#else
+static mbedtls_gcm_context g_gcm;
 static int gcm_setup(void)
 {
     uint8_t key[16];
@@ -258,20 +306,27 @@ static int gcm_run(void)
 {
     return mbedtls_gcm_crypt_and_tag(&g_gcm, MBEDTLS_GCM_ENCRYPT, REC, g_iv, 12, g_aad, 13, g_in, g_out, 16, g_tag);
 }
-static int aead_check(int rc, const uint8_t *tag, const uint8_t *ctsha)
-{
-    uint8_t h[32];
-    if (rc) return rc;
-    if (mbedtls_sha256(g_out, REC, h, 0)) return 1;
-    return bench_cmp(g_tag, tag, 16) || bench_cmp(h, ctsha, 32);
-}
-static int gcm_check(int rc) { return aead_check(rc, V_AESGCM_TAG, V_AESGCM_CT_SHA256); }
+static int gcm_check(int rc) { return aead_check(rc, g_tag, V_AESGCM_TAG, V_AESGCM_CT_SHA256); }
 static void gcm_teardown(void) { mbedtls_gcm_free(&g_gcm); }
-const bench_op bench_op_aes128gcm_16k = {"aes128gcm_16k", gcm_setup, aead_prep, gcm_run, gcm_check, gcm_teardown};
+#endif
+const bench_op bench_op_aes128gcm_16k = {"aes128gcm_16k", gcm_setup, aead_prep, gcm_run, gcm_check, gcm_teardown, NULL};
 
-static mbedtls_chachapoly_context g_cp;
 static uint8_t g_nonce[12];
-
+#ifdef BENCH_PSA_AEAD
+static int cp_setup(void)
+{
+    uint8_t key[32];
+    bench_pattern(key, 32, 7);
+    bench_pattern(g_nonce, 12, 8);
+    bench_pattern(g_aad, 13, 10);
+    bench_pattern(g_in, REC, 11);
+    return psa_key_setup(PSA_KEY_TYPE_CHACHA20, PSA_ALG_CHACHA20_POLY1305, key, 32);
+}
+static int cp_run(void) { return psa_seal(PSA_ALG_CHACHA20_POLY1305, g_nonce, g_aad); }
+static int cp_check(int rc) { return aead_check(rc, g_out + REC, V_CHACHA_TAG, V_CHACHA_CT_SHA256); }
+static void cp_teardown(void) { psa_key_free(); }
+#else
+static mbedtls_chachapoly_context g_cp;
 static int cp_setup(void)
 {
     uint8_t key[32];
@@ -286,6 +341,7 @@ static int cp_run(void)
 {
     return mbedtls_chachapoly_encrypt_and_tag(&g_cp, REC, g_nonce, g_aad, 13, g_in, g_out, g_tag);
 }
-static int cp_check(int rc) { return aead_check(rc, V_CHACHA_TAG, V_CHACHA_CT_SHA256); }
+static int cp_check(int rc) { return aead_check(rc, g_tag, V_CHACHA_TAG, V_CHACHA_CT_SHA256); }
 static void cp_teardown(void) { mbedtls_chachapoly_free(&g_cp); }
-const bench_op bench_op_chacha20poly1305_16k = {"chacha20poly1305_16k", cp_setup, aead_prep, cp_run, cp_check, cp_teardown};
+#endif
+const bench_op bench_op_chacha20poly1305_16k = {"chacha20poly1305_16k", cp_setup, aead_prep, cp_run, cp_check, cp_teardown, NULL};

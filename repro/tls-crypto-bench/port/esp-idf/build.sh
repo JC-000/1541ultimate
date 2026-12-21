@@ -23,9 +23,22 @@ one() {
     rm -rf "$kit/$out"; mkdir -p "$kit/$out"   # clean build, sdkconfig regenerated from the fragments
     echo "== $name"
     defaults="sdkconfig.defaults;sdkconfig.cpu$mhz;sdkconfig.$( [ "$mpi" = mpi ] && echo mpion || echo mpioff );sdkconfig.opt$(echo "$opt" | tr 'A-Z' 'a-z')"
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e BENCH_KIT_COMMIT="$commit" -e BENCH_CORRUPT_VECTORS="${BENCH_CORRUPT_VECTORS:-0}" -v "$kit:/kit" -w /kit/port/esp-idf "$image" \
-        idf.py -B "/kit/$out" -D "SDKCONFIG=/kit/$out/sdkconfig" -D "SDKCONFIG_DEFAULTS=$defaults" \
-        -D "IDF_TARGET=$target" build > "$kit/$out.build.log" 2>&1 \
+    idf() { # extra idf.py -D arguments
+        docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e BENCH_KIT_COMMIT="$commit" -e BENCH_CORRUPT_VECTORS="${BENCH_CORRUPT_VECTORS:-0}" -v "$kit:/kit" -w /kit/port/esp-idf "$image" \
+            idf.py -B "/kit/$out" -D "SDKCONFIG=/kit/$out/sdkconfig" -D "SDKCONFIG_DEFAULTS=$defaults" \
+            -D "IDF_TARGET=$target" "$@" build
+    }
+    # Pass 1 links the image. engines.py reads its disassembly and writes the
+    # engine lines of the result header (engines.h); pass 2 rebuilds with them
+    # and the result is checked to give the same engine lines again.
+    { idf > "$kit/$out.build.log" 2>&1 \
+      && docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$kit:/kit" "$image" \
+           xtensa-$target-elf-objdump -d "/kit/$out/tls_crypto_bench.elf" > "$kit/$out/disasm.txt" 2>>"$kit/$out.build.log" \
+      && python3 -I "$here/engines.py" "$kit/$out/disasm.txt" --c-header > "$kit/$out/engines.h" \
+      && idf -D "BENCH_ENGINES_DIR=/kit/$out" >> "$kit/$out.build.log" 2>&1 \
+      && docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$kit:/kit" "$image" \
+           xtensa-$target-elf-objdump -d "/kit/$out/tls_crypto_bench.elf" > "$kit/$out/disasm.txt" 2>>"$kit/$out.build.log" \
+      && python3 -I "$here/engines.py" "$kit/$out/disasm.txt" --c-header | cmp -s - "$kit/$out/engines.h"; } \
         && echo "   ok: $out/tls_crypto_bench.bin" || { echo "   BUILD FAILED, see $out.build.log"; return 1; }
 }
 

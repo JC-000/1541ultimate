@@ -27,13 +27,13 @@ static int keccak_check(int rc)
         for (int j = 0; j < 8; j++) b[8 * i + j] = (uint8_t)(g_state[i] >> (8 * j));
     return rc || bench_cmp(b, V_KECCAK_ZERO_OUT, 200);
 }
-const bench_op bench_op_keccak_f1600 = {"keccak_f1600", setup_ok, keccak_prep, keccak_run, keccak_check, NULL};
+const bench_op bench_op_keccak_f1600 = {"keccak_f1600", setup_ok, keccak_prep, keccak_run, keccak_check, NULL, NULL};
 
 static int shake_setup(void) { bench_pattern(g_in, 1024, 12); return 0; }
 static void shake_prep(void) { memset(g_out, 0xA5, sizeof g_out); }
 static int shake_run(void) { mlkem768_shake256(g_out, 32, g_in, 1024); return 0; }
 static int shake_check(int rc) { return rc || bench_cmp(g_out, V_SHAKE256_1K, 32); }
-const bench_op bench_op_shake256_1k = {"shake256_1k", shake_setup, shake_prep, shake_run, shake_check, NULL};
+const bench_op bench_op_shake256_1k = {"shake256_1k", shake_setup, shake_prep, shake_run, shake_check, NULL, NULL};
 
 /* ---- ML-KEM-768 ------------------------------------------------------ */
 static uint8_t g_pk[MLKEM_PUBLICKEYBYTES(768)], g_sk[MLKEM_SECRETKEYBYTES(768)];
@@ -47,15 +47,15 @@ static int kg_check(int rc)
 {
     return rc || bench_cmp(g_pk, V_MLKEM768_KG_EK, sizeof g_pk) || bench_cmp(g_sk, V_MLKEM768_KG_DK, sizeof g_sk);
 }
-const bench_op bench_op_mlkem768_keygen = {"mlkem768_keygen", setup_ok, kg_prep, kg_run, kg_check, NULL};
+const bench_op bench_op_mlkem768_keygen = {"mlkem768_keygen", setup_ok, kg_prep, kg_run, kg_check, NULL, NULL};
 
 static int enc_run(void) { return mlkem768_enc_derand(g_ct, g_ss, V_MLKEM768_EK, V_MLKEM768_M); }
 static int enc_check(int rc)
 {
     return rc || bench_cmp(g_ct, V_MLKEM768_CT, sizeof g_ct) || bench_cmp(g_ss, V_MLKEM768_SS, 32);
 }
-const bench_op bench_op_mlkem768_encaps = {"mlkem768_encaps", setup_ok, enc_prep, enc_run, enc_check, NULL};
+const bench_op bench_op_mlkem768_encaps = {"mlkem768_encaps", setup_ok, enc_prep, enc_run, enc_check, NULL, NULL};
 
 static int dec_run(void) { return mlkem768_dec(g_ss, V_MLKEM768_CT, V_MLKEM768_DK); }
 static int dec_check(int rc) { return rc || bench_cmp(g_ss, V_MLKEM768_SS, 32); }
-const bench_op bench_op_mlkem768_decaps = {"mlkem768_decaps", setup_ok, dec_prep, dec_run, dec_check, NULL};
+const bench_op bench_op_mlkem768_decaps = {"mlkem768_decaps", setup_ok, dec_prep, dec_run, dec_check, NULL, NULL};

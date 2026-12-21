@@ -121,7 +121,7 @@ static void header_line(const char *key, const char *val)
 static void header_lines(const char *kv)
 {
     /* "key: value\n" lines */
-    char key[48], val[256];
+    char key[48], val[512];
     while (kv && *kv) {
         const char *colon = strchr(kv, ':');
         const char *nl = strchr(kv, '\n');
