@@ -1,0 +1,33 @@
+# tls-crypto-bench
+# kit: 999dc36944b5
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=2 ECP_FIXED_POINT_OPTIM=0 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: small
+# cc: Apple clang version 21.0.0 (clang-2100.5.3.3)
+# cflags: -O2 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=11 
+# port: host
+# mem: C library memcpy/memset of this system
+# timer_overhead: 0
+# unit: ns
+# runs: 11
+op=ecdsa_verify_p256 n=11 unit=ns min=796375 median=825125 max=928125 check=ok
+op=ecdsa_verify_p384 n=11 unit=ns min=1273792 median=1325708 max=1454042 check=ok
+op=ecdh_p256 n=11 unit=ns min=361958 median=366500 max=379000 check=ok
+op=ecdh_p256_keygen n=11 unit=ns min=359083 median=368750 max=391000 check=ok
+op=x25519 n=11 unit=ns min=285333 median=292292 max=298417 check=ok
+op=x25519_keygen n=11 unit=ns min=268875 median=283417 max=297583 check=ok
+op=rsa3072_verify n=11 unit=ns min=116375 median=118083 max=140292 check=ok
+op=sha256_1k n=11 unit=ns min=2250 median=2334 max=2958 check=ok
+op=sha384_1k n=11 unit=ns min=1583 median=1625 max=2167 check=ok
+op=aes128gcm_16k n=11 unit=ns min=60250 median=60750 max=61292 check=ok
+op=chacha20poly1305_16k n=11 unit=ns min=21958 median=22708 max=23209 check=ok
+op=keccak_f1600 n=11 unit=ns min=125 median=125 max=11833 check=ok
+op=shake256_1k n=11 unit=ns min=1041 median=1083 max=13125 check=ok
+op=mlkem768_keygen n=11 unit=ns min=10083 median=10541 max=42000 check=ok
+op=mlkem768_encaps n=11 unit=ns min=11917 median=13292 max=20041 check=ok
+op=mlkem768_decaps n=11 unit=ns min=14166 median=14292 max=16041 check=ok
+op=mldsa65_verify n=11 unit=ns min=40583 median=45375 max=91333 check=ok
+op=mldsa87_verify n=11 unit=ns min=67333 median=70333 max=103834 check=ok
+# result: ok

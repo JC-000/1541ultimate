@@ -1,8 +1,8 @@
 # tls-crypto-bench
-# kit: bfff331c6d63
+# kit: 999dc36944b5
 # esp_idf: v6.1.1
 # mbedtls: bundled with ESP-IDF, version.h 4.1.1 (not the kit's pinned release)
-# mbedtls_ecp: ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=1
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=1
 # mlkem-native: v2.1.0
 # mldsa-native: v2.1.0
 # config: 240mhz-mpi-Os
@@ -11,31 +11,38 @@
 # port: esp-idf-esp32s3
 # variant: cpu=240MHz mpi=on opt=-Os
 # mbedtls_opt: -Os
-# hw_accel: mpi=on sha=on aes=on
+# hw_config: mpi=on sha=on aes=on
+# hw_config_note: sdkconfig settings only, not proof of use; the engine_ lines are derived from the linked image
+# engine_sha256: row=sha256_1k hw_linked=esp_sha256_driver_compute,esp_sha_block hw_reached=esp_sha256_driver_compute,esp_sha_block sw_linked=none sw_reached=none
+# engine_sha512: row=sha384_1k hw_linked=esp_sha512_driver_compute,esp_sha_block hw_reached=esp_sha512_driver_compute,esp_sha_block sw_linked=none sw_reached=none
+# engine_aes_gcm: row=aes128gcm_16k hw_linked=esp_aes_gcm_crypt_and_tag,esp_aes_crypt_ecb hw_reached=esp_aes_gcm_crypt_and_tag,esp_aes_crypt_ecb sw_linked=mbedtls_aes_crypt_ecb,mbedtls_gcm_crypt_and_tag,mbedtls_gcm_update sw_reached=mbedtls_gcm_crypt_and_tag,mbedtls_gcm_update
+# engine_mpi: row=rsa3072_verify hw_linked=esp_mpi_mul_mpi_hw_op,esp_mpi_exp_mpi_mod_hw_op hw_reached=esp_mpi_mul_mpi_hw_op,esp_mpi_exp_mpi_mod_hw_op sw_linked=none sw_reached=none
+# engine_scope: direct-call graph of the linked ELF from the timed run() of the row (function pointers not followed)
 # target: esp32s3 rev=0.2 cores=2
 # cpu_mhz_rom_runtime: 240
 # cpu_mhz_measured_vs_esp_timer: 240
+# mem: C library memcpy/memset of the IDF toolchain
 # timer: cpu cycle counter, converted to ns with the configured clock
 # code_data: code and constants execute from flash through the cache
 # timer_overhead: 525
 # unit: ns
 # runs: 11
-op=ecdsa_verify_p256 n=11 unit=ns min=200437417 median=200443529 max=201165129 check=ok
-op=ecdsa_verify_p384 n=11 unit=ns min=391900779 median=391919842 max=392332513 check=ok
-op=ecdh_p256 n=11 unit=ns min=132499142 median=132767125 max=132982354 check=ok
-op=ecdh_p256_keygen n=11 unit=ns min=45441617 median=45596783 max=45698392 check=ok
-op=x25519 n=11 unit=ns min=87764029 median=87832079 max=88063330 check=ok
-op=x25519_keygen n=11 unit=ns min=87411091 median=87735354 max=87916542 check=ok
-op=rsa3072_verify n=11 unit=ns min=49491466 median=49492842 max=50049496 check=ok
-op=sha256_1k n=11 unit=ns min=312466 median=312467 max=504909 check=ok
-op=sha384_1k n=11 unit=ns min=59767 median=59767 max=529387 check=ok
-op=aes128gcm_16k n=11 unit=ns min=24000783 median=24001862 max=24175155 check=ok
-op=chacha20poly1305_16k n=11 unit=ns min=7150588 median=7157112 max=7325134 check=ok
-op=keccak_f1600 n=11 unit=ns min=63921 median=63921 max=322383 check=ok
-op=shake256_1k n=11 unit=ns min=569600 median=569600 max=591050 check=ok
-op=mlkem768_keygen n=11 unit=ns min=4589900 median=4595817 max=4799846 check=ok
-op=mlkem768_encaps n=11 unit=ns min=5355600 median=5361504 max=5513505 check=ok
-op=mlkem768_decaps n=11 unit=ns min=6532317 median=6538600 max=6698842 check=ok
-op=mldsa65_verify n=11 unit=ns min=17788563 median=17794358 max=18494879 check=ok
-op=mldsa87_verify n=11 unit=ns min=33706213 median=33706637 max=34610837 check=ok
+op=ecdsa_verify_p256 n=11 unit=ns min=200649025 median=200669862 max=201361000 check=ok
+op=ecdsa_verify_p384 n=11 unit=ns min=391939275 median=391953775 max=392347537 check=ok
+op=ecdh_p256 n=11 unit=ns min=132564254 median=132868029 max=133086804 check=ok
+op=ecdh_p256_keygen n=11 unit=ns min=45455504 median=45625192 max=45747341 check=ok
+op=x25519 n=11 unit=ns min=87705591 median=87778754 max=88011004 check=ok
+op=x25519_keygen n=11 unit=ns min=87415884 median=87740759 max=87937358 check=ok
+op=rsa3072_verify n=11 unit=ns min=49552892 median=49565554 max=50048679 check=ok
+op=sha256_1k n=11 unit=ns min=44820 median=44829 max=494104 check=ok
+op=sha384_1k n=11 unit=ns min=49100 median=49100 max=120508 check=ok
+op=aes128gcm_16k n=11 unit=ns min=4354554 median=4367629 max=4794016 check=ok
+op=chacha20poly1305_16k n=11 unit=ns min=7205900 median=7211425 max=7456000 check=ok
+op=keccak_f1600 n=11 unit=ns min=63921 median=63921 max=327720 check=ok
+op=shake256_1k n=11 unit=ns min=569600 median=569600 max=596491 check=ok
+op=mlkem768_keygen n=11 unit=ns min=4589679 median=4594188 max=4795467 check=ok
+op=mlkem768_encaps n=11 unit=ns min=5355734 median=5361483 max=5499341 check=ok
+op=mlkem768_decaps n=11 unit=ns min=6532534 median=6538425 max=6666783 check=ok
+op=mldsa65_verify n=11 unit=ns min=16519291 median=16525004 max=17234271 check=ok
+op=mldsa87_verify n=11 unit=ns min=28428634 median=28434592 max=29209858 check=ok
 # result: ok

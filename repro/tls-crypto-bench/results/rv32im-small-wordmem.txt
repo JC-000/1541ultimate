@@ -1,0 +1,35 @@
+# tls-crypto-bench
+# kit: 999dc36944b5
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=2 ECP_FIXED_POINT_OPTIM=0 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: small
+# cc: riscv64-unknown-elf-gcc (13.2.0-11ubuntu1+12) 13.2.0
+# cflags: -march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=3 -DBENCH_MEM_WORD=1 
+# port: rv32im-qemu
+# sim: qemu-system-riscv32 -machine virt -icount shift=0
+# toolchain: picolibc-riscv64-unknown-elf 1.8.6-2; QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+# mem: word-wise memcpy/memset (port/rv32im/fastmem.c)
+# timer_overhead: 8
+# unit: instr
+# runs: 3
+op=ecdsa_verify_p256 n=3 unit=instr min=37575412 median=37575412 max=37576818 check=ok
+op=ecdsa_verify_p384 n=3 unit=instr min=76249971 median=76249971 max=76250924 check=ok
+op=ecdh_p256 n=3 unit=instr min=18198165 median=18231578 max=18241470 check=ok
+op=ecdh_p256_keygen n=3 unit=instr min=18212001 median=18228107 max=18244253 check=ok
+op=x25519 n=3 unit=instr min=14004217 median=14007995 max=14124884 check=ok
+op=x25519_keygen n=3 unit=instr min=13524596 median=13853049 max=13853919 check=ok
+op=rsa3072_verify n=3 unit=instr min=10785139 median=10785139 max=10785749 check=ok
+op=sha256_1k n=3 unit=instr min=80227 median=80227 max=80227 check=ok
+op=sha384_1k n=3 unit=instr min=122887 median=122887 max=122887 check=ok
+op=aes128gcm_16k n=3 unit=instr min=6282213 median=6282213 max=6282213 check=ok
+op=chacha20poly1305_16k n=3 unit=instr min=1537480 median=1537480 max=1537480 check=ok
+op=keccak_f1600 n=3 unit=instr min=13618 median=13618 max=13618 check=ok
+op=shake256_1k n=3 unit=instr min=119067 median=119067 max=119067 check=ok
+op=mlkem768_keygen n=3 unit=instr min=974756 median=974756 max=974756 check=ok
+op=mlkem768_encaps n=3 unit=instr min=1095116 median=1095116 max=1095116 check=ok
+op=mlkem768_decaps n=3 unit=instr min=1334800 median=1334800 max=1334800 check=ok
+op=mldsa65_verify n=3 unit=instr min=3352541 median=3352541 max=3352541 check=ok
+op=mldsa87_verify n=3 unit=instr min=5847136 median=5847136 max=5847136 check=ok
+# result: ok

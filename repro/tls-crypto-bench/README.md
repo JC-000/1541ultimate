@@ -74,7 +74,13 @@ the generated header; the licences and commits are in `NOTICE`):
   permutations at a rate of 136 bytes), and then SHAKE256 over tr, the
   context and the message to get mu (one or two more permutations for a
   TLS CertificateVerify message of about 130 bytes). The size of that
-  omission, from the `keccak_f1600` row, is given with the results below.
+  omission is an estimate: 15 and 20 permutations (tr alone) times the
+  `keccak_f1600` row is about 0.96 ms and 1.28 ms on the ESP32-S3 at 240 MHz
+  with `-Os` (6 percent of `mldsa65_verify`, 4.5 percent of `mldsa87_verify`),
+  and about 204,000 and 272,000 instructions on RV32IM (6 and 4 percent), plus
+  one or two permutations for mu. The earlier version of these two rows (a
+  1-byte message with a 217-byte context, and a 7096-byte message) included
+  that hashing, which is why they were 7 and 16 percent slower on the ESP32-S3.
 - SHA, AES-GCM, ChaCha20-Poly1305, SHAKE256, Keccak-f[1600], X25519 key
   generation: inputs are `byte(i) = (i*251 + seed) & 255`; expected values
   computed by the script with hashlib and OpenSSL (not with the code under
@@ -193,9 +199,10 @@ Things that change the count and are therefore in the header:
   probably cheaper per call; divisions are a negligible share of the totals.
 - C library `memcpy`/`memset`: picolibc built for size copies byte by byte,
   newlib (and most firmware C libraries) copy words. `MEM=word` links
-  `port/rv32im/fastmem.c`. The difference is about 12 percent of an ECDSA
-  verify (the figure for this build is in the results). Both are reported;
-  compare only results with the same `# mem` line.
+  `port/rv32im/fastmem.c`. It lowers an ECDSA verify (P-256 and P-384, both
+  configurations) by 11 to 12 percent and ML-KEM and ML-DSA by 7 to 8
+  percent. Both are reported; compare only results with the same `# mem`
+  line.
 - Compiler version and flags, Mbed TLS version and `CONFIG`.
 
 This is not the GNU `riscv32-unknown-elf-run` simulator. For the same
@@ -320,21 +327,76 @@ wrong-vector demonstration for the board: every operation must then print
   at the top), measured on the chip, median of 11 runs; min and max are printed.
   The first run of an operation can be slower (cold instruction cache, code
   and constants are read from flash through the cache); it shows up as `max`.
-- **Hardware MPI has a per-call setup cost.** Every multiply or modular
-  exponentiation handed to the accelerator costs a fixed amount of register
-  and memory traffic, so it pays off for long operands and loses for the short
-  ones inside elliptic-curve point arithmetic. On the ESP32-S3 measured here
-  RSA-3072 verify is 1.5 to 1.8 times faster with it, while ECDSA/ECDH P-256 and
-  P-384 are slower with it (X25519 about equal). The matrix has both settings
+- **Hardware MPI helps RSA and costs time on the elliptic-curve rows.** Every
+  multiply or modular exponentiation handed to the accelerator costs a fixed
+  amount of register and memory traffic, which pays off for long operands and
+  loses for the short ones inside elliptic-curve point arithmetic. Time with
+  MPI divided by time without it, over the four combinations of clock and
+  optimisation of the results here (below 1 means MPI is faster):
+  `rsa3072_verify` 0.55 to 0.78 (RSA-3072 verify takes 1.3 to 1.8 times less
+  time with MPI); `ecdsa_verify_p256` 1.10 to 1.26, `ecdh_p256` 1.12 to 1.31,
+  `ecdh_p256_keygen` 1.08 to 1.27 (slower with MPI); `ecdsa_verify_p384` 0.99
+  to 1.15 (equal at 160 MHz with `-Os`, slower in the other three); `x25519`
+  and `x25519_keygen` 0.92 to 1.04 (within 8 percent either way). The ranges
+  are the spread over those four combinations, so a single clock or
+  optimisation level gives a narrower one. The matrix has both settings
   because the right choice depends on the operation mix.
+- **`-O2` against `-Os`.** Time at `-O2` divided by time at `-Os`, same clock
+  and MPI setting: the elliptic-curve, X25519 and RSA rows take 0.68 to 0.82
+  (18 to 32 percent less time); `chacha20poly1305_16k` 0.57; SHA 0.67 to 0.90;
+  `aes128gcm_16k` 1.07 to 1.09. The post-quantum and Keccak code is slower at
+  `-O2`: `keccak_f1600` 1.65, `shake256_1k` 1.56, ML-KEM-768 1.26 to 1.34,
+  ML-DSA 1.31 to 1.34. The `-O2` Keccak permutation (`mlk_keccakf1600_permute_c`)
+  is larger and has more stack traffic in these images: 6184 bytes against
+  3884, and 707 loads and 411 stores through the stack pointer against 342 and
+  174 (counted in the disassembly, 240 MHz, MPI on). That this is the cause of
+  the slowdown is likely, not proven.
 - Hardware SHA and AES have a setup cost too: a 1 KiB hash is short enough
   for it to matter, and the AEAD rows time a whole `psa_aead_encrypt()` call.
   `sha256_1k` and `sha384_1k` use different engine modes, so compare each
-  across variants, not against each other.
+  across variants, not against each other. `sha384_1k` also differs between
+  variants that run the same SHA code: with `-Os` it takes 49.1 us with MPI and
+  65.7 us without at 240 MHz (66.7 and 83.3 us at 160 MHz), 34 and 25 percent
+  more, but the same 44.2 us in both at `-O2` (59.9 us at 160 MHz). The
+  difference is the same in every run, so it is not noise; its cause was not
+  investigated (code placement and the flash cache are a guess).
 - Clock and optimisation are a trade of time against power and size; the table
   has both. Nothing is measured about power, the second core, WiFi load or
   anything running next to the crypto: this is one task, alone on the chip.
 - The RNG is the kit's fixed xorshift generator, as everywhere: not secure.
+
+## Results in this directory
+
+`results/` holds the output of every port at one commit: the files were produced
+at kit commit `999dc36944b5` with a clean tree (the header's `# kit:` line has no
+`-dirty`), and the commit that adds them changes only `results/` and this
+text.
+
+| files | what |
+|---|---|
+| `host-small.txt`, `host-default.txt` | Apple clang, this host (a sanity table, not numbers to compare with a device) |
+| `rv32im-{small,default}.txt`, `rv32im-{small,default}-wordmem.txt` | RV32IM instruction counts, picolibc byte-loop `memcpy` (`# mem:` says which) and `MEM=word` |
+| `esp-idf-esp32s3-<MHz>-<mpi\|nompi>-<Os\|O2>.txt` | the 8 ESP32-S3 variants, 11 runs each; every variant passed `check_no_radio.sh` |
+| `esp-idf-esp32s3-240-mpi-Os-corrupt.txt` | the corrupted-vector build: all 18 operations print `check=FAIL why=result` |
+
+All 18 operations pass their checks in every non-corrupt file, including the
+must-fail run of the verify operations. Every ESP32-S3 result carries the
+`# engine_*` lines: in all eight variants the SHA-256 and SHA-512 hardware
+driver functions (`esp_sha256_driver_compute`, `esp_sha512_driver_compute`)
+and the AES-GCM driver (`esp_aes_gcm_crypt_and_tag`) are linked and reachable
+from the timed `run()` of `sha256_1k`, `sha384_1k` and `aes128gcm_16k`, the
+software block functions `mbedtls_internal_sha256_process` and `mbedtls_internal_sha512_process` are not linked, and the software GCM code is linked and
+reachable only as the fallback described above; the MPI driver functions are
+linked and reachable in the four MPI variants and absent in the other four.
+`aes128gcm_16k` takes 4.4 ms (240 MHz, `-Os`, MPI on) here, 5.5 times less
+than the 24.0 ms of the earlier version of the row that used the legacy
+`mbedtls_gcm_*` calls (software), and `sha256_1k` 44.8 us against 312.5 us
+(7 times less): the hardware drivers are what these rows now measure.
+
+Commands:
+
+    tools/compare.py results/esp-idf-esp32s3-240-mpi-Os.txt results/esp-idf-esp32s3-240-nompi-Os.txt
+    tools/compare.py --chain p384,p384,p256 --kex x25519 results/esp-idf-esp32s3-240-mpi-Os.txt
 
 ## Adding a port
 
