@@ -1,14 +1,14 @@
-/* Optional: word-wise memcpy/memset. NOT linked by default.
+/* Optional: word-wise memcpy/memset, linked with MEM=word.
  *
  * picolibc built for -Os uses byte loops for memcpy and memset (about 6
  * instructions per byte). Other C libraries (newlib, the Ultimate firmware's)
  * copy a word at a time when both pointers are aligned, which lowers the
  * instruction counts of bignum-heavy code. To see how much of a count
  * depends on the C library, build with this file added:
- *   make PORT=rv32im CONFIG=small \
- *     PORT_SRCS="port/rv32im/port.c port/rv32im/softdiv.c port/rv32im/syscalls.c port/rv32im/crt0.S port/rv32im/fastmem.c" run
- * Results with it carry the same header; the cflags line is unchanged, so
- * name the output file accordingly. */
+ *   docker/run.sh PORT=rv32im CONFIG=small MEM=word run
+ * The build directory gets the suffix -wordmem and the result header carries
+ * "# mem: word-wise memcpy/memset"; compare only results with the same
+ * `# mem` line. */
 #include <stddef.h>
 #include <stdint.h>
 

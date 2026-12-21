@@ -25,6 +25,9 @@ uint64_t bench_now(void)
 }
 const char *bench_unit(void) { return "instr"; }
 const char *bench_port_name(void) { return "rv32im-qemu"; }
+#ifndef BENCH_TOOLCHAIN
+#define BENCH_TOOLCHAIN "unknown"
+#endif
 #ifdef BENCH_MEM_WORD
 #define MEMINFO "mem: word-wise memcpy/memset (port/rv32im/fastmem.c)\n"
 #else
@@ -32,7 +35,8 @@ const char *bench_port_name(void) { return "rv32im-qemu"; }
 #endif
 const char *bench_port_info(void)
 {
-    return "sim: qemu-system-riscv32 -machine virt -icount shift=0\n" MEMINFO;
+    return "sim: qemu-system-riscv32 -machine virt -icount shift=0\n"
+           "toolchain: " BENCH_TOOLCHAIN "\n" MEMINFO;
 }
 void bench_puts(const char *s)
 {
