@@ -62,6 +62,11 @@ build: $(BIN)
 $(BUILD)/cflags.txt: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+# ARGS is compiled into the port's main(): rebuild the port objects (only
+# those) when it changes.
+$(BUILD)/args.txt: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(ARGS)' > $@.new; cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 FORCE:
 
 CFLAGS_ONE = $(COMMON_CFLAGS) $(PORT_DEFS) $(BENCH_EXTRA)
@@ -94,7 +99,7 @@ $(BUILD)/mldsa65.o: $(TP)/mldsa-native/mldsa/mldsa_native.c $(BUILD)/cflags.txt
 $(BUILD)/mldsa87.o: $(TP)/mldsa-native/mldsa/mldsa_native.c $(BUILD)/cflags.txt
 	$(CC) $(CFLAGS_ONE) $(call MLD_DEFS,87) $(MLD_INC) -c $< -o $@
 
-$(BUILD)/port/%.o: port/%.c $(BUILD)/cflags.txt
+$(BUILD)/port/%.o: port/%.c $(BUILD)/cflags.txt $(BUILD)/args.txt
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_ONE) $(CORE_INC) $(PORT_EXTRA_CFLAGS) -DBENCH_ARGS='"$(ARGS)"' -c $< -o $@
 $(BUILD)/port/%.o: port/%.S $(BUILD)/cflags.txt
