@@ -11,7 +11,7 @@
  *
  * Time stamps are anchored on millisecond edges. Everything that touches the counters runs inside a critical
  * section (interrupts off, so neither a tick interrupt nor another task can get between two register reads),
- * for at most one millisecond:
+ * for at most about one millisecond per begin or end (the calibration windows at start: about two):
  *
  *  begin: poll to the next ms edge and return that edge (ms * 1 ms).
  *  end:   stamp (ms, L) with the ms counter equal before and after the L reading, then keep polling and add up

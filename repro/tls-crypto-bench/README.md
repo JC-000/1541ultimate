@@ -8,8 +8,10 @@ post-quantum ones (ML-KEM, ML-DSA, Keccak), so acceleration work is not tuned
 for P-384 alone.
 
 Status: the portable core, the host port, the RV32IM instruction-count port
-(QEMU), the ESP-IDF port (wall-clock time on an ESP32-S3), `tools/compare.py`
-and the vectors are built and tested.
+(QEMU), the ESP-IDF port (wall-clock time on an ESP32-S3), the on-device port
+(wall-clock time on the Ultimate 64 Elite's Nios II and the C64 Ultimate's
+RISC-V core), `tools/compare.py`, `tools/device_table.py` and the vectors are
+built and tested.
 
 ## What it measures, and what it does not
 
@@ -26,7 +28,8 @@ against an expected value that is built in.
 | `rsa3072_verify` | import N and e=65537, complete the key, PKCS#1 v1.5 verify with SHA-256 |
 | `sha256_1k`, `sha384_1k` | hash 1 KiB |
 | `aes128gcm_16k`, `chacha20poly1305_16k` | protect one 16 KiB record (key schedule done beforehand) |
-| `keccak_f1600`, `shake256_1k` | one permutation; SHAKE256 of 1 KiB, 32 bytes out |
+| `keccak_f1600`, `shake256_1k` | one permutation (the unrolled mlkem-native one, which ML-KEM, ML-DSA and SHAKE use); SHAKE256 of 1 KiB, 32 bytes out |
+| `keccak_f1600_compact` | the same permutation as a rolled loop (extra operation, see "Compact Keccak and the permutation counter"). It does not replace the Keccak that ML-KEM, ML-DSA and SHAKE use. Only the result files named there have it; the older host, RV32IM and ESP-IDF files have the other 18 operations |
 | `mlkem768_keygen`, `_encaps`, `_decaps` | ML-KEM-768 with fixed coins |
 | `mldsa65_verify`, `mldsa87_verify` | ML-DSA verify of a 64-byte mu (external-mu API, see Test vectors). This is the mu form: a full verify of a short TLS message costs about 7 % (ML-DSA-65) and 5.5 % (ML-DSA-87) more, and more again when a certificate's TBS is hashed. The ECDSA rows likewise take the digest as given |
 
@@ -160,7 +163,11 @@ for comparing platforms, not a prediction of a real handshake.
 ## RV32IM instruction counts
 
 An RV32IM bare-metal image built with `-march=rv32im -mabi=ilp32 -Os -mno-div
--msave-restore`, run under QEMU in a container. The base image (Ubuntu 24.04) is pinned by
+-msave-restore` (GCC 13.2, picolibc), run under QEMU in a container. These are
+not the C64 Ultimate firmware's flags: its build uses GCC 11.3 (xPack) with
+`-march=rv32im -mabi=ilp32 -Os -mno-div` and no `-msave-restore`
+(`target/u64ii/riscv/ultimate/Makefile` in the firmware tree, and the
+`# cflags` line of the on-device results). The base image (Ubuntu 24.04) is pinned by
 digest; the packages come from the Ubuntu archive at build time, so their
 versions are recorded in the result header (`# cc` for the compiler,
 `# toolchain` for picolibc and QEMU) rather than pinned. Docker is the only
@@ -208,6 +215,13 @@ Things that change the count and are therefore in the header:
   percent. Both are reported; compare only results with the same `# mem`
   line.
 - Compiler version and flags, Mbed TLS version and `CONFIG`.
+
+Instruction counts and on-device times come from different compilers (see the
+on-device section), so a cycles/instruction figure from them is approximate.
+Pair device times with the `MEM=word` counts; the choice of `memcpy` alone moves the
+count of an ECDSA verify by 11 to 12 percent, and so the figure by about that
+much (6 to 12 percent over the operations that copy). The firmware's own
+`memcpy` was not inspected for this README.
 
 This is not the GNU `riscv32-unknown-elf-run` simulator. For the same
 binary the two should count the same retired instructions; that has not
@@ -390,9 +404,16 @@ the Makefile glue) lives in the firmware branch that uses the kit, not here.
   source, a down counter that runs on the system clock and reloads every `U64_ITU_PERIOD` clocks, of which only
   the low 16 bits can be read. Each timestamp is tied to a 1 ms edge (the start waits for one, the end waits
   for the next one after the timestamp and counts the clocks that pass). All register reads happen with interrupts
-  off, for at most about 1 ms at a time (hooks `u64_hw_critical_enter/exit`), so no interrupt or task can get
-  between two of them. The error of one interval is within about one poll period (`timer_poll_period_clocks`,
-  printed in ns as `timer_resolution_ns`; `timer_overhead` below that is 0). The clocks per ms are measured at start
+  off (hooks `u64_hw_critical_enter/exit`), so no interrupt or task can get
+  between two of them: for up to about 1 ms at the begin and at the end of every sample (each waits for a 1 ms
+  edge) and up to about 2 ms for each of the 64 calibration windows at start. The effect of these interrupt-off
+  windows on Ethernet, USB or the C64 side was not measured: it is a limitation of the bench, and the hooks are
+  not meant for production firmware. The error of one interval is within about one poll period
+  (`timer_poll_period_clocks`, printed in ns as `timer_resolution_ns`). **The per-sample timer overhead is in
+  every sample and is not subtracted:** the header prints it as `timer_overhead` (the smallest difference between two
+  back-to-back timer reads out of 16; 15 to 19 us on the RISC-V core and 26 to 33 us on the Nios II in the files
+  here), so every value is that much larger than the operation alone. It is below 0.2 % of anything over 20 ms and
+  up to 4 % of the shortest operation (0.82 ms). The clocks per ms are measured at start
   (`timer_clocks_per_ms`) as the mean over 64 whole milliseconds, each inside its own critical section, and
   only scale the sub-millisecond part. A reading that fails a plausibility check (`timer_errors_so_far`) makes the core
   repeat the timed run (hook `bench_sample_ok`, at most 4 times, counted in `timer_discarded_samples_so_far`; a sample that
@@ -404,9 +425,141 @@ the Makefile glue) lives in the firmware branch that uses the kit, not here.
   slowest operations take tens of seconds on the Nios II. Each group is one `bench_main` call with `--op`
   and `--n`, so the text has one header block per group.
 - The numbers include whatever else the firmware does while the task runs (the tick interrupt, the
-  network stack, the web server answering the polls that fetch the result): the task runs at a low priority
-  on purpose, and the timer counts every preemption as time of the operation. Use the minimum, not the
-  median, to see the CPU; the median shows what a TLS stack on that CPU would get.
+  network stack, the web server answering the polls that fetch the result). The bench task runs at the
+  priority of the HTTP server (the level of the network services); the network stack's thread and the C64
+  service preempt it, and the timer counts every preemption as time of the operation.
+- **Min or median.** For operations under about 10 ms the tables quote the MIN: a 2 ms operation overlaps the
+  5 ms system tick in about 40 % of the runs, so the median flips between two modes (in these files the median of a
+  short operation is 1.8 to 10 % above its min, and the spread differs a lot between operations); for slow
+  operations the median, which is within 3.3 % of the min for all of them.
+  The rule is applied the same way to every table here (`tools/device_table.py`, decided on the default passes).
+- **Polling.** The REST route that returns the result is polled while the task runs. Polling every 1 s
+  against every 15 s slows P-384 verify by 0.75 % (Nios) and 0.86 % (RISC-V) at the median; the full passes
+  here were polled every 15 s.
+- **Fixed cost per pass.** Besides the timed runs, every verify operation (ECDSA, RSA, ML-DSA) executes one
+  untimed must-fail run, and a pass has a fixed cost of about 1.0 to 1.1 s (Nios) and 1.5 s (RISC-V)
+  (preparation of the negative tests and so on). The per-operation times therefore sum to less than the elapsed
+  total of the pass (`results/device-summary.md`, last table of the timer section).
+- **Timer checks.** On a single-operation run (P-384 verify), (timed runs + 1) x the median per operation
+  agrees with the device's tick-based elapsed total within 0.03 % (Nios) and 0.12 % (RISC-V), and the PC's own wall
+  clock (first poll that saw `complete`, polling every 1 s) agrees with that total within the polling interval
+  (+0.2 % on the Nios, +1.1 % on the RISC-V core). `timer_clocks_per_ms` compares the timer with the RTOS
+  tick, which comes from the same oscillator, so it shows self-consistency only, not an independent check.
+
+### Toolchains
+
+The two device builds use the firmware's own compilers: the Nios II kit objects are built with
+`nios2-elf-gcc` 5.3.0 (Altera 18.1) at `-Os` with `-mno-hw-mul -mno-hw-mulx -mno-hw-div`, so every multiply is a
+library call; the RISC-V kit objects with GCC 11.3.0 (xPack) at `-Os` with `-march=rv32im -mabi=ilp32 -mno-div`.
+Both lines are printed in the result headers (`# cc`, `# cflags`). A cross-CPU ratio therefore mixes two
+compilers (and two compiler generations) with two CPUs. What the Nios II core is (type, caches, clock as built
+into the FPGA) was not established: the nominal clocks in the headers (66.7 MHz and 100 MHz) are the firmware's
+own settings, not a measurement of the core. The RV32IM instruction counts (QEMU) come from GCC 13.2 with
+`-msave-restore` and picolibc, a third compiler; the cycles/instruction figures below are approximate for that
+reason.
+
+### Compact Keccak and the permutation counter
+
+`keccak_f1600_compact` is the same permutation as `keccak_f1600`, written as a rolled loop. It is an extra
+operation in the fast class: ML-KEM, ML-DSA and SHAKE do not use it (they use the unrolled mlkem-native
+permutation, which `keccak_f1600` times), and it is checked against the published zero-state value and against the
+mlkem-native permutation on a second state. It has about 0.8 KB of RV32 code at `-Os` against about 5.3 KB for the
+unrolled one. The sizes are from the commit that added it, not re-measured for this README. Its results are in the
+`*-keccak-compact-k?.txt` files (six operations, three runs per device) and the RV32IM counts in
+`rv32im-default-keccak-compact*.txt`.
+
+`make host COUNT_KECCAK=1` (host port only, off by default) counts the Keccak-f[1600] permutations that each
+operation really runs, through the libraries' own FIPS-202 backend hook (`port/host/count_*.h`, no vendored file is
+edited), and prints `# keccak_perms op=... per_iter=N` after each operation. The counts are in
+`results/host-default-count-keccak.txt`: 45 (ML-KEM-768 keygen), 45 (encaps), 54 (decaps), 158 (ML-DSA-65 verify), 290
+(ML-DSA-87 verify), 8 (`shake256_1k`).
+
+### Results on the devices
+
+All values are produced by `tools/device_table.py` from the result files in `results/`
+(`u64e-nios-*` for the Elite, `c64u-rv-*` for the C64 Ultimate); the full tables are in
+`results/device-summary.md`, which is the output of `tools/device_table.py --all`. The timer overhead is in every
+value (see above). The default image was run in three full passes; `small` is one pass of the `small` configuration, `o2`
+two passes of a `-O2` build of the kit objects; `*-keccak-compact-k?` three runs of six operations; `*-p384-poll1s` a
+single-operation run polled every second. The short operations take the min, the slow ones the median.
+
+| operation | Nios II | RISC-V | Nios / RISC-V |
+|---|---|---|---|
+| `ecdsa_verify_p256` | 6.71 s | 1.72 s | 3.90 |
+| `ecdsa_verify_p384` | 19.23 s | 2.96 s | 6.49 |
+| `ecdh_p256` | 4.94 s | 1.22 s | 4.05 |
+| `ecdh_p256_keygen` | 1.73 s | 439.56 ms | 3.93 |
+| `x25519` | 4.33 s | 1.03 s | 4.22 |
+| `x25519_keygen` | 3.99 s | 1.01 s | 3.95 |
+| `rsa3072_verify` | 14.11 s | 473.83 ms | 29.79 |
+| `sha256_1k` | 2.10 ms | 3.93 ms | 0.53 |
+| `sha384_1k` | 3.51 ms | 8.39 ms | 0.42 |
+| `aes128gcm_16k` | 409.45 ms | 410.72 ms | 1.00 |
+| `chacha20poly1305_16k` | 418.92 ms | 73.50 ms | 5.70 |
+| `keccak_f1600` | 822.4 us | 2.07 ms | 0.40 |
+| `keccak_f1600_compact` | 2.71 ms | 2.49 ms | 1.09 |
+| `shake256_1k` | 6.74 ms | 17.36 ms | 0.39 |
+| `mlkem768_keygen` | 134.58 ms | 111.93 ms | 1.20 |
+| `mlkem768_encaps` | 179.02 ms | 116.86 ms | 1.53 |
+| `mlkem768_decaps` | 240.73 ms | 141.87 ms | 1.70 |
+| `mldsa65_verify` | 1.22 s | 390.33 ms | 3.12 |
+| `mldsa87_verify` | 1.77 s | 703.31 ms | 2.51 |
+
+What the numbers show:
+
+- The RISC-V core is faster than the Nios II on the multiply-heavy operations: 3.9 to 6.5 times on the
+  elliptic-curve rows (P-384 verify 6.5), 5.7 times on ChaCha20-Poly1305 and 29.8 times on RSA-3072 verify. The
+  Nios II is faster on SHA-256 and SHA-384 (1.9 and 2.4 times) and on the Keccak permutation and SHAKE256 (2.5 and
+  2.6 times). AES-128-GCM takes about the same time on both (410 ms). ML-KEM-768 is 1.2 to 1.7 times and ML-DSA 2.5 to 3.1
+  times slower on the Nios II.
+- Keccak on the RISC-V core: the unrolled permutation that the post-quantum code uses takes 2.07 ms, 13 618
+  RV32IM instructions (QEMU count) and 15.1 cycles per instruction; the 876-byte `keccak_f1600_compact` takes
+  2.49 ms for 52 141 instructions, 4.8 cycles per instruction (the cycle figures subtract the device timer overhead and the count of the counter's own instructions). On the Nios II the two take 0.82 ms and 2.71 ms (ratio 3.3) for
+  an RV32IM instruction ratio of 3.8: 3.9 and 3.4 cycles per RV32IM instruction. The RV32IM count is a proxy, the
+  Nios II instructions were not counted; and for operations that multiply, that proxy is meaningless on the Nios II
+  (software multiply).
+- Reading: on the RISC-V core the unrolled Keccak runs at about three times the cycles per instruction of the
+  rolled one, and on the Nios II it does not. That fits an instruction cache that the 5.3 KB loop overflows. The RISC-V
+  core's source has a 2 KB direct-mapped instruction cache with 4-byte entries
+  (`fpga/cpu_unit/rvlite/vhdl_source/icache.vhd`: `c_cache_size_bits` = 11, cacheable below 2^25), instantiated by
+  `rvlite_wrapper.vhd` with `g_icache` true by default. Whether the FPGA image of the C64 Ultimate uses that size was
+  not established, and the cache is an inference from the timing, not something measured. SHA-256 (loops that fit) and
+  SHA-384/512 (a 2.9 KB loop) show the same direction: 4.9 and 6.8 cycles per instruction on the RISC-V core, 1.7 and 1.9 on the Nios II
+  (the SHA-512 loop size is the experimenter's figure and was not re-measured).
+- Share of Keccak in the post-quantum operations on the RISC-V core (permutations per operation from the host counter
+  times the 2.07 ms of one permutation, over the operation's time): ML-KEM-768 keygen 83 %, encaps 80 %, decaps 79 %;
+  ML-DSA-65 verify 84 %, ML-DSA-87 verify 85 %; SHAKE256 of 1 KiB 92 %. The permutation time is the minimum of an isolated
+  permutation, the operation times are medians, so the shares are slightly low if anything. A permutation inside an
+  operation can run with different cache contents than in the isolated loop; the shares are estimates.
+- `-O2` against `-Os` on the devices (time at `-O2` over time at `-Os`): the elliptic-curve rows are faster on the RISC-V core
+  (0.79 to 0.80; X25519 and RSA 0.92; ChaCha20-Poly1305 0.38) and barely change on the Nios II (0.97 to 1.02). The Keccak
+  and post-quantum code is slower at `-O2` on both: `keccak_f1600` 1.87 (RISC-V) and 3.7 (Nios II), SHAKE256 1.84 and
+  3.8, ML-KEM-768 1.7 and 1.5 to 1.8, ML-DSA 1.8 and 1.3 to 1.4; SHA-256 and SHA-384 are slower on both as well
+  (1.05 and 1.3 on the RISC-V core, 1.6 and 2.3 on the Nios II). The `-O2` permutation is larger (the ESP-IDF section
+  above has the numbers for Xtensa); its size on RISC-V and the Nios II was not measured.
+
+Nothing here predicts what a different CPU or cache would do.
+
+### Reproducing the on-device runs
+
+Firmware side, in the same fork as this kit (`<fork>`): the branches `bench/cryptokit-u64` (Ultimate 64 Elite, Nios II)
+and `bench/cryptokit-u64ii` (C64 Ultimate, RISC-V), plus `-small` and `-o2` variants of each. A branch pins the kit by
+commit in `software/bench/cryptokit/KIT_PIN` and fetches it with `sync_kit.sh`. The result files were built from:
+
+| files | kit | Nios II firmware | RISC-V firmware |
+|---|---|---|---|
+| `*-default-pass?`, `*-p384-poll1s` | `d3b4e148a` | `43808acee` | `c76712ccc` |
+| `*-small` | `d3b4e148a` | `55cfb7a29` (`-small`) | `c9104c1b7` (`-small`) |
+| `*-o2-?` | `d3b4e148a` | `df24ca9de` (`-o2`) | `07214a7ac` (`-o2`) |
+| `*-keccak-compact-k?` | `9df9dfa75` | `aba72c8e7` | `587b1829c` |
+
+The kit commit is the `# kit:` line of each file. The images were loaded into RAM and nothing was written to flash: on
+the Elite as a RAM-run image, on the C64 Ultimate by a JTAG load of the FPGA image and application. The bench is
+bench-only code: it adds a REST call, `PUT /v1/machine:crypto_bench[?n_slow=3&n_mid=7&n_fast=31&op=a,b,...]`, which starts one run, and
+`GET /v1/machine:crypto_bench[?offset=N]`, which returns the state and 1500 bytes of the result text at an offset
+(the text is the kit's own output). Each of `n_slow`, `n_mid`, `n_fast` must be 1 to 64 and `op` at most 199 characters
+(the defaults are 3, 7 and 31); nothing starts at boot. A later comment-only commit on each firmware branch (`target/common/cryptokit.mk`) did not change the
+images: they were not rebuilt for it, and the table does not list it.
 
 ## Results in this directory
 
@@ -422,6 +575,11 @@ text; the commit that adds the results changed only `results/` and the text.
 | `rv32im-{small,default}.txt`, `rv32im-{small,default}-wordmem.txt` | RV32IM instruction counts, picolibc byte-loop `memcpy` (`# mem:` says which) and `MEM=word` |
 | `esp-idf-esp32s3-<MHz>-<mpi\|nompi>-<Os\|O2>.txt` | the 8 ESP32-S3 variants, 11 runs each; every variant passed `check_no_radio.sh` |
 | `esp-idf-esp32s3-240-mpi-Os-corrupt.txt` | the corrupted-vector build: all 18 operations print `check=FAIL why=result` |
+| `host-default-count-keccak.txt` | host, `COUNT_KECCAK=1`: Keccak-f[1600] permutations per operation |
+| `rv32im-default-keccak-compact{,-wordmem}.txt` | RV32IM counts of `keccak_f1600` and `keccak_f1600_compact` (kit `855b23bb5505`) |
+| `u64e-nios-*.txt`, `c64u-rv-*.txt` | the device's own result text per job, unedited (names in "Results on the devices"); kit commits are in their `# kit:` lines |
+| `timer-validation.txt` | elapsed totals of the device runs, for the timer cross-checks |
+| `device-summary.md` | `tools/device_table.py --all` over the files above |
 
 All 18 operations pass their checks in every non-corrupt file, including the
 must-fail run of the verify operations. Every ESP32-S3 result carries the
@@ -453,10 +611,15 @@ Commands:
    distinguish a check that compares a buffer with itself.
 4. That the AES-GCM hardware driver is the path that runs is inferred from the
    call order and the timing, not observed.
-5. RV32IM numbers are instruction counts, not time.
+5. RV32IM numbers are instruction counts, not time, from a different compiler than the device images.
 6. The classic ESP32 target is build-only.
 7. `compare.py` does not warn on differing cflags, compiler, toolchain or ESP
    variant.
+8. On the devices, the timer's interrupt-off windows (up to about 1 ms per sample edge, 2 ms in calibration) were not
+   evaluated for their effect on Ethernet, USB or the C64 side; the hooks are for the bench only.
+9. The core configuration of the Nios II (type, caches, clock as built) was not established, and neither was the
+   instruction cache size of the RISC-V core in the shipped FPGA image. The Nios II instructions were not counted.
+10. The device results are single sessions per configuration (`small` one pass, `-O2` two), on one unit of each product.
 
 ## Adding a port
 

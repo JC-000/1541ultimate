@@ -25,8 +25,11 @@ uint32_t u64_hw_tick_count(void);
  * which counts every system clock and reloads after U64_ITU_PERIOD clocks
  * (the FreeRTOS tick source). */
 uint16_t u64_hw_irq_cnt16(void);
-/* Interrupts off / on (taskENTER_CRITICAL / taskEXIT_CRITICAL; nestable). The timer holds them for at most
- * about one millisecond at a time, around its register reads, so that nothing can get between two of them. */
+/* Interrupts off / on (taskENTER_CRITICAL / taskEXIT_CRITICAL; nestable). The timer holds them around its register
+ * reads, so that nothing can get between two of them: up to about 1 ms for each begin and end of a sample (a wait for
+ * the next 1 ms edge), up to about 2 ms for each of the 64 calibration windows at start (a wait for an edge, then
+ * one whole millisecond). The effect of these windows on other services (Ethernet, USB, the C64 side) was not
+ * measured: the hooks are for the bench, not for production firmware. */
 void u64_hw_critical_enter(void);
 void u64_hw_critical_exit(void);
 /* ---- compile-time constants (-D from the host build) ------------------ */

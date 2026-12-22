@@ -1,5 +1,8 @@
 # RV32IM bare-metal port, run under QEMU with exact instruction counting.
-# Flags are those of the Ultimate firmware's RISC-V code.
+# These are NOT the firmware's flags. This build uses GCC 13.2 with -msave-restore and picolibc;
+# the C64 Ultimate firmware build uses GCC 11.3 (xPack) without -msave-restore (see
+# target/u64ii/riscv/ultimate/Makefile in the firmware tree). Counts are comparable with device
+# times only approximately; see the README.
 CC = riscv64-unknown-elf-gcc
 AR = riscv64-unknown-elf-ar
 PORT_CFLAGS = -march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs
