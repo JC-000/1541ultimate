@@ -1,0 +1,22 @@
+{
+ "alone": {
+  "bad_connections": 0,
+  "n": 5,
+  "value": 141.74,
+  "value_c64_view": 141.56,
+  "worst_gap_s": 0.09
+ },
+ "bench_reps": 4,
+ "during": {
+  "bad_connections": 0,
+  "n": 8,
+  "value": 56.21,
+  "value_c64_view": 56.17,
+  "worst_gap_s": 0.06
+ },
+ "errors_recorded": 0,
+ "load": "C64 TCP through the UCI network target, echo (512-byte blocks)",
+ "phase": "L5b48",
+ "phase_kind": "L5b-uci@48",
+ "unit": "KiB/s"
+}

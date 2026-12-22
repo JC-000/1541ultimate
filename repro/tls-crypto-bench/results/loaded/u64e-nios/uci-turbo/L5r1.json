@@ -1,0 +1,16 @@
+{
+ "alone": {
+  "bad_connections": 0,
+  "n": 3,
+  "value": 14.68,
+  "value_c64_view": 14.67,
+  "worst_gap_s": 0.33
+ },
+ "bench_reps": 0,
+ "during": null,
+ "errors_recorded": 0,
+ "load": "C64 TCP through the UCI network target, download",
+ "phase": "L5r1",
+ "phase_kind": "L5a-uci@1",
+ "unit": "KiB/s"
+}

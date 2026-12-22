@@ -1,0 +1,124 @@
+# tls-crypto-bench
+# kit: 9df9dfa75bf9
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: default
+# cc: riscv32-unknown-elf-gcc (xPack GNU RISC-V Embedded GCC aarch64) 11.3.0
+# cflags: -march=rv32im -mabi=ilp32  -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -DBENCH_DEFAULT_N=3 
+# port: ultimate-riscv
+# product: C64 Ultimate (U64 II), RISC-V RV32IM soft core (rvlite), no hardware divide
+# cpu: rvlite, -march=rv32im -mno-div, 32-bit hardware multiply
+# cpu_clock_hz_nominal: 100000000
+# core_version: 1.51
+# firmware_git_hash: 587b1829c
+# firmware_build_branch: heads/bench/cryptokit-u64ii
+# fpga_version: 126
+# kit_objects_cc: 11.3.0
+# kit_objects_cflags: -march=rv32im -mabi=ilp32 -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99
+# kit_config: default
+# kit_commit_synced: 9df9dfa75bf9d6922df469136014edfad82eaef6
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8126464
+# heap_free_bytes_at_start: 4751008
+# heap_min_free_bytes_ever_at_start: 4742352
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 99967
+# timer_poll_period_clocks: 323
+# timer_resolution_ns: 3231
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 14815
+# unit: ns
+# runs: 3
+op=ecdsa_verify_p256 n=3 unit=ns min=2072093251 median=2078041874 max=2088783099 check=ok
+op=ecdsa_verify_p384 n=3 unit=ns min=3542737964 median=3590087529 max=3592355178 check=ok
+# result: ok
+# tls-crypto-bench
+# kit: 9df9dfa75bf9
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: default
+# cc: riscv32-unknown-elf-gcc (xPack GNU RISC-V Embedded GCC aarch64) 11.3.0
+# cflags: -march=rv32im -mabi=ilp32  -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -DBENCH_DEFAULT_N=3 
+# port: ultimate-riscv
+# product: C64 Ultimate (U64 II), RISC-V RV32IM soft core (rvlite), no hardware divide
+# cpu: rvlite, -march=rv32im -mno-div, 32-bit hardware multiply
+# cpu_clock_hz_nominal: 100000000
+# core_version: 1.51
+# firmware_git_hash: 587b1829c
+# firmware_build_branch: heads/bench/cryptokit-u64ii
+# fpga_version: 126
+# kit_objects_cc: 11.3.0
+# kit_objects_cflags: -march=rv32im -mabi=ilp32 -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99
+# kit_config: default
+# kit_commit_synced: 9df9dfa75bf9d6922df469136014edfad82eaef6
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8126464
+# heap_free_bytes_at_start: 4751008
+# heap_min_free_bytes_ever_at_start: 4742352
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 99967
+# timer_poll_period_clocks: 323
+# timer_resolution_ns: 3231
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 15025
+# unit: ns
+# runs: 7
+op=mlkem768_decaps n=7 unit=ns min=168269519 median=170303171 max=172278112 check=ok
+op=mldsa65_verify n=7 unit=ns min=463370643 median=471051397 max=488506138 check=ok
+# result: ok
+# tls-crypto-bench
+# kit: 9df9dfa75bf9
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: default
+# cc: riscv32-unknown-elf-gcc (xPack GNU RISC-V Embedded GCC aarch64) 11.3.0
+# cflags: -march=rv32im -mabi=ilp32  -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -DBENCH_DEFAULT_N=3 
+# port: ultimate-riscv
+# product: C64 Ultimate (U64 II), RISC-V RV32IM soft core (rvlite), no hardware divide
+# cpu: rvlite, -march=rv32im -mno-div, 32-bit hardware multiply
+# cpu_clock_hz_nominal: 100000000
+# core_version: 1.51
+# firmware_git_hash: 587b1829c
+# firmware_build_branch: heads/bench/cryptokit-u64ii
+# fpga_version: 126
+# kit_objects_cc: 11.3.0
+# kit_objects_cflags: -march=rv32im -mabi=ilp32 -ffunction-sections -fdata-sections -nostartfiles -mno-div -gdwarf-2 -Os -DRISCV -DU64=2 -DUSB2513 -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=100000000 -Wno-write-strings -DFP_SUPPORT=1 -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=499968 -DU64_TICK_MS=5 -DCRYPTOKIT_HEAP_TRIM=0x40000 -std=gnu99
+# kit_config: default
+# kit_commit_synced: 9df9dfa75bf9d6922df469136014edfad82eaef6
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8126464
+# heap_free_bytes_at_start: 4751008
+# heap_min_free_bytes_ever_at_start: 4742352
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 99967
+# timer_poll_period_clocks: 323
+# timer_resolution_ns: 3231
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 14195
+# unit: ns
+# runs: 31
+op=sha256_1k n=31 unit=ns min=4266939 median=4976463 max=7238769 check=ok
+op=keccak_f1600 n=31 unit=ns min=2071324 median=3000401 max=4702962 check=ok
+# result: ok
+# stack_used_max_bytes: 46444 of 196608

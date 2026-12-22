@@ -1,0 +1,20 @@
+{
+ "alone": {
+  "n": 2773,
+  "p95_ms": 11.4,
+  "value": 91.81,
+  "worst_gap_s": 0.014
+ },
+ "bench_reps": 4,
+ "during": {
+  "n": 2627,
+  "p95_ms": 44.8,
+  "value": 26.14,
+  "worst_gap_s": 0.092
+ },
+ "errors_recorded": 0,
+ "load": "REST GET /v1/version, back to back",
+ "phase": "L1",
+ "phase_kind": "L1-rest",
+ "unit": "requests/s"
+}

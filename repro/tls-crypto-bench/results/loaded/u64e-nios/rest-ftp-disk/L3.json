@@ -1,0 +1,18 @@
+{
+ "alone": {
+  "n": 19,
+  "value": 1046.0,
+  "worst_gap_s": 0.023
+ },
+ "bench_reps": 1,
+ "during": {
+  "n": 23,
+  "value": 237.3,
+  "worst_gap_s": 0.093
+ },
+ "errors_recorded": 0,
+ "load": "FTP upload of a 1.5 MiB file, back to back",
+ "phase": "L3",
+ "phase_kind": "L3-ftpup",
+ "unit": "KiB/s"
+}

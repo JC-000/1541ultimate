@@ -1,0 +1,18 @@
+{
+ "alone": {
+  "n": 25,
+  "value": 1338.3,
+  "worst_gap_s": 0.036
+ },
+ "bench_reps": 1,
+ "during": {
+  "n": 55,
+  "value": 487.4,
+  "worst_gap_s": 0.168
+ },
+ "errors_recorded": 0,
+ "load": "FTP download of a 1.5 MiB file, back to back",
+ "phase": "L2",
+ "phase_kind": "L2-ftpdown",
+ "unit": "KiB/s"
+}

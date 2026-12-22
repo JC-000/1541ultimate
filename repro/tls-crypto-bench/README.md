@@ -540,6 +540,90 @@ What the numbers show:
 
 Nothing here predicts what a different CPU or cache would do.
 
+### Under load
+
+The bench task does not run alone on a device that is also serving files, answering REST calls and talking to a
+C64. This section measures what that costs in both directions: how much slower the crypto gets while one kind of
+traffic runs, and how much of that traffic's own speed is left while the crypto runs. It was measured on the same
+two images as the compact-Keccak runs (kit `9df9dfa75`, firmware `aba72c8e7` on the Elite and `587b1829c` on the
+C64 Ultimate; both devices were running core 1.51), `default` configuration, `-Os`, six operations (P-256 and P-384
+verify, ML-KEM-768 decaps, ML-DSA-65 verify, SHA-256 of 1 KB, one Keccak-f[1600]) with the usual 3, 7 and 31 runs.
+
+The loads, one at a time, each running back to back from the host (or from the C64) for the whole phase:
+
+- REST: `GET /v1/version`, one new connection per request.
+- FTP download: `RETR` of a 1.5 MiB file on the device's writable volume, 8192-byte blocks, one control connection.
+- FTP upload: `STOR` of the same 1.5 MiB, same blocks.
+- C64 disk LOAD: the C64 is told by keystrokes to `NEW` and `LOAD"*",8` a 100-block program from a mounted D64 image
+  on the emulated 1541, over the IEC bus; the host only polls the BASIC end pointer twice a second to time it.
+- UCI download and UCI echo: a program running on the C64 moves TCP data through the UCI network target to a peer on
+  the LAN, one connection at a time, back to back. Download: the C64 reads a stream the peer sends. Echo: the C64
+  sends 512-byte blocks and reads each one back. The C64 CPU ran at 1 MHz, and in a second campaign at 48 MHz
+  (both devices) and 64 MHz (C64 Ultimate only: the Elite offers no 64 MHz setting).
+
+Every phase first runs the load alone ("alone"), then starts bench cycles with the load still running ("during
+bench"). Every job (REST/FTP/disk, UCI at 1 MHz, UCI at 48 and 64 MHz) has its own idle baseline phase before it and an
+idle phase after it. The headline table gives the P-384 verify ratio to idle and the load's rate while the bench
+runs as a fraction of its rate alone (for the disk LOAD it is the time ratio); `results/loaded-summary.md` has
+every operation, absolute rates, the 95th percentile of the REST latency, the worst gap and the sample counts.
+
+<!-- loaded-headline:begin -->
+| load | U64 Elite: bench P-384 | U64 Elite: load during/alone | C64 Ultimate: bench P-384 | C64 Ultimate: load during/alone |
+|---|---|---|---|---|
+| REST | 1.36 | 0.26 | 1.39 | 0.28 |
+| FTP download | 1.60 | 0.36 | 1.67 | 0.40 |
+| FTP upload | 1.35 | 0.23 | 1.37 | 0.24 |
+| C64 disk LOAD | 1.02 | 1.00 | 1.02 | 1.00 |
+| UCI download, C64 1 MHz | 1.03 | 0.88 | 1.04 | 0.90 |
+| UCI echo, C64 1 MHz | 1.05 | 0.84 | 1.06 | 0.85 |
+| UCI download, C64 48 MHz | 1.17 | 0.46 | 1.18 | 0.46 |
+| UCI echo, C64 48 MHz | 1.18 | 0.30 | 1.21 | 0.40 |
+| UCI download, C64 64 MHz | n/a | n/a | 1.19 | 0.49 |
+| UCI echo, C64 64 MHz | n/a | n/a | 1.21 | 0.37 |
+<!-- loaded-headline:end -->
+
+Reading: the crypto is slowed by the same factor whatever it computes (the P-256, ML-KEM and ML-DSA columns of the
+summary move together), so the figure is a property of the load, not of the algorithm. FTP and REST are served by the
+same CPU as the bench, which is why both sides lose; the disk LOAD is run by the 1541 emulation in the FPGA and
+barely touches the CPU. The load keeps going while the bench runs: nothing stops, but its rate drops to the fractions in the table, and the worst gap
+between data chunks is longer during the bench in the REST and FTP rows (columns "worst gap" in the summary).
+
+Limits of these numbers:
+
+- The bench task runs at the priority of the HTTP server task. The figures are equal-priority sharing between the
+  bench and the service tasks. A TLS handshake running in another task, at another priority or in the service's
+  own task could give other factors.
+- Sample sizes are small. The "cycles" column of the summary is the number of bench cycles per row (the Elite has
+  one cycle for REST and the two FTP rows and two for the disk and UCI rows; the C64 Ultimate has four, six for the
+  disk row); a load's own figure rests on the sample counts in the last column of the second table, a handful of
+  transfers or connections for the slow loads.
+- "During bench" is the window from the `PUT` to the last 15 s poll that still saw the bench running (REST, FTP,
+  disk), or to the estimated end of the bench, the sum of runs times medians plus 2 s (UCI). A transfer that
+  straddles the end of a window counts for the part inside it (UCI) or not at all (REST, FTP, disk).
+- At 1 MHz the C64's own byte loop is the limit of the UCI throughput (14.7 to 17.0 KiB/s alone on both devices), so the
+  absolute rates there say nothing about the device; only the ratios do. The 48 and 64 MHz rows are limited by the
+  device and the peer.
+- 48 MHz against 64 MHz on the C64 Ultimate: the table "C64 at 48 MHz against 64 MHz" in the summary has 1.00 to 1.01
+  for the bench ratios and 1.02 to 1.05 for the UCI rate alone. Treat the two as the same within noise; the rate during the bench
+  moves by more (0.95 and 1.11) on four to ten connections.
+- SHA-256 of 1 KB and one Keccak-f[1600] take 1 to 4 ms and move by roughly 10 % between identical phases (the idle
+  rows at the end of each job show it); their columns are marked noisy and carry no conclusion.
+- The bench result is polled every 15 s over REST in every phase, including the idle ones, and the disk row's timer
+  polls twice a second; both are small compared with the loads, and are part of the baseline.
+- One REST-call-per-connection client, 1.5 MiB FTP files and a 100-block disk image are single choices; other
+  clients and sizes would give other absolute rates.
+
+The C64 program is plain assembly: it opens one TCP connection through the UCI network target, reads or writes
+and reads back blocks (download: peer chunks of 1 KiB, 256 KiB per connection at 1 MHz and 2 MiB per connection at
+48 and 64 MHz; echo: 512-byte blocks, 200 rounds per connection at 1 MHz and 1000 at 48 and 64 MHz), closes and starts
+again, with interrupts on and the KERNAL jiffy clock as its timer. The 48 and 64 MHz runs also check the
+received data. Its source is not part of the kit: the UCI transaction routine in it is adapted from the firmware
+repository's own test code, so shipping it here would need that licence settled first, and it has the peer address
+as an assemble-time constant. The host side, the sizes above and the metric definitions are enough to write an
+equivalent. `tools/loaded_extract.py` shows how the raw logs of a campaign were reduced to `results/loaded/`; the
+committed inputs are the bench result texts and one small JSON per load phase, and `tools/loaded_table.py --check`
+verifies that this table and `results/loaded-summary.md` are what the committed files give.
+
 ### Reproducing the on-device runs
 
 Firmware side, in the same fork as this kit (`<fork>`): the branches `bench/cryptokit-u64` (Ultimate 64 Elite, Nios II)
@@ -580,6 +664,7 @@ text; the commit that adds the results changed only `results/` and the text.
 | `u64e-nios-*.txt`, `c64u-rv-*.txt` | the device's own result text per job, unedited (names in "Results on the devices"); kit commits are in their `# kit:` lines |
 | `timer-validation.txt` | elapsed totals of the device runs, for the timer cross-checks |
 | `device-summary.md` | `tools/device_table.py --all` over the files above |
+| `loaded/`, `loaded-summary.md` | bench under load (README "Under load"): per device and job the bench result texts and one small JSON per load phase (written by `tools/loaded_extract.py`), and `tools/loaded_table.py` over them |
 
 All 18 operations pass their checks in every non-corrupt file, including the
 must-fail run of the verify operations. Every ESP32-S3 result carries the

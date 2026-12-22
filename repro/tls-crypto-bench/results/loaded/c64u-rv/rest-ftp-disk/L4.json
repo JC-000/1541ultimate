@@ -1,0 +1,18 @@
+{
+ "alone": {
+  "n": 3,
+  "value": 64.1019,
+  "worst_gap_s": 64.1096
+ },
+ "bench_reps": 6,
+ "during": {
+  "n": 1,
+  "value": 63.91,
+  "worst_gap_s": 63.91
+ },
+ "errors_recorded": 0,
+ "load": "C64 types LOAD from a mounted D64 (100 blocks), back to back",
+ "phase": "L4",
+ "phase_kind": "L4-disk",
+ "unit": "s per LOAD (median)"
+}
