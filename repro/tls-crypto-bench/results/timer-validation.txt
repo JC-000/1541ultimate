@@ -1,0 +1,12 @@
+# Elapsed time of each on-device run as reported by the device (elapsed_ms, ticks of the RTOS), and for the
+# single-operation runs the time after the PUT at which the PC's poll first saw state=complete (poll_s = polling
+# interval). Copied from the bench runner's state records; the benchmark's own output does not print them.
+# tools/device_table.py --validation reads this file and the result files.
+file=u64e-nios-default-pass1.txt elapsed_ms=240340
+file=u64e-nios-default-pass2.txt elapsed_ms=240260
+file=u64e-nios-default-pass3.txt elapsed_ms=239280
+file=u64e-nios-p384-poll1s.txt elapsed_ms=135550 wall_first_complete_s=135.8 poll_s=1
+file=c64u-rv-default-pass1.txt elapsed_ms=48985
+file=c64u-rv-default-pass2.txt elapsed_ms=49000
+file=c64u-rv-default-pass3.txt elapsed_ms=48720
+file=c64u-rv-p384-poll1s.txt elapsed_ms=62780 wall_first_complete_s=63.5 poll_s=1

@@ -1,0 +1,136 @@
+# tls-crypto-bench
+# kit: d3b4e148abae
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=2 ECP_FIXED_POINT_OPTIM=0 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: small
+# cc: nios2-elf-gcc (Altera 18.1 Build 625) 5.3.0
+# cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -DBENCH_DEFAULT_N=3 
+# port: ultimate-nios2
+# product: Ultimate 64 Elite, Nios II soft core, no hardware multiply or divide
+# cpu: Nios II (soft), -mno-hw-mul -mno-hw-mulx -mno-hw-div
+# cpu_clock_hz_nominal: 66666667
+# core_version: 1.51
+# firmware_git_hash: 55cfb7a29
+# firmware_build_branch: heads/bench/cryptokit-u64-small
+# fpga_version: 126
+# kit_objects_cc: 5.3.0
+# kit_objects_cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99
+# kit_config: small
+# kit_commit_synced: d3b4e148abae2a57c949bd717439821c977930dc
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8388608
+# heap_free_bytes_at_start: 5041748
+# heap_min_free_bytes_ever_at_start: 5040468
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 66661
+# timer_poll_period_clocks: 154
+# timer_resolution_ns: 2310
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 27363
+# unit: ns
+# runs: 3
+op=ecdsa_verify_p256 n=3 unit=ns min=11874326683 median=11895660507 max=11903949476 check=ok
+op=ecdsa_verify_p384 n=3 unit=ns min=35285418281 median=35298308637 max=35328649946 check=ok
+op=ecdh_p256 n=3 unit=ns min=5909963457 median=5910562548 max=5942768291 check=ok
+op=ecdh_p256_keygen n=3 unit=ns min=5902835211 median=5918561213 max=5931270338 check=ok
+op=x25519 n=3 unit=ns min=4309072487 median=4329038089 max=4339729933 check=ok
+op=x25519_keygen n=3 unit=ns min=3953082358 median=3961788212 max=3978374777 check=ok
+op=rsa3072_verify n=3 unit=ns min=14223966218 median=14229015767 max=14236374612 check=ok
+# result: ok
+# tls-crypto-bench
+# kit: d3b4e148abae
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=2 ECP_FIXED_POINT_OPTIM=0 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: small
+# cc: nios2-elf-gcc (Altera 18.1 Build 625) 5.3.0
+# cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -DBENCH_DEFAULT_N=3 
+# port: ultimate-nios2
+# product: Ultimate 64 Elite, Nios II soft core, no hardware multiply or divide
+# cpu: Nios II (soft), -mno-hw-mul -mno-hw-mulx -mno-hw-div
+# cpu_clock_hz_nominal: 66666667
+# core_version: 1.51
+# firmware_git_hash: 55cfb7a29
+# firmware_build_branch: heads/bench/cryptokit-u64-small
+# fpga_version: 126
+# kit_objects_cc: 5.3.0
+# kit_objects_cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99
+# kit_config: small
+# kit_commit_synced: d3b4e148abae2a57c949bd717439821c977930dc
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8388608
+# heap_free_bytes_at_start: 5041748
+# heap_min_free_bytes_ever_at_start: 5040468
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 66661
+# timer_poll_period_clocks: 154
+# timer_resolution_ns: 2310
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 28428
+# unit: ns
+# runs: 7
+op=aes128gcm_16k n=7 unit=ns min=406419451 median=407398539 max=408698925 check=ok
+op=chacha20poly1305_16k n=7 unit=ns min=414767991 median=416284905 max=421668517 check=ok
+op=mlkem768_keygen n=7 unit=ns min=133110485 median=134118571 max=138301046 check=ok
+op=mlkem768_encaps n=7 unit=ns min=178153284 median=178358621 max=182260768 check=ok
+op=mlkem768_decaps n=7 unit=ns min=240015287 median=241256987 max=242307692 check=ok
+op=mldsa65_verify n=7 unit=ns min=1223232925 median=1224818290 max=1238867224 check=ok
+op=mldsa87_verify n=7 unit=ns min=1759561783 median=1763655316 max=1774491817 check=ok
+# result: ok
+# tls-crypto-bench
+# kit: d3b4e148abae
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=2 ECP_FIXED_POINT_OPTIM=0 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: small
+# cc: nios2-elf-gcc (Altera 18.1 Build 625) 5.3.0
+# cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1  -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -DBENCH_DEFAULT_N=3 
+# port: ultimate-nios2
+# product: Ultimate 64 Elite, Nios II soft core, no hardware multiply or divide
+# cpu: Nios II (soft), -mno-hw-mul -mno-hw-mulx -mno-hw-div
+# cpu_clock_hz_nominal: 66666667
+# core_version: 1.51
+# firmware_git_hash: 55cfb7a29
+# firmware_build_branch: heads/bench/cryptokit-u64-small
+# fpga_version: 126
+# kit_objects_cc: 5.3.0
+# kit_objects_cflags: -g -ffunction-sections -Os -DOS -DDEVELOPER=0 -DNIOS=1 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -mno-hw-div -mno-hw-mul -mno-hw-mulx -DMACHINE_MONITOR=1 -DCRYPTOKIT=1 -DU64_ITU_PERIOD=333312 -DU64_CPU_NIOS=1 -DU64_TICK_MS=5 -std=gnu99
+# kit_config: small
+# kit_commit_synced: d3b4e148abae2a57c949bd717439821c977930dc
+# task_stack_bytes: 196608
+# tick_hz: 200
+# heap_total_bytes: 8388608
+# heap_free_bytes_at_start: 5041748
+# heap_min_free_bytes_ever_at_start: 5040468
+# timer: ITU 1 ms counter edges + 16 bit down counter of the RTOS tick source (system clock), polled in a critical section
+# timer_clocks_per_ms: 66661
+# timer_poll_period_clocks: 154
+# timer_resolution_ns: 2310
+# timer_errors_so_far: 0
+# timer_discarded_samples_so_far: 0
+# runs_slow_group: 3
+# runs_mid_group: 7
+# runs_fast_group: 31
+# timer_overhead: 27648
+# unit: ns
+# runs: 31
+op=sha256_1k n=31 unit=ns min=2105009 median=2285760 max=2685574 check=ok
+op=sha384_1k n=31 unit=ns min=3683564 median=3729798 max=3950496 check=ok
+op=keccak_f1600 n=31 unit=ns min=818365 median=821980 max=1381018 check=ok
+op=shake256_1k n=31 unit=ns min=6892891 median=7134352 max=7693224 check=ok
+# result: ok
+# stack_used_max_bytes: 75540 of 196608
