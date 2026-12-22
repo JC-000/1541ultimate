@@ -1,10 +1,10 @@
-# Bench only (lanes/uart-tls-case/cryptokit): the TLS crypto benchmark kit
+# Bench only (the measurement image): the TLS crypto benchmark kit
 # (repro/tls-crypto-bench) compiled into the ultimate application, run by a REST call
 # (software/bench/cryptokit/crypto_bench.cc). Included by the Makefile of the product
 # before rules.mk, after OPTIONS, LIBS and SRCS_CC are set; the product sets
 # CRYPTOKIT_ARCH_DEFS (the timer description, see port/u64/u64_port.h of the kit).
 #
-#   CRYPTOKIT=0|1        default 0: nothing of this is built, the image is the parent's
+#   CRYPTOKIT=0|1        default 1 here: =0 builds nothing of this, the image is the parent's
 #   CRYPTOKIT_CONFIG     kit configuration: default or small (elliptic curve tables)
 #   CRYPTOKIT_OPT        optimisation flag for the kit objects, e.g. -O2; empty = the
 #                        firmware's own (-Os)

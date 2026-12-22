@@ -1,4 +1,4 @@
-// Bench only (CRYPTOKIT=1, default 0; see target/common/cryptokit.mk): runs the TLS crypto benchmark kit
+// Bench only (CRYPTOKIT=1, the default here; see target/common/cryptokit.mk): runs the TLS crypto benchmark kit
 // (repro/tls-crypto-bench, port/u64) on the real soft CPU, in its own RTOS task, on request.
 //
 //   PUT /v1/machine:crypto_bench[?n_slow=3&n_mid=7&n_fast=31&op=a,b,...]   starts one run (busy while one runs)
