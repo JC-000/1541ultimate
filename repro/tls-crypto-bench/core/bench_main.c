@@ -2,6 +2,9 @@
  * result as greppable text lines or as JSON. No libc formatting is used, so
  * the same code runs on bare metal. */
 #include "bench.h"
+#ifdef BENCH_COUNT_KECCAK
+extern uint64_t bench_keccak_perms;
+#endif
 
 #include <string.h>
 
@@ -199,6 +202,9 @@ int bench_main(int argc, char **argv)
         uint64_t dt[BENCH_MAX_N];
         const char *why = NULL;
         int done = 0;
+#ifdef BENCH_COUNT_KECCAK
+        uint64_t kc0 = 0, kc_last = 0;
+#endif
 
         if (!selected(only, op->name)) continue;
 
@@ -209,8 +215,14 @@ int bench_main(int argc, char **argv)
             for (int attempt = 0;; attempt++) {
                 if (op->prep) op->prep();
                 t0 = bench_now();
+#ifdef BENCH_COUNT_KECCAK
+                kc0 = bench_keccak_perms;
+#endif
                 rc = op->run();
                 t1 = bench_now();
+#ifdef BENCH_COUNT_KECCAK
+                kc_last = bench_keccak_perms - kc0;
+#endif
                 if (bench_sample_ok()) break;       /* the timer invalidated this sample: run it again */
                 if (attempt >= BENCH_SAMPLE_RETRIES) { why = "timer"; break; }
             }
@@ -259,6 +271,10 @@ int bench_main(int argc, char **argv)
             ps("\n");
         }
         first = 0;
+#ifdef BENCH_COUNT_KECCAK
+        /* host COUNT_KECCAK=1 builds only: permutations per timed iteration */
+        if (!g_json) { ps("# keccak_perms op="); ps(op->name); ps(" per_iter="); pu(kc_last); ps("\n"); }
+#endif
     }
     if (g_json) ps("\n  ]\n}\n");
     else ps(failed ? "# result: FAIL\n" : "# result: ok\n");

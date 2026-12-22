@@ -20,4 +20,8 @@ const char *bench_port_name(void) { return "host"; }
 const char *bench_port_info(void) { return "mem: C library memcpy/memset of this system\n"; }
 void bench_puts(const char *s) { fputs(s, stdout); }
 
+#ifdef BENCH_COUNT_KECCAK
+uint64_t bench_keccak_perms;   /* incremented by port/host/count_*.h */
+#endif
+
 int main(int argc, char **argv) { return bench_main(argc, argv); }

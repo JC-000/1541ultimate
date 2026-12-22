@@ -98,7 +98,7 @@ void u64_timer_get_info(u64_timer_info *i);
 /* ---- run ------------------------------------------------------------------- */
 static const char *const SLOW = "ecdsa_verify_p256,ecdsa_verify_p384,ecdh_p256,ecdh_p256_keygen,x25519,x25519_keygen,rsa3072_verify";
 static const char *const MID = "aes128gcm_16k,chacha20poly1305_16k,mlkem768_keygen,mlkem768_encaps,mlkem768_decaps,mldsa65_verify,mldsa87_verify";
-static const char *const FAST = "sha256_1k,sha384_1k,keccak_f1600,shake256_1k";
+static const char *const FAST = "sha256_1k,sha384_1k,keccak_f1600,keccak_f1600_compact,shake256_1k";
 
 /* the names of `group` that are also in `only` (NULL = all), comma separated, into out */
 static int pick(const char *group, const char *only, char *out, size_t cap)
