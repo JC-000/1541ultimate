@@ -1,0 +1,53 @@
+# tls-crypto-bench
+# kit: 855b23bb5505
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: default
+# cc: Apple clang version 21.0.0 (clang-2100.5.3.3)
+# cflags: -O2 -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=11 -DBENCH_COUNT_KECCAK=1 
+# port: host
+# mem: C library memcpy/memset of this system
+# timer_overhead: 0
+# unit: ns
+# runs: 3
+op=ecdsa_verify_p256 n=3 unit=ns min=451875 median=456959 max=491167 check=ok
+# keccak_perms op=ecdsa_verify_p256 per_iter=0
+op=ecdsa_verify_p384 n=3 unit=ns min=744042 median=751625 max=774584 check=ok
+# keccak_perms op=ecdsa_verify_p384 per_iter=0
+op=ecdh_p256 n=3 unit=ns min=311167 median=314583 max=324167 check=ok
+# keccak_perms op=ecdh_p256 per_iter=0
+op=ecdh_p256_keygen n=3 unit=ns min=115000 median=116958 max=117125 check=ok
+# keccak_perms op=ecdh_p256_keygen per_iter=0
+op=x25519 n=3 unit=ns min=285500 median=292083 max=294875 check=ok
+# keccak_perms op=x25519 per_iter=0
+op=x25519_keygen n=3 unit=ns min=270667 median=278667 max=280084 check=ok
+# keccak_perms op=x25519_keygen per_iter=0
+op=rsa3072_verify n=3 unit=ns min=120917 median=121208 max=125500 check=ok
+# keccak_perms op=rsa3072_verify per_iter=0
+op=sha256_1k n=3 unit=ns min=2125 median=2125 max=2834 check=ok
+# keccak_perms op=sha256_1k per_iter=0
+op=sha384_1k n=3 unit=ns min=1583 median=1625 max=1875 check=ok
+# keccak_perms op=sha384_1k per_iter=0
+op=aes128gcm_16k n=3 unit=ns min=59750 median=60000 max=60292 check=ok
+# keccak_perms op=aes128gcm_16k per_iter=0
+op=chacha20poly1305_16k n=3 unit=ns min=22416 median=22583 max=22916 check=ok
+# keccak_perms op=chacha20poly1305_16k per_iter=0
+op=keccak_f1600 n=3 unit=ns min=125 median=166 max=1209 check=ok
+# keccak_perms op=keccak_f1600 per_iter=1
+op=keccak_f1600_compact n=3 unit=ns min=375 median=416 max=459 check=ok
+# keccak_perms op=keccak_f1600_compact per_iter=0
+op=shake256_1k n=3 unit=ns min=1083 median=1083 max=1917 check=ok
+# keccak_perms op=shake256_1k per_iter=8
+op=mlkem768_keygen n=3 unit=ns min=10750 median=12041 max=18667 check=ok
+# keccak_perms op=mlkem768_keygen per_iter=45
+op=mlkem768_encaps n=3 unit=ns min=12084 median=12709 max=16417 check=ok
+# keccak_perms op=mlkem768_encaps per_iter=45
+op=mlkem768_decaps n=3 unit=ns min=14042 median=14167 max=15833 check=ok
+# keccak_perms op=mlkem768_decaps per_iter=54
+op=mldsa65_verify n=3 unit=ns min=40084 median=40458 max=48417 check=ok
+# keccak_perms op=mldsa65_verify per_iter=158
+op=mldsa87_verify n=3 unit=ns min=66542 median=73208 max=86042 check=ok
+# keccak_perms op=mldsa87_verify per_iter=290
+# result: ok

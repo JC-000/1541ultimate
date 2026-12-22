@@ -1,0 +1,23 @@
+riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=3  -I/kit/core -DBENCH_KIT_COMMIT='"855b23bb5505"' -DBENCH_CONFIG_NAME='"default"' -DBENCH_MBEDTLS_TAG='"mbedtls-3.6.2"' -DBENCH_MLKEM_TAG='"v2.1.0"' -DBENCH_MLDSA_TAG='"v2.1.0"' -DBENCH_CC_NAME='"riscv64-unknown-elf-gcc (13.2.0-11ubuntu1+12) 13.2.0"' \
+  -DBENCH_CC_FLAGS='"-march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=3 "' -c core/bench_main.c -o /kit/build/rv32im-default-Linux-aarch64/bench_main.o
+riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=3  -nostartfiles -T /kit/port/rv32im/link.ld -Wl,--gc-sections -Wl,-Map=/kit/build/rv32im-default-Linux-aarch64/bench.map /kit/build/rv32im-default-Linux-aarch64/bench_main.o /kit/build/rv32im-default-Linux-aarch64/bench_info.o /kit/build/rv32im-default-Linux-aarch64/bench_table.o /kit/build/rv32im-default-Linux-aarch64/ops_classic.o /kit/build/rv32im-default-Linux-aarch64/ops_mlkem.o /kit/build/rv32im-default-Linux-aarch64/ops_mldsa65.o /kit/build/rv32im-default-Linux-aarch64/ops_mldsa87.o /kit/build/rv32im-default-Linux-aarch64/mlkem.o /kit/build/rv32im-default-Linux-aarch64/mldsa65.o /kit/build/rv32im-default-Linux-aarch64/mldsa87.o /kit/build/rv32im-default-Linux-aarch64/libmbedcrypto.a /kit/build/rv32im-default-Linux-aarch64/port/rv32im/port.o /kit/build/rv32im-default-Linux-aarch64/port/rv32im/softdiv.o /kit/build/rv32im-default-Linux-aarch64/port/rv32im/syscalls.o /kit/build/rv32im-default-Linux-aarch64/port/rv32im/crt0.o -lc -lgcc -o /kit/build/rv32im-default-Linux-aarch64/bench
+qemu-system-riscv32 -machine virt -m 128M -nographic -monitor none -serial stdio -bios none -icount shift=0 -kernel /kit/build/rv32im-default-Linux-aarch64/bench
+# tls-crypto-bench
+# kit: 855b23bb5505
+# mbedtls: mbedtls-3.6.2 (version.h 3.6.2)
+# mbedtls_ecp: ECP_WINDOW_SIZE=4 ECP_FIXED_POINT_OPTIM=1 ECP_NIST_OPTIM=1 HAVE_ASM=0
+# mlkem-native: v2.1.0
+# mldsa-native: v2.1.0
+# config: default
+# cc: riscv64-unknown-elf-gcc (13.2.0-11ubuntu1+12) 13.2.0
+# cflags: -march=rv32im -mabi=ilp32 -Os -mno-div -msave-restore --specs=picolibc.specs -ffunction-sections -fdata-sections -Wall -Wno-unused-function -DBENCH_DEFAULT_N=3 
+# port: rv32im-qemu
+# sim: qemu-system-riscv32 -machine virt -icount shift=0
+# toolchain: picolibc-riscv64-unknown-elf 1.8.6-2; QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+# mem: C library memcpy/memset (picolibc, byte loops)
+# timer_overhead: 8
+# unit: instr
+# runs: 3
+op=keccak_f1600 n=3 unit=instr min=13618 median=13618 max=13618 check=ok
+op=keccak_f1600_compact n=3 unit=instr min=52141 median=52141 max=52141 check=ok
+# result: ok
