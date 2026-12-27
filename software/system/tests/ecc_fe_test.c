@@ -6,7 +6,7 @@
  * error paths, that the engine accesses do not depend on a private key, and the
  * cost of each operation.
  */
-#include "ecc_fe.h"
+#include "ecc_engine.h"
 #include "field_engine_model.h"
 #include "test_util.h"
 
@@ -16,7 +16,7 @@ static field_engine_t fe;
 static void setup(int word_bits, int stride_bits)
 {
     fem_init(word_bits, stride_bits);
-    CHECK(field_engine_init(&fe, 1) == FIELD_ENGINE_OK, "init");
+    CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK, "enable");
     ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
 }
 
@@ -245,6 +245,86 @@ static void test_repeated_commands(void)
     CHECK(errors > 100 && right > 20, "the injection had no effect: %lu errors, %lu right", errors, right);
 }
 
+static int refused(void)
+{
+    uint8_t d[32] = { 0 }, point[64] = { 0 }, out[64], r[32] = { 0 };
+    d[31] = 1;
+    r[31] = 1;
+    memcpy(point, ecc_fe_p256.gx, 32);
+    memcpy(point + 32, ecc_fe_p256.gy, 32);
+    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+    fem_stats_clear();
+    return ecc_fe_validate_public_key(&ecc, point) == ECC_FE_UNAVAILABLE &&
+           ecc_fe_public_key(&ecc, d, out) == ECC_FE_UNAVAILABLE && all_zero(out, 64) &&
+           ecc_fe_ecdh(&ecc, d, point, out) == ECC_FE_UNAVAILABLE &&
+           ecc_fe_ecdsa_verify(&ecc, point, d, 32, r, r) == ECC_FE_UNAVAILABLE &&
+           fem_stats()->trace_length == 0;
+}
+
+// The known answer test: passes on a good engine, keeps a broken one disabled, and
+// nothing works without it
+static void test_enable(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    for (int c = 0; c < 2; c++) {
+        uint32_t widths = ((uint32_t)configs[c][0] << 8) | ((uint32_t)configs[c][1] << 16);
+
+        fem_init(configs[c][0], configs[c][1]);
+        CHECK(field_engine_init(&fe, 1) == FIELD_ENGINE_OK && refused(), "used without the test");
+        CHECK(ecc_engine_enable(&fe, 0, &ecc) == ECC_FE_UNAVAILABLE && refused(), "no engine");
+
+        for (uint32_t seed = 0; seed < 20; seed++) {
+            fem_init(configs[c][0], configs[c][1]);
+            fem_repeat_commands(64, seed);
+            CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_ENGINE_ERROR, "repeated commands, seed %u", (unsigned)seed);
+            CHECK(refused(), "enabled with repeated commands");
+        }
+
+        // a zero flag stuck at either value
+        for (uint32_t zero = 0; zero < 2; zero++) {
+            fem_init(configs[c][0], configs[c][1]);
+            fem_force_status(widths | zero);
+            CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_ENGINE_ERROR && refused(), "zero flag stuck at %u", (unsigned)zero);
+            fem_force_status(0);
+        }
+
+        // and recovery: a good engine can be enabled afterwards
+        CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK && !fe.fault, "enable again");
+        field_engine_init(&fe, 1);
+        CHECK(refused(), "field_engine_init() must clear the test result");
+    }
+}
+
+// A wrong status read disables the engine until it is enabled again
+static void test_sticky_fault(void)
+{
+    uint8_t d[32] = { 0 }, out[64];
+    d[31] = 3;
+    setup(32, 4);
+    fem_force_status(0xFFFFFFFFu);
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_ENGINE_ERROR, "faulty status");
+    fem_force_status(0);
+    CHECK(fe.fault && ecc_fe_public_key(&ecc, d, out) == ECC_FE_ENGINE_ERROR, "the fault must stay");
+    CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK, "enable again");
+    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "after enabling again");
+}
+
+// Field constants computed while the engine was wrong are not kept
+static void test_constants_recomputed(void)
+{
+    uint8_t d[32] = { 0 }, out[64];
+    d[31] = 3;
+    for (uint32_t seed = 0; seed < 10; seed++) {
+        setup(32, 4);
+        fem_repeat_commands(1024, seed);
+        CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_ENGINE_ERROR, "repeated commands");
+        fem_repeat_commands(0, 0);
+        CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "good engine again, seed %u", (unsigned)seed);
+    }
+}
+
 static void report(const char *name, run_t run)
 {
     const uint64_t *c = run.stats.commands;
@@ -317,5 +397,8 @@ int main(int argc, char **argv)
     }
     test_errors();
     test_repeated_commands();
+    test_enable();
+    test_sticky_fault();
+    test_constants_recomputed();
     return test_report("ecc_fe_test");
 }

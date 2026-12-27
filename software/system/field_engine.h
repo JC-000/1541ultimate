@@ -50,7 +50,8 @@ typedef struct {
     uint8_t stride_bits;
     uint8_t words;       // of the selected modulus
     uint8_t limbs;       // 32 bit limbs of the selected modulus
-    uint8_t fault;       // set when the status register was wrong; sticky
+    uint8_t fault;       // set when the status register was wrong, see below
+    uint8_t tested;      // set by ecc_engine_enable() when the known answers matched
 } field_engine_t;
 
 // Numbers are kept as 32 bit limbs, least significant first
@@ -61,7 +62,15 @@ typedef struct {
     uint32_t r2[FIELD_ENGINE_MAX_LIMBS];
 } field_engine_modulus_t;
 
-// The single owner lock, to be filled in when the engine gets a second user
+// The fault flag stays set: field_engine_sync() fails from then on, and the field
+// functions with it, until the engine is set up again (field_engine_init(), for the
+// curve code ecc_engine_enable()). field_engine_select() does not clear it.
+
+// The single owner lock, to be filled in when the engine gets a second user. It must
+// be a mutex with priority inheritance: the owner holds it for a whole curve
+// operation (tens of ms), so without inheritance a middle priority task can keep a
+// high priority one waiting for as long as it likes. No task that may not block for
+// that long (the UCI server) may call into the curve code.
 void field_engine_lock(void);
 void field_engine_unlock(void);
 

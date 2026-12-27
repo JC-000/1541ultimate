@@ -225,14 +225,30 @@ static ecc_fe_result_t select_field(ecc_fe_t *ecc)
     return result;
 }
 
-// Takes the lock and selects the field, unless there is no engine
+// Whether there is an engine that has passed ecc_engine_enable()
+static int enabled(const ecc_fe_t *ecc)
+{
+    return ecc->fe->available && ecc->fe->tested;
+}
+
+// Takes the lock and selects the field, unless there is no usable engine
 static ecc_fe_result_t begin(ecc_fe_t *ecc)
 {
-    if (!ecc->fe->available) {
+    if (!enabled(ecc)) {
         return ECC_FE_UNAVAILABLE;
     }
     field_engine_lock();
     return select_field(ecc);
+}
+
+// After a failure, compute the field constants again next time: they were cached
+// from an engine that may have been wrong then
+static void forget_on_failure(ecc_fe_t *ecc, ecc_fe_result_t result)
+{
+    if (result != ECC_FE_OK) {
+        ecc->have_p = 0;
+        ecc->have_n = 0;
+    }
 }
 
 // Whether the affine point in SX, SY (Montgomery form) satisfies the curve equation
@@ -332,6 +348,7 @@ ecc_fe_result_t ecc_fe_validate_public_key(ecc_fe_t *ecc, const uint8_t *public_
     if (field_engine_sync(ecc->fe) != FIELD_ENGINE_OK) {
         result = ECC_FE_ENGINE_ERROR;
     }
+    forget_on_failure(ecc, result);
     field_engine_unlock();
     return result;
 }
@@ -343,7 +360,7 @@ static ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, const uint8_t *private_key
     const size_t bytes = ecc->curve->bytes;
     ecc_fe_result_t result;
 
-    if (!ecc->fe->available) {
+    if (!enabled(ecc)) {
         result = ECC_FE_UNAVAILABLE;
     } else if (!in_range(private_key, ecc->curve->n, bytes)) {
         result = ECC_FE_BAD_PRIVATE_KEY;
@@ -367,6 +384,7 @@ static ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, const uint8_t *private_key
         if (field_engine_wipe(ecc->fe) != FIELD_ENGINE_OK) {
             result = ECC_FE_ENGINE_ERROR;
         }
+        forget_on_failure(ecc, result);
         field_engine_unlock();
     }
     if (result != ECC_FE_OK) {
@@ -486,7 +504,7 @@ ecc_fe_result_t ecc_fe_ecdsa_verify(ecc_fe_t *ecc, const uint8_t *public_key, co
     const size_t bytes = ecc->curve->bytes;
     uint8_t z[ECC_FE_MAX_BYTES] = { 0 };
 
-    if (!ecc->fe->available) {
+    if (!enabled(ecc)) {
         return ECC_FE_UNAVAILABLE;
     }
     if (!in_range(r, ecc->curve->n, bytes) || !in_range(s, ecc->curve->n, bytes)) {
@@ -505,6 +523,7 @@ ecc_fe_result_t ecc_fe_ecdsa_verify(ecc_fe_t *ecc, const uint8_t *public_key, co
     if (field_engine_sync(ecc->fe) != FIELD_ENGINE_OK) {
         result = ECC_FE_ENGINE_ERROR;
     }
+    forget_on_failure(ecc, result);
     field_engine_unlock();
     return result;
 }

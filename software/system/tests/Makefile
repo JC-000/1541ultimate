@@ -16,9 +16,9 @@ output/field_engine_test: field_engine_test.c field_engine_model.c field_engine_
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. field_engine_test.c field_engine_model.c ../field_engine.c -o $@
 
-output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_fe.c ../ecc_fe.h ../ecc_engine.c ../ecc_engine.h ../field_engine.c ../field_engine.h ../field_engine_io.h
 	mkdir -p output
-	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_test.c field_engine_model.c ../ecc_fe.c ../field_engine.c -o $@
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_test.c field_engine_model.c ../ecc_engine.c ../ecc_fe.c ../field_engine.c -o $@
 
 # Random P-256 cases, from OpenSSL (python 'cryptography') when installed
 ECC_RANDOM_CASES ?= 2000

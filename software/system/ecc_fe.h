@@ -12,6 +12,10 @@
  * do not depend on the key. Signature verification handles public data only and
  * takes a variable time.
  *
+ * The engine must have been enabled by ecc_engine_enable() (ecc_engine.h), else
+ * every function returns ECC_FE_UNAVAILABLE. A point computed here is checked
+ * against the curve equation before it is returned (ECC_FE_ENGINE_ERROR).
+ *
  * The functions take field_engine_lock() themselves. They block the calling task:
  * there is no yield while the engine works. An ecc_fe_t must not be used by two
  * tasks at once.
@@ -48,14 +52,14 @@ typedef struct {
 
 typedef enum {
     ECC_FE_OK = 0,
-    ECC_FE_UNAVAILABLE = -1,     // no field engine
+    ECC_FE_UNAVAILABLE = -1,     // no field engine, or not enabled
     ECC_FE_BAD_PUBLIC_KEY = -2,  // coordinate >= p, or not on the curve
     ECC_FE_BAD_PRIVATE_KEY = -3, // not in 1 .. n-1
     ECC_FE_BAD_SIGNATURE = -4,
     ECC_FE_ENGINE_ERROR = -5,
 } ecc_fe_result_t;
 
-// 'fe' has been set up by field_engine_init(). No engine access.
+// 'fe' is set up by ecc_engine_enable(). No engine access.
 void ecc_fe_init(ecc_fe_t *ecc, field_engine_t *fe, const ecc_fe_curve_t *curve);
 
 ecc_fe_result_t ecc_fe_validate_public_key(ecc_fe_t *ecc, const uint8_t *public_key);
