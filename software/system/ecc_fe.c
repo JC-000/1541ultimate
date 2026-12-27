@@ -91,6 +91,23 @@ static const uint8_t p256_gy[32] = {
 
 const ecc_fe_curve_t ecc_fe_p256 = { 32, p256_p, p256_n, p256_b, p256_gx, p256_gy };
 
+// Bytes of stack below the caller that are overwritten after work with a private
+// key: the compiler keeps words of secrets in spill slots, which cleansing the named
+// buffers does not reach (seen with -O3). 0 is for the test of that cleansing.
+#ifndef ECC_STACK_WIPE
+#define ECC_STACK_WIPE 1536
+#endif
+
+#if ECC_STACK_WIPE
+static __attribute__((noinline)) void wipe_stack(void)
+{
+    uint8_t area[ECC_STACK_WIPE];
+    field_engine_cleanse(area, sizeof(area));
+}
+#else
+static void wipe_stack(void) { }
+#endif
+
 // All ones when a == b, for a and b below 2^31, without a branch
 static uint32_t equal_mask(uint32_t a, uint32_t b)
 {
@@ -353,8 +370,9 @@ ecc_fe_result_t ecc_fe_validate_public_key(ecc_fe_t *ecc, const uint8_t *public_
     return result;
 }
 
-// out_x (and out_y) = private_key * point; a NULL point is the generator
-static ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, const uint8_t *private_key, const uint8_t *point,
+// out_x (and out_y) = private_key * point; a NULL point is the generator. Not
+// inlined: wipe_stack() has to cover the frames of this function and its callees.
+static __attribute__((noinline)) ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, const uint8_t *private_key, const uint8_t *point,
                                        uint8_t *out_x, uint8_t *out_y)
 {
     const size_t bytes = ecc->curve->bytes;
@@ -398,13 +416,17 @@ static ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, const uint8_t *private_key
 
 ecc_fe_result_t ecc_fe_public_key(ecc_fe_t *ecc, const uint8_t *private_key, uint8_t *public_key)
 {
-    return scalar_multiply(ecc, private_key, NULL, public_key, public_key + ecc->curve->bytes);
+    ecc_fe_result_t result = scalar_multiply(ecc, private_key, NULL, public_key, public_key + ecc->curve->bytes);
+    wipe_stack();
+    return result;
 }
 
 ecc_fe_result_t ecc_fe_ecdh(ecc_fe_t *ecc, const uint8_t *private_key, const uint8_t *peer_public_key,
                             uint8_t *shared_x)
 {
-    return scalar_multiply(ecc, private_key, peer_public_key, shared_x, NULL);
+    ecc_fe_result_t result = scalar_multiply(ecc, private_key, peer_public_key, shared_x, NULL);
+    wipe_stack();
+    return result;
 }
 
 // Whether x(Q) equals candidate modulo p, without inverting Z

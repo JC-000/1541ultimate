@@ -1,7 +1,7 @@
 #!/bin/sh
 # Constant time and left over secrets, checked on the RiscV binary (ct_emu.c).
 # Needs a C compiler and riscv32-unknown-elf-gcc; with RV_DOCKER=<image> the latter
-# is taken from that container.
+# is taken from that container. CT_BUILDS="name ..." restricts the builds.
 #   ./run.sh [build directory]
 set -e
 cd "$(dirname "$0")"
@@ -30,6 +30,10 @@ rv32im-O2|rv32im|-O2
 rv32im-O3|rv32im|-O3
 rv32i-O3|rv32i|-O3
 "
+
+if [ -n "$CT_BUILDS" ]; then
+    builds=$(for name in $CT_BUILDS; do echo "$builds" | grep "^$name|"; done)
+fi
 
 {
     echo "set -e"
