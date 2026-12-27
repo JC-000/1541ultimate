@@ -12,9 +12,14 @@ output/field_engine_model_test: field_engine_model_test.c field_engine_model.c f
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 field_engine_model_test.c field_engine_model.c -o $@
 
-test: output/heap_track_test output/field_engine_model_test
+output/field_engine_test: field_engine_test.c field_engine_model.c field_engine_model.h test_util.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+	mkdir -p output
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. field_engine_test.c field_engine_model.c ../field_engine.c -o $@
+
+test: output/heap_track_test output/field_engine_model_test output/field_engine_test
 	./output/heap_track_test
 	./output/field_engine_model_test
+	./output/field_engine_test
 
 # Model of the field engine against its VHDL; needs GHDL
 cosim:
