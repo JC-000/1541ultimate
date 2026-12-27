@@ -239,7 +239,7 @@ void field_engine_cleanse(void *buffer, size_t length)
 
 // Bytes overwritten; 0 is for the test of the cleansing of the named buffers
 #ifndef FIELD_ENGINE_STACK_WIPE
-#define FIELD_ENGINE_STACK_WIPE 1536
+#define FIELD_ENGINE_STACK_WIPE 1024
 #endif
 
 __attribute__((noinline)) void field_engine_wipe_stack(void)
