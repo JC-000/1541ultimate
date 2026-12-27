@@ -105,7 +105,7 @@ void field_engine_run(const uint32_t *commands, size_t count)
 
 field_engine_result_t field_engine_select(field_engine_t *fe, const field_engine_modulus_t *mod)
 {
-    uint32_t words = 8u * mod->bytes / (fe->word_bits ? fe->word_bits : 32);
+    uint32_t words = (fe->word_bits == 16) ? mod->bytes / 2u : mod->bytes / 4u;
 
     if (!fe->available) {
         return FIELD_ENGINE_UNAVAILABLE;
