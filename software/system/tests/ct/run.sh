@@ -41,7 +41,7 @@ fi
         [ -n "$name" ] || continue
         echo "riscv32-unknown-elf-gcc -march=$arch -mabi=ilp32 $options -Wall -Werror -ffunction-sections -mno-div" \
              "-nostartfiles -I$system -T$here/ct.ld -Wl,--gc-sections,-uct_select,-uct_public_key,-uct_ecdh" \
-             "$here/ct_target.c $system/ecc_engine.c $system/ecc_fe.c $system/field_engine.c -o $out/$name.elf"
+             "$here/ct_target.c $system/ecc_engine.c $system/ecc_fe.c $system/x25519_fe.c $system/field_engine.c -o $out/$name.elf"
         echo "riscv32-unknown-elf-objcopy -O binary $out/$name.elf $out/$name.bin"
         echo "riscv32-unknown-elf-nm $out/$name.elf > $out/$name.sym"
     done

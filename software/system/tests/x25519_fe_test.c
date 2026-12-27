@@ -1,0 +1,275 @@
+/*
+ * x25519_fe_test.c
+ *
+ * Tests of software/system/x25519_fe.c on the model of the field engine: the vector
+ * files given as arguments (gen_x25519_vectors.py), the error paths, repeated
+ * engine commands, that the engine accesses do not depend on a private key, and the
+ * cost of each operation.
+ */
+#include "ecc_engine.h"
+#include "x25519_fe.h"
+#include "field_engine_model.h"
+#include "test_util.h"
+
+static x25519_fe_t x25519;
+static field_engine_t fe;
+static ecc_fe_t work;
+
+static void setup(int word_bits, int stride_bits)
+{
+    fem_init(word_bits, stride_bits);
+    CHECK(ecc_engine_enable(&fe, 1, &work) == ECC_FE_OK, "enable");
+    x25519_fe_init(&x25519, &fe);
+}
+
+static int all_zero(const uint8_t *p, size_t n)
+{
+    uint8_t any = 0;
+    while (n--) {
+        any |= *p++;
+    }
+    return any == 0;
+}
+
+static int registers_clear(void)
+{
+    uint32_t any = 0;
+    for (int r = 0; r < 63; r++) {
+        for (int j = 0; j < fe.words; j++) {
+            any |= fem_peek(r, j);
+        }
+    }
+    return any == 0;
+}
+
+// Hexadecimal text to 32 bytes, in the order written
+static void bytes_of(const char *hex, uint8_t *out)
+{
+    for (int i = 0; i < 32; i++) {
+        unsigned v = 0;
+        if (strlen(hex) != 64 || sscanf(hex + 2 * i, "%2x", &v) != 1) {
+            printf("bad byte string: %s\n", hex);
+            exit(2);
+        }
+        out[i] = (uint8_t)v;
+    }
+}
+
+static void iterate(int count, const uint8_t *expected)
+{
+    uint8_t k[32] = { 9 }, u[32] = { 9 }, out[32];
+
+    for (int i = 0; i < count; i++) {
+        CHECK(x25519_fe_shared_secret(&x25519, k, u, out) == ECC_FE_OK, "iteration %d", i);
+        memcpy(u, k, 32);
+        memcpy(k, out, 32);
+    }
+    CHECK(!memcmp(k, expected, 32), "after %d iterations", count);
+}
+
+static unsigned long run_file(const char *name)
+{
+    FILE *f = open_vectors(name);
+    static char text[512];
+    unsigned long line = 0, cases = 0;
+
+    while (fgets(text, sizeof(text), f)) {
+        char kind[8], a[3][100];
+        int expected;
+        uint8_t d[32], u[32], value[32], out[32];
+
+        line++;
+        if (text[0] == '#') {
+            continue;
+        }
+        cases++;
+        if (sscanf(text, "ITER %d %99s", &expected, a[0]) == 2) {
+            bytes_of(a[0], value);
+            iterate(expected, value);
+            continue;
+        }
+        int n = sscanf(text, "%7s %d %99s %99s %99s", kind, &expected, a[0], a[1], a[2]);
+        memset(out, 0xAA, sizeof(out));
+        if (!strcmp(kind, "PUB") && n == 4) {
+            bytes_of(a[0], d);
+            bytes_of(a[1], value);
+            int result = x25519_fe_public_key(&x25519, d, out);
+            CHECK(result == expected, "%s:%lu: public key result %d", name, line, result);
+        } else if (!strcmp(kind, "DH") && n == 5) {
+            bytes_of(a[0], d);
+            bytes_of(a[1], u);
+            bytes_of(a[2], value);
+            int result = x25519_fe_shared_secret(&x25519, d, u, out);
+            CHECK(result == expected, "%s:%lu: shared secret result %d", name, line, result);
+        } else {
+            CHECK(0, "%s:%lu: bad line", name, line);
+            continue;
+        }
+        CHECK(!memcmp(out, value, 32), "%s:%lu: value", name, line);
+        CHECK(registers_clear(), "%s:%lu: registers not wiped", name, line);
+    }
+    fclose(f);
+    CHECK(cases > 0, "%s: empty", name);
+    return cases;
+}
+
+static void fill(uint8_t *p, size_t n, uint32_t *state)
+{
+    while (n--) {
+        *state = *state * 1664525u + 1013904223u;
+        *p++ = (uint8_t)(*state >> 24);
+    }
+}
+
+// The engine accesses with a private key must be the same for every key
+static void test_constant_trace(void)
+{
+    uint8_t d[32] = { 0 }, peer[32], out[32];
+    uint32_t state = 11;
+
+    CHECK(x25519_fe_public_key(&x25519, d, peer) == ECC_FE_OK, "key");
+    for (int dh = 0; dh < 2; dh++) {
+        uint64_t hash = 0, length = 0, cycles = 0, elapsed = 0, data = 0;
+        int data_differs = 0;
+        for (int i = 0; i < 40; i++) {
+            memset(d, i == 1 ? 0xFF : 0, 32);
+            if (i > 1) {
+                fill(d, 32, &state);
+            }
+            fem_stats_clear();
+            ecc_fe_result_t r = dh ? x25519_fe_shared_secret(&x25519, d, peer, out)
+                                   : x25519_fe_public_key(&x25519, d, out);
+            CHECK(r == ECC_FE_OK, "result");
+            if (i == 0) {
+                hash = fem_stats()->trace_hash;
+                length = fem_stats()->trace_length;
+                cycles = fem_stats()->engine_cycles;
+                elapsed = fem_elapsed_cycles();
+                data = fem_stats()->data_hash;
+            }
+            CHECK(fem_stats()->trace_hash == hash && fem_stats()->trace_length == length, "key %d: different accesses", i);
+            CHECK(fem_stats()->engine_cycles == cycles && fem_elapsed_cycles() == elapsed, "key %d: different time", i);
+            data_differs += fem_stats()->data_hash != data;
+        }
+        CHECK(data_differs > 30, "the data written should differ");
+    }
+}
+
+static void test_errors(void)
+{
+    uint8_t d[32] = { 1 }, u[32] = { 9 }, out[32];
+    field_engine_t none;
+
+    fem_init(32, 4);
+    CHECK(field_engine_init(&none, 0) == FIELD_ENGINE_UNAVAILABLE, "no engine");
+    for (int i = 0; i < 2; i++) {
+        x25519_fe_init(&x25519, &none);
+        if (i) { // an engine that has not passed the known answer test
+            CHECK(field_engine_init(&none, 1) == FIELD_ENGINE_OK, "init");
+        }
+        fem_stats_clear();
+        memset(out, 0xAA, 32);
+        CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_UNAVAILABLE && all_zero(out, 32), "public key");
+        memset(out, 0xAA, 32);
+        CHECK(x25519_fe_shared_secret(&x25519, d, u, out) == ECC_FE_UNAVAILABLE && all_zero(out, 32), "shared");
+        CHECK(fem_stats()->trace_length == 0, "access without a usable engine");
+    }
+
+    setup(32, 4);
+    fem_force_status(0xFFFFFFFFu);
+    memset(out, 0xAA, 32);
+    CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_ENGINE_ERROR && all_zero(out, 32), "faulty engine");
+    fem_force_status(0);
+
+    setup(16, 4); // 256 bit registers are wide enough
+    CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_OK, "narrow engine");
+}
+
+// Commands executed twice: a result is right or an error, never wrong with OK
+static void test_repeated_commands(void)
+{
+    static const uint32_t rates[] = { 1, 4, 64, 1024 }; // of 65536 commands
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t d[32], peer[32], good[32], z[32], out[32];
+    unsigned long errors = 0, right = 0;
+    uint32_t state = 23;
+
+    for (int c = 0; c < 2; c++) {
+        for (int r = 0; r < 4; r++) {
+            for (int i = 0; i < 40; i++) {
+                setup(configs[c][0], configs[c][1]);
+                fill(d, 32, &state);
+                fill(peer, 32, &state);
+                CHECK(x25519_fe_public_key(&x25519, d, good) == ECC_FE_OK, "key");
+                CHECK(x25519_fe_shared_secret(&x25519, d, peer, z) == ECC_FE_OK, "shared");
+
+                for (int dh = 0; dh < 2; dh++) {
+                    fem_repeat_commands(rates[r], (uint32_t)(1000 * dh + i));
+                    int result = dh ? x25519_fe_shared_secret(&x25519, d, peer, out)
+                                    : x25519_fe_public_key(&x25519, d, out);
+                    fem_repeat_commands(0, 0);
+                    CHECK(result == ECC_FE_OK ? !memcmp(out, dh ? z : good, 32) : all_zero(out, 32),
+                          "rate %u, case %d: wrong value, result %d", (unsigned)rates[r], i, result);
+                    errors += result != ECC_FE_OK;
+                    right += result == ECC_FE_OK;
+                }
+            }
+        }
+    }
+    printf("repeated commands: %lu errors, %lu right\n", errors, right);
+    CHECK(errors > 100 && right > 50, "the injection had no effect");
+}
+
+static void report(const char *name)
+{
+    const fem_stats_t *s = fem_stats();
+    uint64_t elapsed = fem_elapsed_cycles();
+    printf("  %-13s MUL %5llu ADD %5llu SUB %5llu CPY %4llu ZERO %2llu | engine %8llu cycles | "
+           "CPU reads %5llu writes %5llu | estimate %8llu cycles = %5.1f ms at 100 MHz\n",
+           name, (unsigned long long)s->commands[0], (unsigned long long)s->commands[1],
+           (unsigned long long)s->commands[2], (unsigned long long)s->commands[3],
+           (unsigned long long)s->commands[4], (unsigned long long)s->engine_cycles,
+           (unsigned long long)s->data_reads, (unsigned long long)s->data_writes,
+           (unsigned long long)elapsed, (double)elapsed / 1e5);
+}
+
+static void report_cost(void)
+{
+    uint8_t d[32], e[32], peer[32], out[32];
+    uint32_t state = 99;
+
+    fill(d, 32, &state);
+    fill(e, 32, &state);
+    CHECK(x25519_fe_public_key(&x25519, e, peer) == ECC_FE_OK, "key");
+    printf("X25519, %d bit words:\n", fe.word_bits);
+    fem_stats_clear();
+    CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_OK, "key");
+    report("public key");
+    fem_stats_clear();
+    CHECK(x25519_fe_shared_secret(&x25519, d, peer, out) == ECC_FE_OK, "shared");
+    report("shared secret");
+}
+
+int main(int argc, char **argv)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    if (argc < 2) {
+        printf("usage: %s vectors...\n", argv[0]);
+        return 2;
+    }
+    for (int i = 0; i < 2; i++) {
+        unsigned long cases = 0;
+        setup(configs[i][0], configs[i][1]);
+        for (int a = 1; a < argc; a++) {
+            cases += run_file(argv[a]);
+        }
+        printf("%d bit words: %lu cases\n", configs[i][0], cases);
+        test_constant_trace();
+        report_cost();
+        CHECK(fem_stats()->undefined == 0, "unpredictable operations");
+    }
+    test_errors();
+    test_repeated_commands();
+    return test_report("x25519_fe_test");
+}
