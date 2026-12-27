@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 
-.PHONY: all test cosim clean
+.PHONY: all test cosim ct clean
 all: test
 
 output/heap_track_test: heap_track_test.c heap_track_test_rtos.h ../heap_track.c
@@ -36,6 +36,11 @@ test: output/heap_track_test output/field_engine_model_test output/field_engine_
 # Model of the field engine against its VHDL; needs GHDL
 cosim:
 	CC="$(CC)" sh cosim/run.sh
+
+# Constant time and left over secrets of the RiscV binary; needs
+# riscv32-unknown-elf-gcc (or RV_DOCKER=<image with it>), see ct/run.sh
+ct:
+	CC="$(CC)" sh ct/run.sh
 
 clean:
 	rm -rf output
