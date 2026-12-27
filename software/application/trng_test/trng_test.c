@@ -84,19 +84,19 @@ static int check_present(void)
     return 1;
 }
 
-// Same call as mbedtls_entropy_gather() makes
+// Same call as the entropy module of Mbed TLS makes
 static int test_mbedtls_hook(void)
 {
     uint8_t buffer[130];
-    size_t olen = 0;
+    size_t bits = 0;
     memset(buffer, 0xA5, sizeof(buffer));
-    int result = mbedtls_hardware_poll(NULL, buffer + 1, 128, &olen);
+    int result = mbedtls_platform_get_entropy(0, &bits, buffer + 1, 128);
     int touched = 0;
     for (int i = 1; i <= 128; i++) {
         touched += (buffer[i] != 0xA5);
     }
-    int ok = (result == 0) && (olen == 128) && (touched > 110) && (buffer[0] == 0xA5) && (buffer[129] == 0xA5);
-    printf("%s  mbedtls_hardware_poll: result %d, %d bytes\n", ok ? "ok  " : "FAIL", result, (int)olen);
+    int ok = (result == 0) && (bits == 1024) && (touched > 110) && (buffer[0] == 0xA5) && (buffer[129] == 0xA5);
+    printf("%s  mbedtls_platform_get_entropy: result %d, %d bits\n", ok ? "ok  " : "FAIL", result, (int)bits);
     return ok;
 }
 

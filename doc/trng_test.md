@@ -8,10 +8,16 @@ in the U2+L and U64E2 FPGAs, when built with `g_trng => true`.
 * `software/system/trng.c`: `trng_read(buffer, length)`. It needs no initialization, and can be
   called from any task. It polls: 128 bytes take 2.6 ms at 100 MHz and 5.2 ms at 50 MHz. It gives an
   error when the FPGA has no TRNG, or when its health tests keep failing.
-* `software/system/trng_mbedtls.c`: `mbedtls_hardware_poll()`. Build mbedTLS with
-  `MBEDTLS_ENTROPY_HARDWARE_ALT` and `MBEDTLS_NO_PLATFORM_ENTROPY`, and
-  `mbedtls_entropy_init()` uses it as its strong source. When the TRNG fails, seeding the DRBG
-  fails too, so that no TLS connection is made with predictable keys.
+* `software/system/trng_mbedtls.c`: `mbedtls_platform_get_entropy()`, the entropy callback of
+  Mbed TLS 4. Build the library with `MBEDTLS_PSA_DRIVER_GET_ENTROPY`, without
+  `MBEDTLS_PSA_BUILTIN_GET_ENTROPY`. When the TRNG fails, the callback fails, and with it the
+  seeding of the library's random generator, so that no TLS connection is made with predictable
+  keys.
+
+The library accepts only full entropy. No figure for the entropy of a TRNG word has been
+published, so the callback XORs `TRNG_WORDS_PER_OUTPUT_WORD` (4) words into each word it returns.
+This is a margin, not a proof; a measurement of the raw samples (below) is what should set the
+number. 128 bytes then take about 10 ms at 100 MHz and 21 ms at 50 MHz.
 
 ## Test program
 

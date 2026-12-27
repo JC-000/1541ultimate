@@ -1,26 +1,48 @@
 /*
  * trng_mbedtls.c
  *
- * Entropy source for mbedTLS. Build mbedTLS with these settings:
+ * Entropy source for Mbed TLS 4 (TF-PSA-Crypto). Build the library with:
  *
- *   #define MBEDTLS_ENTROPY_HARDWARE_ALT
- *   #define MBEDTLS_NO_PLATFORM_ENTROPY
+ *   #define MBEDTLS_PSA_DRIVER_GET_ENTROPY
+ *   (and without MBEDTLS_PSA_BUILTIN_GET_ENTROPY)
  *
- * mbedtls_entropy_init() then adds this function as a strong source, and
- * mbedtls_entropy_func() uses it to seed the CTR_DRBG or HMAC_DRBG.
+ * The library then calls mbedtls_platform_get_entropy() to seed and to reseed its
+ * random generator, on the task that asked for random data. It accepts only a
+ * result with full entropy for every byte.
  */
+#include <string.h>
 #include "trng.h"
 #include "trng_mbedtls.h"
 
-#define ERR_ENTROPY_SOURCE_FAILED (-0x003C) // MBEDTLS_ERR_ENTROPY_SOURCE_FAILED
+#define CHUNK 32
 
-int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)
+int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
+                                 unsigned char *output, size_t output_size)
 {
-    (void)data;
-    *olen = 0;
-    if (trng_read(output, len) != TRNG_OK) {
-        return ERR_ENTROPY_SOURCE_FAILED;
+    uint8_t words[CHUNK];
+
+    *estimate_bits = 0;
+    if (flags != 0) {
+        return TRNG_ENTROPY_NOT_SUPPORTED;
     }
-    *olen = len;
+    memset(output, 0, output_size);
+
+    for (int pass = 0; pass < TRNG_WORDS_PER_OUTPUT_WORD; pass++) {
+        for (size_t done = 0; done < output_size; done += CHUNK) {
+            size_t n = (output_size - done < CHUNK) ? output_size - done : CHUNK;
+            if (trng_read(words, n) != TRNG_OK) {
+                memset(output, 0, output_size);
+                return TRNG_ENTROPY_INSUFFICIENT;
+            }
+            for (size_t i = 0; i < n; i++) {
+                output[done + i] ^= words[i];
+            }
+        }
+    }
+    // The words must not stay on the stack
+    for (volatile uint8_t *p = words; p < words + CHUNK; p++) {
+        *p = 0;
+    }
+    *estimate_bits = 8 * output_size;
     return 0;
 }

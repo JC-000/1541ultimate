@@ -1,0 +1,40 @@
+#
+# Host build of the entropy callback for Mbed TLS, with the TRNG driver that ships
+# and a stubbed seed CSR. Needs no Mbed TLS and no hardware.
+#
+#   make          build
+#   make test     build and run
+#
+PRJ     = trngentropy
+RESULT  = result
+OUTPUT  = output
+
+PATH_SW = ../../../../software
+
+VPATH   = $(PATH_SW)/system $(PATH_SW)/test/trng_entropy
+
+CC      = gcc
+COPTIONS = -std=c99 -g -O0 -Wall -Wextra -DRUNS_ON_PC \
+           $(addprefix -I, $(VPATH))
+
+SRCS_C  = trng.c trng_mbedtls.c trng_entropy_test.c
+OBJS    = $(addprefix $(OUTPUT)/, $(SRCS_C:%.c=%.o))
+HDRS    = $(PATH_SW)/system/trng.h $(PATH_SW)/system/trng_mbedtls.h
+
+.PHONY: all test clean
+
+all: $(RESULT)/$(PRJ)
+
+$(OUTPUT)/%.o: %.c $(HDRS)
+	@mkdir -p $(OUTPUT)
+	$(CC) $(COPTIONS) -c -o $@ $<
+
+$(RESULT)/$(PRJ): $(OBJS)
+	@mkdir -p $(RESULT)
+	$(CC) -o $@ $(OBJS)
+
+test: all
+	@$(RESULT)/$(PRJ)
+
+clean:
+	@rm -rf $(OUTPUT) $(RESULT)
