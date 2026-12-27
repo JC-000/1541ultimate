@@ -16,10 +16,22 @@ output/field_engine_test: field_engine_test.c field_engine_model.c field_engine_
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. field_engine_test.c field_engine_model.c ../field_engine.c -o $@
 
-test: output/heap_track_test output/field_engine_model_test output/field_engine_test
+output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+	mkdir -p output
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_test.c field_engine_model.c ../ecc_fe.c ../field_engine.c -o $@
+
+# Random P-256 cases, from OpenSSL (python 'cryptography') when installed
+ECC_RANDOM_CASES ?= 2000
+output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
+	mkdir -p output
+	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_random_vectors.py $(ECC_RANDOM_CASES) > $@.tmp
+	mv $@.tmp $@
+
+test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
+	./output/ecc_fe_test ecc_fe_vectors.txt output/ecc_fe_random_vectors.txt
 
 # Model of the field engine against its VHDL; needs GHDL
 cosim:

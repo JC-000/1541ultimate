@@ -1,0 +1,281 @@
+/*
+ * ecc_fe_test.c
+ *
+ * Tests of software/system/ecc_fe.c on the model of the field engine: the vector
+ * files given as arguments (gen_ecc_vectors.py, gen_ecc_random_vectors.py), the
+ * error paths, that the engine accesses do not depend on a private key, and the
+ * cost of each operation.
+ */
+#include "ecc_fe.h"
+#include "field_engine_model.h"
+#include "test_util.h"
+
+static ecc_fe_t ecc;
+static field_engine_t fe;
+
+static void setup(int word_bits, int stride_bits)
+{
+    fem_init(word_bits, stride_bits);
+    CHECK(field_engine_init(&fe, 1) == FIELD_ENGINE_OK, "init");
+    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+}
+
+static int all_zero(const uint8_t *p, size_t n)
+{
+    uint8_t any = 0;
+    while (n--) {
+        any |= *p++;
+    }
+    return any == 0;
+}
+
+static int registers_clear(void)
+{
+    uint32_t any = 0;
+    for (int r = 0; r < 63; r++) {
+        for (int j = 0; j < fe.words; j++) {
+            any |= fem_peek(r, j);
+        }
+    }
+    return any == 0;
+}
+
+static unsigned long run_file(const char *name)
+{
+    FILE *f = open_vectors(name);
+    static char text[1024];
+    unsigned long line = 0, cases = 0;
+
+    while (fgets(text, sizeof(text), f)) {
+        char kind[8], a[6][100];
+        int expected;
+        uint8_t d[32], point[64], z[32], out[64], hash[64], r[32], s[32];
+
+        line++;
+        if (text[0] == '#') {
+            continue;
+        }
+        int n = sscanf(text, "%7s %d %99s %99s %99s %99s %99s", kind, &expected, a[0], a[1], a[2], a[3], a[4]);
+        cases++;
+        if (!strcmp(kind, "KEY") && n == 5) {
+            hex_to_bytes(a[0], d, 32);
+            hex_to_bytes(a[1], point, 32);
+            hex_to_bytes(a[2], point + 32, 32);
+            memset(out, 0xAA, sizeof(out));
+            int result = ecc_fe_public_key(&ecc, d, out);
+            CHECK(result == expected, "%s:%lu: public key result %d", name, line, result);
+            CHECK(!memcmp(out, point, 64), "%s:%lu: public key", name, line);
+            if (expected == ECC_FE_OK) {
+                CHECK(registers_clear(), "%s:%lu: registers not wiped", name, line);
+                CHECK(ecc_fe_validate_public_key(&ecc, out) == ECC_FE_OK, "%s:%lu: own key", name, line);
+            }
+        } else if (!strcmp(kind, "PUB") && n == 4) {
+            hex_to_bytes(a[0], point, 32);
+            hex_to_bytes(a[1], point + 32, 32);
+            int result = ecc_fe_validate_public_key(&ecc, point);
+            CHECK(result == expected, "%s:%lu: validation result %d", name, line, result);
+        } else if (!strcmp(kind, "DH") && n == 6) {
+            hex_to_bytes(a[0], d, 32);
+            hex_to_bytes(a[1], point, 32);
+            hex_to_bytes(a[2], point + 32, 32);
+            hex_to_bytes(a[3], z, 32);
+            memset(out, 0xAA, sizeof(out));
+            int result = ecc_fe_ecdh(&ecc, d, point, out);
+            CHECK(result == expected, "%s:%lu: ECDH result %d", name, line, result);
+            CHECK(!memcmp(out, z, 32), "%s:%lu: shared secret", name, line);
+        } else if (!strcmp(kind, "VER") && n == 7) {
+            size_t length = strcmp(a[2], "-") ? strlen(a[2]) / 2 : 0;
+            CHECK(length <= sizeof(hash), "%s:%lu: hash too long", name, line);
+            hex_to_bytes(a[0], point, 32);
+            hex_to_bytes(a[1], point + 32, 32);
+            hex_to_bytes(a[2], hash, length);
+            hex_to_bytes(a[3], r, 32);
+            hex_to_bytes(a[4], s, 32);
+            int result = ecc_fe_ecdsa_verify(&ecc, point, hash, length, r, s);
+            CHECK(result == expected, "%s:%lu: verify result %d, not %d", name, line, result, expected);
+        } else {
+            CHECK(0, "%s:%lu: bad line", name, line);
+        }
+    }
+    fclose(f);
+    CHECK(cases > 0, "%s: empty", name);
+    return cases;
+}
+
+// A small pseudo random sequence for keys
+static void fill(uint8_t *p, size_t n, uint32_t *state)
+{
+    while (n--) {
+        *state = *state * 1664525u + 1013904223u;
+        *p++ = (uint8_t)(*state >> 24);
+    }
+}
+
+typedef struct {
+    fem_stats_t stats;
+    uint64_t elapsed;
+} run_t;
+
+static run_t measure_ecdh(const uint8_t *d, const uint8_t *peer)
+{
+    uint8_t out[32];
+    run_t run;
+    fem_stats_clear();
+    CHECK(ecc_fe_ecdh(&ecc, d, peer, out) == ECC_FE_OK, "ECDH");
+    run.stats = *fem_stats();
+    run.elapsed = fem_elapsed_cycles();
+    return run;
+}
+
+// The engine accesses with a private key must be the same for every key
+static void test_constant_trace(void)
+{
+    uint8_t d[32], peer[64], other[64];
+    uint32_t state = 7;
+
+    memset(d, 0, sizeof(d));
+    d[31] = 1;
+    CHECK(ecc_fe_public_key(&ecc, d, peer) == ECC_FE_OK, "key"); // also prepares the field
+    d[31] = 2;
+    CHECK(ecc_fe_public_key(&ecc, d, other) == ECC_FE_OK, "key");
+
+    memset(d, 0, sizeof(d));
+    d[31] = 1;
+    run_t reference = measure_ecdh(d, peer);
+    int data_differs = 0;
+    for (int i = 0; i < 40; i++) {
+        switch (i) {
+        case 0:  memcpy(d, ecc_fe_p256.n, 32); d[31] -= 1; break; // n - 1
+        case 1:  memset(d, 0, 32); d[0] = 0x80; break;
+        case 2:  memset(d, 0x11, 32); break;
+        case 3:  memset(d, 0xFF, 32); d[0] = 0x7F; break;
+        default: fill(d, 32, &state); d[0] &= 0x7F; d[31] |= 1; break;
+        }
+        run_t run = measure_ecdh(d, (i & 1) ? other : peer); // the peer key is public
+        CHECK(run.stats.trace_length == reference.stats.trace_length &&
+              run.stats.trace_hash == reference.stats.trace_hash, "key %d: different accesses", i);
+        CHECK(run.stats.engine_cycles == reference.stats.engine_cycles && run.elapsed == reference.elapsed,
+              "key %d: different time", i);
+        data_differs += run.stats.data_hash != reference.stats.data_hash;
+    }
+    CHECK(data_differs == 40, "the data written should differ");
+
+    // and for key generation
+    uint8_t out[64];
+    d[31] = 5;
+    fem_stats_clear();
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
+    uint64_t hash = fem_stats()->trace_hash;
+    for (int i = 0; i < 10; i++) {
+        fill(d, 32, &state);
+        d[0] &= 0x7F;
+        fem_stats_clear();
+        CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
+        CHECK(fem_stats()->trace_hash == hash, "key generation %d: different accesses", i);
+    }
+}
+
+static void test_errors(void)
+{
+    uint8_t d[32] = { 0 }, point[64] = { 0 }, out[64], r[32] = { 0 };
+    field_engine_t none;
+
+    fem_init(32, 4);
+    CHECK(field_engine_init(&none, 0) == FIELD_ENGINE_UNAVAILABLE, "no engine");
+    ecc_fe_init(&ecc, &none, &ecc_fe_p256);
+    d[31] = 1;
+    r[31] = 1;
+    memset(out, 0xAA, sizeof(out));
+    CHECK(ecc_fe_validate_public_key(&ecc, point) == ECC_FE_UNAVAILABLE, "validate");
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_UNAVAILABLE && all_zero(out, 64), "public key");
+    memset(out, 0xAA, sizeof(out));
+    CHECK(ecc_fe_ecdh(&ecc, d, point, out) == ECC_FE_UNAVAILABLE && all_zero(out, 32), "ECDH");
+    CHECK(ecc_fe_ecdsa_verify(&ecc, point, d, 32, r, r) == ECC_FE_UNAVAILABLE, "verify");
+    CHECK(fem_stats()->trace_length == 0, "access without an engine");
+
+    // the engine stops answering as expected
+    setup(32, 4);
+    memcpy(point, ecc_fe_p256.gx, 32);
+    memcpy(point + 32, ecc_fe_p256.gy, 32);
+    CHECK(ecc_fe_validate_public_key(&ecc, point) == ECC_FE_OK, "generator");
+    fem_force_status(0xFFFFFFFFu);
+    memset(out, 0xAA, sizeof(out));
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_ENGINE_ERROR && all_zero(out, 64), "faulty engine");
+    CHECK(ecc_fe_ecdsa_verify(&ecc, point, d, 32, r, r) == ECC_FE_ENGINE_ERROR, "faulty engine, verify");
+    CHECK(ecc_fe_validate_public_key(&ecc, point) == ECC_FE_ENGINE_ERROR, "faulty engine, validate");
+    fem_force_status(0);
+}
+
+static void report(const char *name, run_t run)
+{
+    const uint64_t *c = run.stats.commands;
+    printf("  %-12s MUL %5llu ADD %5llu SUB %5llu CPY %4llu ZERO %2llu | engine %8llu cycles | "
+           "CPU reads %5llu writes %5llu | estimate %8llu cycles = %5.1f ms at 100 MHz\n",
+           name, (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)c[2],
+           (unsigned long long)c[3], (unsigned long long)c[4], (unsigned long long)run.stats.engine_cycles,
+           (unsigned long long)run.stats.data_reads, (unsigned long long)run.stats.data_writes,
+           (unsigned long long)run.elapsed, (double)run.elapsed / 1e5);
+}
+
+// Costs once the field constants are cached. The estimate assumes 10 cycles for the
+// CPU to issue a command and 6 per data access, and nothing for its other work.
+static void report_cost(void)
+{
+    uint8_t d[32], e[32], peer[64], out[64], hash[32], r[32], s[32];
+    uint32_t state = 99;
+    run_t run;
+
+    fill(d, 32, &state);
+    d[0] &= 0x7F;
+    fill(e, 32, &state);
+    e[0] &= 0x7F;
+    fill(hash, 32, &state);
+    fill(r, 32, &state);
+    r[0] &= 0x7F;
+    fill(s, 32, &state);
+    s[0] &= 0x7F;
+    CHECK(ecc_fe_public_key(&ecc, e, peer) == ECC_FE_OK, "key");
+    ecc_fe_ecdsa_verify(&ecc, peer, hash, 32, r, s); // prepares the second modulus
+
+    printf("P-256, %d bit words:\n", fe.word_bits);
+    fem_stats_clear();
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
+    run.stats = *fem_stats();
+    run.elapsed = fem_elapsed_cycles();
+    report("public key", run);
+    report("ECDH", measure_ecdh(d, peer));
+    fem_stats_clear();
+    CHECK(ecc_fe_ecdsa_verify(&ecc, peer, hash, 32, r, s) == ECC_FE_BAD_SIGNATURE, "verify");
+    run.stats = *fem_stats();
+    run.elapsed = fem_elapsed_cycles();
+    report("ECDSA verify", run);
+    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+    fem_stats_clear();
+    CHECK(ecc_fe_validate_public_key(&ecc, peer) == ECC_FE_OK, "validate");
+    run.stats = *fem_stats();
+    run.elapsed = fem_elapsed_cycles();
+    report("first use", run);
+}
+
+int main(int argc, char **argv)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    if (argc < 2) {
+        printf("usage: %s vectors...\n", argv[0]);
+        return 2;
+    }
+    for (int i = 0; i < 2; i++) {
+        unsigned long cases = 0;
+        setup(configs[i][0], configs[i][1]);
+        for (int a = 1; a < argc; a++) {
+            cases += run_file(argv[a]);
+        }
+        printf("%d bit words: %lu cases\n", configs[i][0], cases);
+        test_constant_trace();
+        report_cost();
+        CHECK(fem_stats()->undefined == 0, "unpredictable operations");
+    }
+    test_errors();
+    return test_report("ecc_fe_test");
+}
