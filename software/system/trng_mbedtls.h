@@ -4,6 +4,15 @@
  * The entropy callback of Mbed TLS 4 (TF-PSA-Crypto) for the rvlite CPU; see
  * trng_mbedtls.c. This header needs no Mbed TLS headers, so that trngtest
  * builds without the library.
+ *
+ * A second generator can be registered (the one of the WiFi module). Its bytes
+ * are XORed over those of the TRNG, so that a flaw in one of the two that nobody
+ * has found does not decide what the output is. It is never needed: the entropy
+ * estimate counts the TRNG only, and without it the callback does the same.
+ *
+ * The XOR is safe because the two are independent: the module is sent a length,
+ * never a byte of TRNG output. A source that returned the TRNG's own bytes would
+ * cancel them, so none may be registered that can see them.
  */
 #ifndef TRNG_MBEDTLS_H
 #define TRNG_MBEDTLS_H
@@ -28,6 +37,41 @@ extern "C" {
 // The values of the PSA_ERROR_ codes of the same name
 #define TRNG_ENTROPY_NOT_SUPPORTED (-134)
 #define TRNG_ENTROPY_INSUFFICIENT  (-148)
+
+// The longest that fetch() of a second source may take. For the module: 4 ticks
+// (20 ms) for a transmit buffer and 200 ms for the answer.
+#define TRNG_SECOND_SOURCE_MAX_WAIT_MS 220
+// The most that one fetch() is asked for; the library asks for this much in all
+#define TRNG_SECOND_SOURCE_MAX_BYTES 128
+
+typedef struct {
+    // Whether the source exists and can be asked. Does not wait.
+    int (*ready)(void);
+    // Whether the calling task may be held up for TRNG_SECOND_SOURCE_MAX_WAIT_MS.
+    // The rule: fetch() is called only when this says yes. So it names the tasks
+    // that may wait, and everything else, the UCI Server task first of all, is
+    // refused without being listed.
+    int (*may_wait)(void);
+    // Writes len random bytes and returns len. Any other result (busy, timeout,
+    // an error, fewer bytes) means that the buffer is not used. Returns within
+    // TRNG_SECOND_SOURCE_MAX_WAIT_MS.
+    int (*fetch)(uint8_t *buf, size_t len);
+} trng_second_source_t;
+
+// Counts of callbacks by what became of the second source, for diagnostics. They
+// are not locked: the library calls the callback under its generator's mutex.
+typedef struct {
+    uint32_t mixed;   // its bytes went into the output
+    uint32_t absent;  // none registered, or not ready
+    uint32_t no_wait; // not asked, because the task must not wait
+    uint32_t failed;  // busy, timeout or error
+    uint32_t short_read;
+} trng_second_stats_t;
+
+// 'source' has to stay valid; NULL removes it. Returns -1, and registers nothing,
+// when one of the three functions is missing.
+int trng_mbedtls_set_second_source(const trng_second_source_t *source);
+const trng_second_stats_t *trng_mbedtls_second_stats(void);
 
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t

@@ -19,6 +19,12 @@ published, so the callback XORs `TRNG_WORDS_PER_OUTPUT_WORD` (4) words into each
 This is a margin, not a proof; a measurement of the raw samples (below) is what should set the
 number. 128 bytes then take about 10 ms at 100 MHz and 21 ms at 50 MHz.
 
+A second generator, such as the one of the WiFi module, can be registered with
+`trng_mbedtls_set_second_source()`. Its bytes are XORed over those of the TRNG; the entropy
+estimate counts the TRNG only, a failing TRNG fails the callback, and a second source that is
+absent or does not answer is skipped. It is asked only on a task that may wait; see
+`trng_mbedtls.h`. Nothing registers one yet.
+
 ## Test program
 
     make -C target/u2plus_L/riscv/trngtest     # result/trngtest.u2l

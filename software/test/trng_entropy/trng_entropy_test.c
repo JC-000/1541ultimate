@@ -69,6 +69,218 @@ static int all_zero(const uint8_t *p, size_t len)
     return 1;
 }
 
+// ---- the second source ----------------------------------------------------------
+typedef enum { SRC_GOOD, SRC_CONSTANT, SRC_ECHO, SRC_SILENT_SUCCESS, SRC_BUSY, SRC_TIMEOUT, SRC_ERROR,
+        SRC_SHORT, SRC_LONG, SRC_FAILS_SECOND } src_mode_t;
+static src_mode_t src_mode;
+static int src_ready = 1, src_may_wait = 1;
+static int ready_calls, fetch_calls;
+static size_t fetch_bytes;
+
+static int fake_ready(void)
+{
+    ready_calls++;
+    return src_ready;
+}
+
+static int fake_may_wait(void)
+{
+    return src_may_wait;
+}
+
+static int fake_fetch(uint8_t *buf, size_t len)
+{
+    fetch_calls++;
+    fetch_bytes += len;
+    switch (src_mode) {
+    case SRC_GOOD:
+    case SRC_FAILS_SECOND:
+        if (src_mode == SRC_FAILS_SECOND && fetch_calls > 1) {
+            return -1;
+        }
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = (uint8_t)(i * 37 + 11);
+        }
+        return (int)len;
+    case SRC_CONSTANT:
+        memset(buf, 0x5A, len);
+        return (int)len;
+    case SRC_ECHO:
+        fold(buf, len);
+        return (int)len;
+    case SRC_SILENT_SUCCESS:
+        return (int)len;
+    case SRC_SHORT:
+        memset(buf, 0xFF, len - 1);
+        return (int)len - 1;
+    case SRC_LONG:
+        memset(buf, 0xFF, len);
+        return (int)len + 1;
+    default: // busy, timeout, error: a source may leave bytes behind
+        memset(buf, 0xFF, len);
+        return -1 - (int)(src_mode - SRC_BUSY);
+    }
+}
+
+static const trng_second_source_t fake = { fake_ready, fake_may_wait, fake_fetch };
+
+static void reset_source(src_mode_t mode)
+{
+    src_mode = mode;
+    src_ready = src_may_wait = 1;
+    ready_calls = fetch_calls = 0;
+    fetch_bytes = 0;
+}
+
+// One callback with a good TRNG. It succeeds with the TRNG's estimate whatever the
+// second source does; 'xored' is the difference to what the TRNG alone gives, and
+// the counters that moved are in 'delta'.
+static void run(size_t len, uint8_t *out, uint8_t *xored, trng_second_stats_t *delta)
+{
+    uint8_t trng[512];
+    size_t bits = 999;
+    trng_second_stats_t before = *trng_mbedtls_second_stats();
+
+    reset_rng(RNG_GOOD);
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, len) == 0);
+    CHECK(bits == 8 * len);
+    fold(trng, len);
+    for (size_t i = 0; i < len; i++) {
+        xored[i] = out[i] ^ trng[i];
+    }
+    const trng_second_stats_t *after = trng_mbedtls_second_stats();
+    delta->mixed = after->mixed - before.mixed;
+    delta->absent = after->absent - before.absent;
+    delta->no_wait = after->no_wait - before.no_wait;
+    delta->failed = after->failed - before.failed;
+    delta->short_read = after->short_read - before.short_read;
+}
+
+#define CHECK_COUNTS(m, a, n, f, s) CHECK(d.mixed == (m) && d.absent == (a) && d.no_wait == (n) && \
+        d.failed == (f) && d.short_read == (s))
+
+static void expect_failure(void);
+
+static void test_second_source(void)
+{
+    uint8_t out[512], x[512], first[128], pattern[128];
+    trng_second_stats_t d;
+
+    // none registered
+    reset_source(SRC_GOOD);
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128));
+    CHECK_COUNTS(0, 1, 0, 0, 0);
+    CHECK(fetch_calls == 0);
+
+    // an incomplete one is refused, and a missing may_wait does not mean "may wait"
+    trng_second_source_t bad = fake;
+    bad.may_wait = NULL;
+    CHECK(trng_mbedtls_set_second_source(&bad) == -1);
+    bad = fake;
+    bad.ready = NULL;
+    CHECK(trng_mbedtls_set_second_source(&bad) == -1);
+    bad = fake;
+    bad.fetch = NULL;
+    CHECK(trng_mbedtls_set_second_source(&bad) == -1);
+    run(128, out, x, &d);
+    CHECK_COUNTS(0, 1, 0, 0, 0);
+
+    CHECK(trng_mbedtls_set_second_source(&fake) == 0);
+
+    // present and good: the same number of bytes, XORed
+    reset_source(SRC_GOOD);
+    run(128, out, x, &d);
+    for (int i = 0; i < 128; i++) {
+        pattern[i] = (uint8_t)(i * 37 + 11);
+    }
+    CHECK(memcmp(x, pattern, 128) == 0);
+    CHECK(fetch_calls == 1 && fetch_bytes == 128);
+    CHECK_COUNTS(1, 0, 0, 0, 0);
+
+    reset_source(SRC_GOOD);
+    run(300, out, x, &d);
+    CHECK(fetch_calls == 3 && fetch_bytes == 300);
+    CHECK_COUNTS(1, 0, 0, 0, 0);
+
+    // constant bytes: the output still varies with the TRNG
+    reset_source(SRC_CONSTANT);
+    run(128, first, x, &d);
+    size_t bits;
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0); // the TRNG goes on
+    CHECK(memcmp(first, out, 128) != 0);
+
+    // The TRNG's own bytes cancel: the output is zero. That is what XOR does with
+    // correlated sources. The module cannot produce this: it is sent a length
+    // and never sees TRNG output.
+    reset_source(SRC_ECHO);
+    run(128, out, x, &d);
+    CHECK(all_zero(out, 128));
+
+    // success without writing anything leaves the TRNG's bytes
+    reset_source(SRC_SILENT_SUCCESS);
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128));
+
+    // not ready
+    reset_source(SRC_GOOD);
+    src_ready = 0;
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128) && fetch_calls == 0);
+    CHECK_COUNTS(0, 1, 0, 0, 0);
+
+    // the no wait rule: the source is not asked at all, not even whether it is ready
+    reset_source(SRC_GOOD);
+    src_may_wait = 0;
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128) && fetch_calls == 0 && ready_calls == 0);
+    CHECK_COUNTS(0, 0, 1, 0, 0);
+
+    static const src_mode_t errors[] = { SRC_BUSY, SRC_TIMEOUT, SRC_ERROR };
+    for (int i = 0; i < 3; i++) {
+        reset_source(errors[i]);
+        run(128, out, x, &d);
+        CHECK(all_zero(x, 128) && fetch_calls == 1);
+        CHECK_COUNTS(0, 0, 0, 1, 0);
+    }
+
+    static const src_mode_t wrong[] = { SRC_SHORT, SRC_LONG };
+    for (int i = 0; i < 2; i++) {
+        reset_source(wrong[i]);
+        run(128, out, x, &d);
+        CHECK(all_zero(x, 128) && fetch_calls == 1);
+        CHECK_COUNTS(0, 0, 0, 0, 1);
+    }
+
+    // a failing source is asked once, not once per chunk
+    reset_source(SRC_ERROR);
+    run(512, out, x, &d);
+    CHECK(fetch_calls == 1);
+    CHECK_COUNTS(0, 0, 0, 1, 0);
+
+    // a later chunk fails: what was mixed before stays, the rest is the TRNG's
+    reset_source(SRC_FAILS_SECOND);
+    run(300, out, x, &d);
+    CHECK(fetch_calls == 2 && memcmp(x, pattern, 128) == 0 && all_zero(x + 128, 172));
+    CHECK_COUNTS(0, 0, 0, 1, 0);
+
+    // a dead or missing TRNG fails although the source is healthy, and it is not asked
+    reset_source(SRC_GOOD);
+    reset_rng(RNG_DEAD);
+    expect_failure();
+    reset_rng(RNG_SILENT);
+    expect_failure();
+    reset_rng(RNG_GOOD);
+    words_left = 100;
+    expect_failure();
+    CHECK(fetch_calls == 0);
+
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+    reset_source(SRC_GOOD);
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128) && fetch_calls == 0);
+}
+
 // ---- tests ----------------------------------------------------------------------
 static void test_trng_alone(void)
 {
@@ -126,6 +338,7 @@ int main(void)
     test_trng_alone();
     test_trng_fails();
     test_flags();
+    test_second_source(); // last: it registers a source
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
