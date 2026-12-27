@@ -51,6 +51,50 @@ def lift_x(x):
     return (x, y) if y * y % P == w else None
 
 
+def _mulmod(a, b, f):
+    """Product of two polynomials of degree < 3, modulo x^3 + f[1] x + f[0] and P."""
+    r = [0] * 5
+    for i, u in enumerate(a):
+        for j, v in enumerate(b):
+            r[i + j] += u * v
+    for k in (4, 3):
+        for t in (0, 1):
+            r[k - 3 + t] -= r[k] * f[t]
+    return [v % P for v in r[:3]]
+
+
+def _gcd(a, b):
+    """Monic greatest common divisor; coefficient lists, lowest degree first."""
+    def trim(c):
+        c = [v % P for v in c]
+        while c and c[-1] == 0:
+            c.pop()
+        return c
+
+    a, b = trim(a), trim(b)
+    while b:
+        inverse = pow(b[-1], -1, P)
+        while len(a) >= len(b):
+            q, shift = a[-1] * inverse, len(a) - len(b)
+            a = trim([v - (q * b[i - shift] if i >= shift else 0) for i, v in enumerate(a)])
+        a, b = b, a
+    return [v * pow(a[-1], -1, P) % P for v in a]
+
+
+def lift_y(y):
+    """A point with this y coordinate when exactly one exists, or None."""
+    f = [(B - y * y) % P, P - 3]
+    power, base, e = [1, 0, 0], [0, 1, 0], P
+    while e:  # x^P modulo the cubic; its roots in the field are those of x^P - x
+        if e & 1:
+            power = _mulmod(power, base, f)
+        base = _mulmod(base, base, f)
+        e >>= 1
+    power[1] -= 1
+    g = _gcd(f + [0, 1], power)
+    return ((-g[0]) % P, y) if len(g) == 2 else None
+
+
 def sign(d, z, k):
     r = mul(k, G)[0] % N
     s = pow(k, -1, N) * (z + r * d) % N

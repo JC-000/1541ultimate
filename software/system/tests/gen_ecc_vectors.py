@@ -24,7 +24,7 @@ import random
 import re
 import sys
 
-from ecc_ref import B, G, N, P, add, h, lift_x, mul, negate, on_curve, sign, verify
+from ecc_ref import B, G, N, P, add, h, lift_x, lift_y, mul, negate, on_curve, sign, verify
 
 OK, BAD_PUBLIC, BAD_PRIVATE, BAD_SIGNATURE = 0, -2, -3, -4
 
@@ -191,7 +191,16 @@ def edges():
         pub(BAD_PUBLIC, x, y)
         dh(BAD_PUBLIC, 5, x, y)
         line("VER", BAD_PUBLIC, h(x), h(y), "00" * 32, h(1), h(1))
+    # Range checks: each of these is rejected by the coordinate test alone, or
+    # stands next to one that is (there is no point with y = 0 to give as y = p)
     zero_x = lift_x(0)
+    low_y = next(point for point in map(lift_y, range(1, 100)) if point)
+    assert on_curve(low_y) and low_y[1] + P < 2**256
+    for x, y in ((low_y[0], low_y[1] + P), (P, zero_x[1]), (P, low_y[1]), (low_y[0], P), (P, P)):
+        pub(BAD_PUBLIC, x, y)
+        dh(BAD_PUBLIC, 5, x, y)
+        line("VER", BAD_PUBLIC, h(x), h(y), "00" * 32, h(1), h(1))
+    pub(OK, *low_y)
     if zero_x:
         pub(OK, *zero_x)
         dh(OK, 7, *zero_x, mul(7, zero_x)[0])
