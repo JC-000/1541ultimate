@@ -220,6 +220,19 @@ static void test_repeated_commands(void)
     CHECK(errors > 100 && right > 50, "the injection had no effect");
 }
 
+// Field constants computed while the engine was wrong are not kept
+static void test_constants_recomputed(void)
+{
+    uint8_t d[32] = { 3 }, out[32];
+    for (uint32_t seed = 0; seed < 10; seed++) {
+        setup(32, 4);
+        fem_repeat_commands(1024, seed);
+        CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_ENGINE_ERROR, "repeated commands");
+        fem_repeat_commands(0, 0);
+        CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_OK, "good engine again, seed %u", (unsigned)seed);
+    }
+}
+
 static void report(const char *name)
 {
     const fem_stats_t *s = fem_stats();
@@ -271,5 +284,6 @@ int main(int argc, char **argv)
     }
     test_errors();
     test_repeated_commands();
+    test_constants_recomputed();
     return test_report("x25519_fe_test");
 }

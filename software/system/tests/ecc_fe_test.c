@@ -302,6 +302,16 @@ static void test_enable(void)
             fem_force_status(0);
         }
 
+        // wrong for one modulus only: the field of 2^255 - 19, the P-256 order
+        static const uint32_t moduli[] = { 0xffffffedu, 0xfc632551u };
+        for (int i = 0; i < 2; i++) {
+            fem_init(configs[c][0], configs[c][1]);
+            fem_break_modulus(moduli[i]);
+            CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_ENGINE_ERROR && refused(), "wrong for modulus %08x",
+                  (unsigned)moduli[i]);
+            fem_break_modulus(0);
+        }
+
         // and recovery: a good engine can be enabled afterwards
         CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK && !fe.fault, "enable again");
         field_engine_init(&fe, 1);

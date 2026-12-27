@@ -47,6 +47,10 @@ void fem_force_status(uint32_t status);
 void fem_repeat_commands(uint32_t per_65536, uint32_t seed);
 uint64_t fem_repeats(void); // commands executed twice since then
 
+// Fault injection: every MUL is wrong in one bit while the lowest word of the
+// modulus is 'low_word' (taken at the word width). Off (0) after fem_init().
+void fem_break_modulus(uint32_t low_word);
+
 // Direct access to the operand memory, for tests only (no stall, no trace)
 uint32_t fem_peek(int reg, int word);
 

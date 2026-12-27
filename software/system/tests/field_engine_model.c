@@ -26,6 +26,7 @@ static struct {
     uint32_t repeat_rate;       // of 65536 commands
     uint32_t repeat_random;
     uint64_t repeats;
+    uint32_t broken_modulus;    // low word of the modulus MUL is wrong for
     // timing
     unsigned cost_command, cost_access;
     uint64_t cpu_time, engine_free, engine_idle;
@@ -84,6 +85,11 @@ void fem_repeat_commands(uint32_t per_65536, uint32_t seed)
 uint64_t fem_repeats(void)
 {
     return m.repeats;
+}
+
+void fem_break_modulus(uint32_t low_word)
+{
+    m.broken_modulus = low_word;
 }
 
 void fem_force_status(uint32_t status)
@@ -209,6 +215,9 @@ static unsigned execute(uint32_t command)
             m.stats.undefined++;
         }
         op_mul(d, a, b);
+        if (m.broken_modulus && reg(REG_MODULUS)[0] == (m.broken_modulus & m.mask)) {
+            reg(d)[0] ^= 1;
+        }
         return 2 * s * s + 6 * s;
     case OP_ADD:
     case OP_SUB:
