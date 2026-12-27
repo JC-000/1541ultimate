@@ -7,6 +7,9 @@
 #include "network_target.h"
 #include "socket_slices.h"
 #include "wifi_random.h"
+#if NET_RANDOM_TRNG
+#include "trng.h"
+#endif
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -770,6 +773,104 @@ int wifi_get_random(uint8_t *buf, uint16_t len)
     return module_result;
 }
 
+#if NET_RANDOM_TRNG
+// The 'seed' CSR, which the real trng.c reads. ABSENT is a core without a TRNG: the CSR reads zero.
+enum { TRNG_ABSENT, TRNG_GOOD, TRNG_DEAD_NOW };
+static int trng_mode = TRNG_ABSENT;
+static int trng_words_left = -1; // words given before the TRNG dies; -1: no limit
+static uint16_t trng_next;
+
+extern "C" uint32_t trng_read_seed(void)
+{
+    if (trng_mode == TRNG_ABSENT) {
+        return 0;
+    }
+    if (trng_mode == TRNG_DEAD_NOW || trng_words_left == 0) {
+        return (uint32_t)TRNG_DEAD << 30;
+    }
+    if (trng_words_left > 0) {
+        trng_words_left--;
+    }
+    trng_next += 0x0307;
+    return ((uint32_t)TRNG_ES16 << 30) | trng_next;
+}
+
+// The bytes a request of len gets from a stub TRNG that starts at zero, each XORed with mix
+static bool is_trng_bytes(const uint8_t *data, int len, uint8_t mix)
+{
+    uint16_t word = 0;
+    for (int i = 0; i < len; i++) {
+        if (!(i & 1)) word += 0x0307;
+        uint8_t expected = (uint8_t)((i & 1) ? (word >> 8) : word) ^ mix;
+        if (data[i] != expected) return false;
+    }
+    return true;
+}
+
+// Status strings go through a register that counts to 255
+static bool status_fits(const Message *status)
+{
+    return status->length > 0 && status->length <= 255 && status->length == (int)strlen((const char *)status->message);
+}
+
+// --- GET_RANDOM on an FPGA with a TRNG. Runs after test_get_random, which is the same command on an
+// FPGA without one; from the first word the TRNG has given, it is expected to exist. ------------------
+static void test_get_random_trng(void)
+{
+    Message *reply, *status;
+    const int lengths[] = { 1, 2, 17, 255, 256, NET_MAX_RANDOM };
+    const struct { int result; uint8_t mix; const char *name; } module[] = {
+        { 0,                     0x5A, "module answers" },
+        { WIFI_RANDOM_NO_MODULE, 0,    "no module" },
+        { WIFI_RANDOM_BUSY,      0,    "module silent or busy" },
+        { WIFI_RANDOM_REFUSED,   0,    "module refuses" },
+        { WIFI_RANDOM_INVALID,   0,    "module answers nonsense" },
+        { WIFI_RANDOM_FOREIGN,   0,    "module answers another request" },
+    };
+
+    for (unsigned m = 0; m < sizeof(module) / sizeof(module[0]); m++) {
+        for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+            const int len = lengths[l];
+            const uint8_t cmd[] = { 3, 0x20, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8) };
+            trng_mode = TRNG_GOOD;
+            trng_words_left = -1;
+            trng_next = 0;
+            module_result = module[m].result;
+            asked = 0;
+            CHECK(run(cmd, 4, &reply, &status) && status_is(status, "00,OK") && status_fits(status),
+                  "trng, %s, %d bytes: 00,OK", module[m].name, len);
+            CHECK(reply->length == len && reply->last_part && is_trng_bytes(reply->message, len, module[m].mix),
+                  "trng, %s, %d bytes: the TRNG's bytes%s", module[m].name, len, module[m].mix ? " XOR the module's" : " alone");
+            CHECK(asked == 1, "trng, %s: module asked once, was %d", module[m].name, asked);
+        }
+    }
+
+    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
+    const uint8_t over[] = { 3, 0x20, (uint8_t)((NET_MAX_RANDOM + 1) & 0xFF), (uint8_t)((NET_MAX_RANDOM + 1) >> 8) };
+    module_result = 0;
+    asked = 0;
+    run(over, 4, &reply, &status);
+    CHECK(status_is(status, "82,PARAMETER(S) OUT OF RANGE") && asked == 0, "trng: 513 bytes is still 82");
+
+    // A broken TRNG refuses, although the module would answer
+    const struct { int mode; int words; const char *name; } broken[] = {
+        { TRNG_DEAD_NOW, -1, "dead" },
+        { TRNG_GOOD,      3, "dies during the request" },
+        { TRNG_ABSENT,   -1, "stops answering after it has worked" },
+    };
+    for (unsigned i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
+        trng_mode = broken[i].mode;
+        trng_words_left = broken[i].words;
+        asked = 0;
+        CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
+              "trng %s: 87", broken[i].name);
+        CHECK(reply->length == 0, "trng %s: no bytes", broken[i].name);
+        CHECK(asked == 0, "trng %s: module not asked", broken[i].name);
+    }
+    trng_mode = TRNG_ABSENT;
+}
+#endif
+
 static void test_get_random(void)
 {
     Message *reply, *status;
@@ -1272,7 +1373,12 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "nomem")) test_write_nomem();
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
-    if (!only || !strcmp(only, "random")) test_get_random();
+    if (!only || !strcmp(only, "random")) {
+        test_get_random();
+#if NET_RANDOM_TRNG
+        test_get_random_trng();
+#endif
+    }
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
     if (!only || !strcmp(only, "udp-local-flags")) test_udp_local_flags_follow_sockets();

@@ -17,6 +17,10 @@
 #if U64 >= 1
 #include "wifi_random.h"
 #endif
+// Set by the Makefiles of the products whose FPGA is built with the TRNG
+#if NET_RANDOM_TRNG
+#include "trng.h"
+#endif
 
 NetworkTarget net(3);
 
@@ -779,6 +783,52 @@ void NetworkTarget :: close_socket(Message *command, Message **reply, Message **
     }
 }
 
+// GET_RANDOM's sources. Each gives 0 with len bytes in buf, or the number of the status that
+// refuses the request.
+
+// The WiFi module's hardware generator. buf is only written when the result is 0.
+static int module_random(uint8_t *buf, uint16_t len)
+{
+#if U64 >= 1
+    static_assert(NET_MAX_RANDOM == WIFI_RANDOM_MAX_BYTES, "the module's limit and the UCI's differ");
+    return wifi_random_status(wifi_get_random(buf, len));
+#else
+    return 87;
+#endif
+}
+
+#if NET_RANDOM_TRNG
+// The FPGA's TRNG, with the module's bytes XORed over it when the module gives some. XOR with
+// data that does not depend on the TRNG's cannot make the result easier to guess.
+static int draw_random(uint8_t *buf, uint16_t len)
+{
+    static bool trng_seen = false;
+    static uint8_t mix[NET_MAX_RANDOM]; // GET_RANDOM only runs on the worker
+
+    trng_result_t result = trng_read(buf, len);
+    if (result == TRNG_OK) {
+        trng_seen = true;
+        if (module_random(mix, len) == 0) {
+            for (int i = 0; i < len; i++) {
+                buf[i] ^= mix[i];
+            }
+            memset(mix, 0, sizeof(mix));
+        }
+        return 0;
+    }
+    // An FPGA without the TRNG: the seed CSR reads as zero, so the read times out, and there has
+    // never been a word. The module is then the only source.
+    if ((result == TRNG_TIMEOUT) && !trng_seen) {
+        return module_random(buf, len);
+    }
+    // DECISION POINT: the TRNG is there and has failed. The request is refused, although the module
+    // might still serve it. To serve it from the module instead: return module_random(buf, len);
+    return 87;
+}
+#else
+#define draw_random module_random
+#endif
+
 void NetworkTarget :: get_random(Message *command, Message **reply, Message **status)
 {
     uint16_t length = uint16_t(command->message[2]) | (uint16_t(command->message[3]) << 8);
@@ -788,25 +838,22 @@ void NetworkTarget :: get_random(Message *command, Message **reply, Message **st
         *status = &c_status_param_out_of_range;
         return;
     }
-    // The bytes come from the WiFi module's hardware generator and from
-    // nowhere else, so without that module there are none.
+    // The bytes come from the FPGA's TRNG and the WiFi module's hardware generator
+    // and from nowhere else, so without either there are none.
     *status = &c_status_no_entropy;
-#if U64 >= 1
-    static_assert(NET_MAX_RANDOM == WIFI_RANDOM_MAX_BYTES, "the module's limit and the UCI's differ");
     // The reply stays empty unless the result may carry data, and 87 stays
     // for any status not handled here.
-    int result = wifi_get_random(data_message.message, length);
-    if (wifi_random_status(result) == 0) {
+    int result = draw_random(data_message.message, length);
+    if (result == 0) {
         data_message.length = length;
         data_message.last_part = true;
         *reply = &data_message;
         *status = &c_status_ok;
-    } else if (wifi_random_status(result) == 88) {
+    } else if (result == 88) {
         *status = &c_status_entropy_busy;
-    } else if (wifi_random_status(result) == 86) {
+    } else if (result == 86) {
         *status = &c_status_internal_error;
     }
-#endif
 }
 
 // The address and port of SEND_TO and SET_PEER: four bytes a.b.c.d, then the

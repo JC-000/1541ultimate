@@ -25,7 +25,7 @@ NETWORK_TARGET_SAN := -fsanitize=address,undefined
 NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/network_interface.h -Itarget3_host -I../../command_interface/tests/host_uci \
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
 	-DU64=1 -I../../wifi -I../../../wifi/raw_u64/main -I../../../wifi/common -I../../../wifi/tests/stub \
-	-I../../../lwip/src/include $(NETWORK_TARGET_SAN)
+	-I../../../lwip/src/include -DNET_RANDOM_TRNG=1 -I../../../system $(NETWORK_TARGET_SAN)
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy
 SYS_ARCH_TEST := $(OUTPUT_DIR)/sysArchTest
@@ -532,7 +532,7 @@ ftp-list:
 # Target 3 on its worker task, against loopback peers.
 network-target:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) ../../wifi/wifi_random.cc -lpthread -o $(NETWORK_TARGET_TEST) \
+	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) ../../wifi/wifi_random.cc ../../../system/trng.c -lpthread -o $(NETWORK_TARGET_TEST) \
 	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
 	    -Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
 	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)

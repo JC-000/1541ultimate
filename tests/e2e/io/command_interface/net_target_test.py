@@ -40,7 +40,8 @@ drained one DMA cycle per byte, so the size of the payload is the cost of the
 suite, and every property under test is visible at 64 bytes as clearly as at
 894.
 
-GET_RANDOM hands a C64 program random bytes drawn on the ESP32. Its scenarios
+GET_RANDOM hands a C64 program random bytes drawn from the FPGA's TRNG, where the
+FPGA has one, and on the ESP32. Its scenarios
 need no network peer except the one that interleaves it with a socket. What
 they can check about the bytes is that each reply has the length asked for and
 that replies are not stuck, zeroed or patterned; they cannot check that a real
@@ -54,7 +55,9 @@ module reports a wifi_mac. All owe them with the radio off too: the module then
 draws them from its SAR ADC entropy source. get-random-radio-off checks that by
 turning the radio off with the setting for the scenario and on again after it;
 it skips on a device without the setting, and where the suite reaches the device
-over WiFi. Any other product has to refuse.
+over WiFi. An Ultimate II+L has no module to draw from, only the TRNG of a
+current FPGA, so it may hand out bytes or refuse, and its report does not say
+which it owes. Any other product has to refuse.
 
 The UDP commands SEND_TO ($17), RECV_FROM ($18) and SET_PEER ($19) are
 checked the same way: a second host socket is the second address
@@ -241,6 +244,8 @@ U64_MK1_PRODUCTS = ("Ultimate 64", "Ultimate 64 Elite")
 U64_MK2_PRODUCTS = ("Ultimate 64-II", "C64 Ultimate")
 # Every other product answers 87, even with a wifi_mac: its ESP32 runs other code.
 GET_RANDOM_PRODUCTS = U64_MK1_PRODUCTS + U64_MK2_PRODUCTS
+# These serve bytes from the FPGA's TRNG when their FPGA image has one, and answer 87 when not.
+TRNG_ONLY_PRODUCTS = ("Ultimate II+L",)
 # The setting that switches the module's radio there, by the store's exact name (the
 # answer is keyed by it). Set for the run, and written back on exit; a change takes
 # effect at once (network_esp32.cc, wifi_enable_change).
@@ -1622,7 +1627,8 @@ def read_duty(device, wifi_original: dict[str, str]) -> "RandomDuty":
         if wifi_setting == "Enabled" or info.product in U64_MK2_PRODUCTS:
             info = wait_for_wifi_mac(device, info)
         duty = random_duty(info)
-        expected = ("has to hand out bytes" if duty.owed else "has to refuse with 87")
+        expected = ("has to hand out bytes" if duty.owed else
+                    "may hand out bytes or refuse with 87" if duty.optional else "has to refuse with 87")
         mac = "reported" if reports_wifi_mac(info) else "not reported"
         detail(f"product {info.product!r}, wifi_mac {mac}, "
                f"{CFG_WIFI_ENABLED!r} {wifi_setting!r}"
@@ -1635,6 +1641,7 @@ class RandomDuty(NamedTuple):
 
     owed: bool  # bytes are owed: 87, or 88 past the retries, fails; else only 87 passes
     product: str
+    optional: bool = False  # not owed, but 00 with bytes passes too
 
 
 def random_duty(info) -> RandomDuty:
@@ -1652,7 +1659,7 @@ def random_duty(info) -> RandomDuty:
                       f"wifi_mac in /v1/info within {WIFI_MAC_SECONDS:g}s, so its WiFi module "
                       f"did not start. Check that the WiFi module is fitted and starts, "
                       f"then run the suite again")
-    return RandomDuty(owed=owed, product=info.product)
+    return RandomDuty(owed=owed, product=info.product, optional=info.product in TRNG_ONLY_PRODUCTS)
 
 
 def random_expected(net: Net, duty: RandomDuty) -> bool:
@@ -1668,7 +1675,7 @@ def random_expected(net: Net, duty: RandomDuty) -> bool:
     if duty.owed:
         return True
     probe = net.get_random(RANDOM_TYPICAL)
-    if probe.status_text == STATUS_OK:
+    if probe.status_text == STATUS_OK and not duty.optional:
         with check(f"GET_RANDOM on this {duty.product} refuses rather than hand out bytes"):
             raise Failure(f"GET_RANDOM answered {STATUS_OK!r} with {len(probe.data)} bytes on "
                           f"this {duty.product}, which has no source to draw them from: only an "
