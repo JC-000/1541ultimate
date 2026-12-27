@@ -236,3 +236,16 @@ void field_engine_cleanse(void *buffer, size_t length)
         *p++ = 0;
     }
 }
+
+// Bytes overwritten; 0 is for the test of the cleansing of the named buffers
+#ifndef FIELD_ENGINE_STACK_WIPE
+#define FIELD_ENGINE_STACK_WIPE 1536
+#endif
+
+__attribute__((noinline)) void field_engine_wipe_stack(void)
+{
+#if FIELD_ENGINE_STACK_WIPE
+    uint8_t area[FIELD_ENGINE_STACK_WIPE];
+    field_engine_cleanse(area, sizeof(area));
+#endif
+}

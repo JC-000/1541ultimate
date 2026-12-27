@@ -23,9 +23,9 @@ rv() {
 # its own.
 builds="
 rv32im-Os|rv32im|-Os
-rv32im-Os-nowipe|rv32im|-Os -DECC_STACK_WIPE=0
+rv32im-Os-nowipe|rv32im|-Os -DFIELD_ENGINE_STACK_WIPE=0
 rv32i-Os|rv32i|-Os
-rv32i-Os-nowipe|rv32i|-Os -DECC_STACK_WIPE=0
+rv32i-Os-nowipe|rv32i|-Os -DFIELD_ENGINE_STACK_WIPE=0
 rv32im-O2|rv32im|-O2
 rv32im-O3|rv32im|-O3
 rv32i-O3|rv32i|-O3

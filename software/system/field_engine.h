@@ -125,6 +125,12 @@ void field_engine_bytes_to_limbs(uint32_t *limbs, const uint8_t *number, size_t 
 void field_engine_limbs_to_bytes(uint8_t *number, const uint32_t *limbs, size_t bytes);
 void field_engine_cleanse(void *buffer, size_t length);
 
+// Overwrites the stack below the caller, after work with a private key: the
+// compiler keeps words of secrets in spill slots, which cleansing the named buffers
+// does not reach (seen with -O3). Call it from the frame that called the function
+// that did the work, which must not be inlined.
+void field_engine_wipe_stack(void);
+
 #ifdef __cplusplus
 }
 #endif
