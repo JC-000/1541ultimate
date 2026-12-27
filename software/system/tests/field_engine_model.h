@@ -41,6 +41,12 @@ uint64_t fem_elapsed_cycles(void);
 // Fault injection: status reads return this value while it is not zero
 void fem_force_status(uint32_t status);
 
+// Fault injection: execute about 'per_65536' of 65536 commands twice, as an FPGA
+// without the fix for accesses repeated when engine and data port overlap does.
+// Off (0) after fem_init(). The status register shows nothing of it.
+void fem_repeat_commands(uint32_t per_65536, uint32_t seed);
+uint64_t fem_repeats(void); // commands executed twice since then
+
 // Direct access to the operand memory, for tests only (no stall, no trace)
 uint32_t fem_peek(int reg, int word);
 

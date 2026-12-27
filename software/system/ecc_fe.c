@@ -235,6 +235,20 @@ static ecc_fe_result_t begin(ecc_fe_t *ecc)
     return select_field(ecc);
 }
 
+// Whether the affine point in SX, SY (Montgomery form) satisfies the curve equation
+static int on_curve(ecc_fe_t *ecc)
+{
+    field_engine_mul(T0, SX, SX);
+    field_engine_mul(T0, T0, SX);
+    field_engine_sub(T0, T0, SX);
+    field_engine_sub(T0, T0, SX);
+    field_engine_sub(T0, T0, SX);
+    field_engine_add(T0, T0, CB);
+    field_engine_mul(T1, SY, SY);
+    field_engine_sub(T1, T1, T0);
+    return field_engine_is_zero(ecc->fe, T1);
+}
+
 // S = the affine point (x, y), which must satisfy the curve equation
 static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_key)
 {
@@ -249,15 +263,7 @@ static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_ke
     field_engine_to_mont(SY, SY);
     set_mont_one(SZ);
 
-    field_engine_mul(T0, SX, SX);
-    field_engine_mul(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
-    field_engine_add(T0, T0, CB);
-    field_engine_mul(T1, SY, SY);
-    field_engine_sub(T1, T1, T0);
-    if (!field_engine_is_zero(ecc->fe, T1)) {
+    if (!on_curve(ecc)) {
         return ecc->fe->fault ? ECC_FE_ENGINE_ERROR : ECC_FE_BAD_PUBLIC_KEY;
     }
     return ECC_FE_OK;
@@ -277,7 +283,10 @@ static void multiply_secret(ecc_fe_t *ecc, const uint8_t *scalar)
     }
 }
 
-// Affine coordinates of Q, which is not at infinity; y may be NULL
+// Affine coordinates of Q, which is not at infinity; y may be NULL. The point is
+// checked against the curve equation before anything is returned: an engine that
+// computes wrongly (an FPGA without the fix for repeated accesses, for one) reports
+// nothing in its status register.
 static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
 {
     uint32_t exponent[ECC_FE_MAX_LIMBS];
@@ -290,12 +299,15 @@ static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
     exponent[0] -= 2; // no borrow: p is odd and its lowest limb is above 1 for these curves
     field_engine_pow(ecc->fe, U0, QZ, exponent);
 
-    field_engine_mul(T0, QX, U0);
-    field_engine_from_mont(T0, T0);
+    field_engine_mul(SX, QX, U0);
+    field_engine_mul(SY, QY, U0);
+    if (!on_curve(ecc)) {
+        return ECC_FE_ENGINE_ERROR;
+    }
+    field_engine_from_mont(T0, SX);
     read_number(ecc, T0, x);
     if (y) {
-        field_engine_mul(T1, QY, U0);
-        field_engine_from_mont(T1, T1);
+        field_engine_from_mont(T1, SY);
         read_number(ecc, T1, y);
     }
     return ECC_FE_OK;

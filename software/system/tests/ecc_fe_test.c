@@ -206,6 +206,45 @@ static void test_errors(void)
     fem_force_status(0);
 }
 
+// An engine that executes some commands twice, with nothing wrong in its status:
+// a result is right or an error, never wrong with OK. The rates give from about one
+// repeated command per operation to hundreds.
+static void test_repeated_commands(void)
+{
+    static const uint32_t rates[] = { 1, 4, 64, 1024 }; // of 65536 commands
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t d[32], good[64], out[64], shared[32], z[32];
+    unsigned long errors = 0, right = 0;
+
+    for (int c = 0; c < 2; c++) {
+        for (int r = 0; r < 4; r++) {
+            for (int i = 0; i < 25; i++) {
+                setup(configs[c][0], configs[c][1]);
+                memset(d, 0, sizeof(d));
+                d[0] = (uint8_t)i;
+                d[31] = 7;
+                CHECK(ecc_fe_public_key(&ecc, d, good) == ECC_FE_OK, "key");
+                CHECK(ecc_fe_ecdh(&ecc, d, good, z) == ECC_FE_OK, "ECDH");
+
+                fem_repeat_commands(rates[r], 1000u + (uint32_t)i);
+                int result = ecc_fe_public_key(&ecc, d, out);
+                CHECK(result == ECC_FE_OK ? !memcmp(out, good, 64)
+                                          : result == ECC_FE_ENGINE_ERROR && all_zero(out, 64),
+                      "rate %u, key %d: wrong public key, result %d", (unsigned)rates[r], i, result);
+                errors += result != ECC_FE_OK;
+                right += result == ECC_FE_OK;
+
+                fem_repeat_commands(rates[r], 9000u + (uint32_t)i);
+                result = ecc_fe_ecdh(&ecc, d, good, shared);
+                CHECK(result == ECC_FE_OK ? !memcmp(shared, z, 32) : all_zero(shared, 32),
+                      "rate %u, key %d: wrong shared secret, result %d", (unsigned)rates[r], i, result);
+                fem_repeat_commands(0, 0);
+            }
+        }
+    }
+    CHECK(errors > 100 && right > 20, "the injection had no effect: %lu errors, %lu right", errors, right);
+}
+
 static void report(const char *name, run_t run)
 {
     const uint64_t *c = run.stats.commands;
@@ -277,5 +316,6 @@ int main(int argc, char **argv)
         CHECK(fem_stats()->undefined == 0, "unpredictable operations");
     }
     test_errors();
+    test_repeated_commands();
     return test_report("ecc_fe_test");
 }

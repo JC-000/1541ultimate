@@ -23,6 +23,9 @@ static struct {
     unsigned smax;              // words per operand - 1
     int      zf;
     uint32_t forced_status;
+    uint32_t repeat_rate;       // of 65536 commands
+    uint32_t repeat_random;
+    uint64_t repeats;
     // timing
     unsigned cost_command, cost_access;
     uint64_t cpu_time, engine_free, engine_idle;
@@ -69,6 +72,18 @@ void fem_set_cpu_cost(unsigned command_store, unsigned other_access)
 uint64_t fem_elapsed_cycles(void)
 {
     return (m.cpu_time > m.engine_idle) ? m.cpu_time : m.engine_idle;
+}
+
+void fem_repeat_commands(uint32_t per_65536, uint32_t seed)
+{
+    m.repeat_rate = per_65536;
+    m.repeat_random = seed;
+    m.repeats = 0;
+}
+
+uint64_t fem_repeats(void)
+{
+    return m.repeats;
 }
 
 void fem_force_status(uint32_t status)
@@ -225,6 +240,13 @@ static unsigned execute(uint32_t command)
 static void issue_command(uint32_t command)
 {
     unsigned steps = execute(command);
+    if (m.repeat_rate) {
+        m.repeat_random = m.repeat_random * 1664525u + 1013904223u;
+        if ((m.repeat_random >> 16) < m.repeat_rate) {
+            execute(command);
+            m.repeats++;
+        }
+    }
 
     // The store waits while four commands are in the FIFO
     uint64_t oldest = m.pop_time[m.pop_index];
