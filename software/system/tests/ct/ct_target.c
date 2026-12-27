@@ -17,7 +17,7 @@ int ct_enable(void)
 
 int ct_select(int curve)
 {
-    static const ecc_fe_curve_t *const curves[] = { &ecc_fe_p256 };
+    static const ecc_fe_curve_t *const curves[] = { &ecc_fe_p256, &ecc_fe_p384 };
 
     if (curve >= (int)(sizeof(curves) / sizeof(curves[0]))) {
         return 1;

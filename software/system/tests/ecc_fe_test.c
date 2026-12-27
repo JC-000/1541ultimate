@@ -12,12 +12,20 @@
 
 static ecc_fe_t ecc;
 static field_engine_t fe;
+static const ecc_fe_curve_t *curve = &ecc_fe_p256;
+#define BYTES (curve->bytes)
 
 static void setup(int word_bits, int stride_bits)
 {
     fem_init(word_bits, stride_bits);
     CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK, "enable");
-    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+    ecc_fe_init(&ecc, &fe, curve);
+}
+
+static void use_curve(const ecc_fe_curve_t *c)
+{
+    curve = c;
+    ecc_fe_init(&ecc, &fe, curve);
 }
 
 static int all_zero(const uint8_t *p, size_t n)
@@ -43,54 +51,59 @@ static int registers_clear(void)
 static unsigned long run_file(const char *name)
 {
     FILE *f = open_vectors(name);
-    static char text[1024];
+    static char text[2048];
     unsigned long line = 0, cases = 0;
 
+    use_curve(&ecc_fe_p256);
     while (fgets(text, sizeof(text), f)) {
-        char kind[8], a[6][100];
+        char kind[8], a[6][200];
         int expected;
-        uint8_t d[32], point[64], z[32], out[64], hash[64], r[32], s[32];
+        uint8_t d[48], point[96], z[48], out[96], hash[64], r[48], s[48];
 
         line++;
         if (text[0] == '#') {
             continue;
         }
-        int n = sscanf(text, "%7s %d %99s %99s %99s %99s %99s", kind, &expected, a[0], a[1], a[2], a[3], a[4]);
+        if (!strncmp(text, "CURVE ", 6)) {
+            use_curve(strncmp(text + 6, "P-384", 5) ? &ecc_fe_p256 : &ecc_fe_p384);
+            continue;
+        }
+        int n = sscanf(text, "%7s %d %199s %199s %199s %199s %199s", kind, &expected, a[0], a[1], a[2], a[3], a[4]);
         cases++;
         if (!strcmp(kind, "KEY") && n == 5) {
-            hex_to_bytes(a[0], d, 32);
-            hex_to_bytes(a[1], point, 32);
-            hex_to_bytes(a[2], point + 32, 32);
+            hex_to_bytes(a[0], d, BYTES);
+            hex_to_bytes(a[1], point, BYTES);
+            hex_to_bytes(a[2], point + BYTES, BYTES);
             memset(out, 0xAA, sizeof(out));
             int result = ecc_fe_public_key(&ecc, d, out);
             CHECK(result == expected, "%s:%lu: public key result %d", name, line, result);
-            CHECK(!memcmp(out, point, 64), "%s:%lu: public key", name, line);
+            CHECK(!memcmp(out, point, 2 * BYTES), "%s:%lu: public key", name, line);
             if (expected == ECC_FE_OK) {
                 CHECK(registers_clear(), "%s:%lu: registers not wiped", name, line);
                 CHECK(ecc_fe_validate_public_key(&ecc, out) == ECC_FE_OK, "%s:%lu: own key", name, line);
             }
         } else if (!strcmp(kind, "PUB") && n == 4) {
-            hex_to_bytes(a[0], point, 32);
-            hex_to_bytes(a[1], point + 32, 32);
+            hex_to_bytes(a[0], point, BYTES);
+            hex_to_bytes(a[1], point + BYTES, BYTES);
             int result = ecc_fe_validate_public_key(&ecc, point);
             CHECK(result == expected, "%s:%lu: validation result %d", name, line, result);
         } else if (!strcmp(kind, "DH") && n == 6) {
-            hex_to_bytes(a[0], d, 32);
-            hex_to_bytes(a[1], point, 32);
-            hex_to_bytes(a[2], point + 32, 32);
-            hex_to_bytes(a[3], z, 32);
+            hex_to_bytes(a[0], d, BYTES);
+            hex_to_bytes(a[1], point, BYTES);
+            hex_to_bytes(a[2], point + BYTES, BYTES);
+            hex_to_bytes(a[3], z, BYTES);
             memset(out, 0xAA, sizeof(out));
             int result = ecc_fe_ecdh(&ecc, d, point, out);
             CHECK(result == expected, "%s:%lu: ECDH result %d", name, line, result);
-            CHECK(!memcmp(out, z, 32), "%s:%lu: shared secret", name, line);
+            CHECK(!memcmp(out, z, BYTES), "%s:%lu: shared secret", name, line);
         } else if (!strcmp(kind, "VER") && n == 7) {
             size_t length = strcmp(a[2], "-") ? strlen(a[2]) / 2 : 0;
             CHECK(length <= sizeof(hash), "%s:%lu: hash too long", name, line);
-            hex_to_bytes(a[0], point, 32);
-            hex_to_bytes(a[1], point + 32, 32);
+            hex_to_bytes(a[0], point, BYTES);
+            hex_to_bytes(a[1], point + BYTES, BYTES);
             hex_to_bytes(a[2], hash, length);
-            hex_to_bytes(a[3], r, 32);
-            hex_to_bytes(a[4], s, 32);
+            hex_to_bytes(a[3], r, BYTES);
+            hex_to_bytes(a[4], s, BYTES);
             int result = ecc_fe_ecdsa_verify(&ecc, point, hash, length, r, s);
             CHECK(result == expected, "%s:%lu: verify result %d, not %d", name, line, result, expected);
         } else {
@@ -118,7 +131,7 @@ typedef struct {
 
 static run_t measure_ecdh(const uint8_t *d, const uint8_t *peer)
 {
-    uint8_t out[32];
+    uint8_t out[48];
     run_t run;
     fem_stats_clear();
     CHECK(ecc_fe_ecdh(&ecc, d, peer, out) == ECC_FE_OK, "ECDH");
@@ -130,26 +143,26 @@ static run_t measure_ecdh(const uint8_t *d, const uint8_t *peer)
 // The engine accesses with a private key must be the same for every key
 static void test_constant_trace(void)
 {
-    uint8_t d[32], peer[64], other[64];
+    uint8_t d[48], peer[96], other[96];
     uint32_t state = 7;
 
     memset(d, 0, sizeof(d));
-    d[31] = 1;
+    d[BYTES - 1] = 1;
     CHECK(ecc_fe_public_key(&ecc, d, peer) == ECC_FE_OK, "key"); // also prepares the field
-    d[31] = 2;
+    d[BYTES - 1] = 2;
     CHECK(ecc_fe_public_key(&ecc, d, other) == ECC_FE_OK, "key");
 
     memset(d, 0, sizeof(d));
-    d[31] = 1;
+    d[BYTES - 1] = 1;
     run_t reference = measure_ecdh(d, peer);
     int data_differs = 0;
     for (int i = 0; i < 40; i++) {
         switch (i) {
-        case 0:  memcpy(d, ecc_fe_p256.n, 32); d[31] -= 1; break; // n - 1
-        case 1:  memset(d, 0, 32); d[0] = 0x80; break;
-        case 2:  memset(d, 0x11, 32); break;
-        case 3:  memset(d, 0xFF, 32); d[0] = 0x7F; break;
-        default: fill(d, 32, &state); d[0] &= 0x7F; d[31] |= 1; break;
+        case 0:  memcpy(d, curve->n, BYTES); d[BYTES - 1] -= 1; break; // n - 1
+        case 1:  memset(d, 0, BYTES); d[0] = 0x80; break;
+        case 2:  memset(d, 0x11, BYTES); break;
+        case 3:  memset(d, 0xFF, BYTES); d[0] = 0x7F; break;
+        default: fill(d, BYTES, &state); d[0] &= 0x7F; d[BYTES - 1] |= 1; break;
         }
         run_t run = measure_ecdh(d, (i & 1) ? other : peer); // the peer key is public
         CHECK(run.stats.trace_length == reference.stats.trace_length &&
@@ -161,13 +174,13 @@ static void test_constant_trace(void)
     CHECK(data_differs == 40, "the data written should differ");
 
     // and for key generation
-    uint8_t out[64];
-    d[31] = 5;
+    uint8_t out[96];
+    d[BYTES - 1] = 5;
     fem_stats_clear();
     CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
     uint64_t hash = fem_stats()->trace_hash;
     for (int i = 0; i < 10; i++) {
-        fill(d, 32, &state);
+        fill(d, BYTES, &state);
         d[0] &= 0x7F;
         fem_stats_clear();
         CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
@@ -213,7 +226,7 @@ static void test_repeated_commands(void)
 {
     static const uint32_t rates[] = { 1, 4, 64, 1024 }; // of 65536 commands
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
-    uint8_t d[32], good[64], out[64], shared[32], z[32];
+    uint8_t d[48], good[96], out[96], shared[48], z[48];
     unsigned long errors = 0, right = 0;
 
     for (int c = 0; c < 2; c++) {
@@ -222,21 +235,21 @@ static void test_repeated_commands(void)
                 setup(configs[c][0], configs[c][1]);
                 memset(d, 0, sizeof(d));
                 d[0] = (uint8_t)i;
-                d[31] = 7;
+                d[BYTES - 1] = 7;
                 CHECK(ecc_fe_public_key(&ecc, d, good) == ECC_FE_OK, "key");
                 CHECK(ecc_fe_ecdh(&ecc, d, good, z) == ECC_FE_OK, "ECDH");
 
                 fem_repeat_commands(rates[r], 1000u + (uint32_t)i);
                 int result = ecc_fe_public_key(&ecc, d, out);
-                CHECK(result == ECC_FE_OK ? !memcmp(out, good, 64)
-                                          : result == ECC_FE_ENGINE_ERROR && all_zero(out, 64),
+                CHECK(result == ECC_FE_OK ? !memcmp(out, good, 2 * BYTES)
+                                          : result == ECC_FE_ENGINE_ERROR && all_zero(out, 2 * BYTES),
                       "rate %u, key %d: wrong public key, result %d", (unsigned)rates[r], i, result);
                 errors += result != ECC_FE_OK;
                 right += result == ECC_FE_OK;
 
                 fem_repeat_commands(rates[r], 9000u + (uint32_t)i);
                 result = ecc_fe_ecdh(&ecc, d, good, shared);
-                CHECK(result == ECC_FE_OK ? !memcmp(shared, z, 32) : all_zero(shared, 32),
+                CHECK(result == ECC_FE_OK ? !memcmp(shared, z, BYTES) : all_zero(shared, BYTES),
                       "rate %u, key %d: wrong shared secret, result %d", (unsigned)rates[r], i, result);
                 fem_repeat_commands(0, 0);
             }
@@ -325,6 +338,25 @@ static void test_constants_recomputed(void)
     }
 }
 
+// Registers of 256 bits (a build of the engine with narrow ones) are too small
+// for P-384: it is unavailable there, and P-256 works
+static void test_narrow_engine(void)
+{
+    uint8_t d[48] = { 0 }, out[96];
+
+    curve = &ecc_fe_p256;
+    setup(16, 4);
+    d[31] = 1;
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "P-256 on a narrow engine");
+    use_curve(&ecc_fe_p384);
+    d[31] = 0;
+    d[47] = 1;
+    fem_stats_clear();
+    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_UNAVAILABLE && all_zero(out, 96), "P-384 on a narrow engine");
+    CHECK(fem_stats()->trace_length == 0, "access");
+    use_curve(&ecc_fe_p256);
+}
+
 static void report(const char *name, run_t run)
 {
     const uint64_t *c = run.stats.commands;
@@ -340,23 +372,23 @@ static void report(const char *name, run_t run)
 // CPU to issue a command and 6 per data access, and nothing for its other work.
 static void report_cost(void)
 {
-    uint8_t d[32], e[32], peer[64], out[64], hash[32], r[32], s[32];
+    uint8_t d[48], e[48], peer[96], out[96], hash[48], r[48], s[48];
     uint32_t state = 99;
     run_t run;
 
-    fill(d, 32, &state);
+    fill(d, BYTES, &state);
     d[0] &= 0x7F;
-    fill(e, 32, &state);
+    fill(e, BYTES, &state);
     e[0] &= 0x7F;
-    fill(hash, 32, &state);
-    fill(r, 32, &state);
+    fill(hash, BYTES, &state);
+    fill(r, BYTES, &state);
     r[0] &= 0x7F;
-    fill(s, 32, &state);
+    fill(s, BYTES, &state);
     s[0] &= 0x7F;
     CHECK(ecc_fe_public_key(&ecc, e, peer) == ECC_FE_OK, "key");
-    ecc_fe_ecdsa_verify(&ecc, peer, hash, 32, r, s); // prepares the second modulus
+    ecc_fe_ecdsa_verify(&ecc, peer, hash, BYTES, r, s); // prepares the second modulus
 
-    printf("P-256, %d bit words:\n", fe.word_bits);
+    printf("P-%d, %d bit words:\n", 8 * BYTES, fe.word_bits);
     fem_stats_clear();
     CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "key");
     run.stats = *fem_stats();
@@ -364,11 +396,11 @@ static void report_cost(void)
     report("public key", run);
     report("ECDH", measure_ecdh(d, peer));
     fem_stats_clear();
-    CHECK(ecc_fe_ecdsa_verify(&ecc, peer, hash, 32, r, s) == ECC_FE_BAD_SIGNATURE, "verify");
+    CHECK(ecc_fe_ecdsa_verify(&ecc, peer, hash, BYTES, r, s) == ECC_FE_BAD_SIGNATURE, "verify");
     run.stats = *fem_stats();
     run.elapsed = fem_elapsed_cycles();
     report("ECDSA verify", run);
-    ecc_fe_init(&ecc, &fe, &ecc_fe_p256);
+    ecc_fe_init(&ecc, &fe, curve);
     fem_stats_clear();
     CHECK(ecc_fe_validate_public_key(&ecc, peer) == ECC_FE_OK, "validate");
     run.stats = *fem_stats();
@@ -379,6 +411,7 @@ static void report_cost(void)
 int main(int argc, char **argv)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const ecc_fe_curve_t *const curves[] = { &ecc_fe_p256, &ecc_fe_p384 };
 
     if (argc < 2) {
         printf("usage: %s vectors...\n", argv[0]);
@@ -391,14 +424,23 @@ int main(int argc, char **argv)
             cases += run_file(argv[a]);
         }
         printf("%d bit words: %lu cases\n", configs[i][0], cases);
-        test_constant_trace();
-        report_cost();
+        for (int c = 0; c < 2; c++) {
+            use_curve(curves[c]);
+            test_constant_trace();
+            report_cost();
+        }
         CHECK(fem_stats()->undefined == 0, "unpredictable operations");
     }
+    curve = &ecc_fe_p256;
     test_errors();
-    test_repeated_commands();
+    for (int c = 0; c < 2; c++) {
+        curve = curves[c];
+        test_repeated_commands();
+    }
+    curve = &ecc_fe_p256;
     test_enable();
     test_sticky_fault();
     test_constants_recomputed();
+    test_narrow_engine();
     return test_report("ecc_fe_test");
 }

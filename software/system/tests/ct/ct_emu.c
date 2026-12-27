@@ -307,7 +307,7 @@ typedef struct {
 
 int main(int argc, char **argv)
 {
-    static const curve_t curves[] = { { "P-256", 32, 64 } };
+    static const curve_t curves[] = { { "P-256", 32, 64 }, { "P-384", 48, 96 } };
     int failures = 0;
 
     if (argc != 5) {
