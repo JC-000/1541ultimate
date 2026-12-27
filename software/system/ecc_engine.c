@@ -3,7 +3,7 @@
  *
  * See ecc_engine.h. P-256 stands for the short Weierstrass curves: one public key
  * (a fixed scalar multiplication), one ECDH and one signature that must verify and
- * one that must not (an engine whose zero flag is stuck would pass the others).
+ * one that must not: verification has to be able to say no.
  */
 #include <string.h>
 #include "ecc_engine.h"
