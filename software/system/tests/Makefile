@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 
-.PHONY: all test cosim clean
+.PHONY: all test cosim clean psa-test
 all: test
 
 output/heap_track_test: heap_track_test.c heap_track_test_rtos.h ../heap_track.c
@@ -32,6 +32,19 @@ test: output/heap_track_test output/field_engine_model_test output/field_engine_
 	./output/field_engine_model_test
 	./output/field_engine_test
 	./output/ecc_fe_test ecc_fe_vectors.txt output/ecc_fe_random_vectors.txt
+
+# PSA driver for Mbed TLS 4.1. Needs the headers of TF-PSA-Crypto 1.1, not the library:
+#   make psa-test TF_PSA_CRYPTO=/path/to/tf-psa-crypto
+TF_PSA_CRYPTO ?=
+PSA_INCLUDES = -isystem $(TF_PSA_CRYPTO)/include -isystem $(TF_PSA_CRYPTO)/drivers/builtin/include
+
+output/ecc_psa_driver_test: ecc_psa_driver_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_psa_driver.c ../ecc_psa_driver.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+	@test -n "$(TF_PSA_CRYPTO)" || { echo "set TF_PSA_CRYPTO"; exit 1; }
+	mkdir -p output
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) ecc_psa_driver_test.c field_engine_model.c ../ecc_psa_driver.c ../ecc_fe.c ../field_engine.c -o $@
+
+psa-test: output/ecc_psa_driver_test
+	./output/ecc_psa_driver_test ecc_fe_vectors.txt
 
 # Model of the field engine against its VHDL; needs GHDL
 cosim:
