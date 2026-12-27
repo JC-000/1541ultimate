@@ -2,8 +2,8 @@
  * ecc_fe.h
  *
  * Elliptic curve operations on the field engine (field_engine.h), for short
- * Weierstrass curves y^2 = x^3 - 3x + b with cofactor 1. P-256 is provided; P-384
- * needs its parameters only. It depends on no crypto library.
+ * Weierstrass curves y^2 = x^3 - 3x + b with cofactor 1: P-256 and P-384. It depends
+ * on no crypto library.
  *
  * All numbers are big endian byte arrays of curve->bytes; a public key is X
  * followed by Y (2 * curve->bytes). The point at infinity has no such form.
@@ -39,6 +39,7 @@ typedef struct {
 } ecc_fe_curve_t;
 
 extern const ecc_fe_curve_t ecc_fe_p256;
+extern const ecc_fe_curve_t ecc_fe_p384;
 
 // Working memory and cached constants; about 5 KB, do not put it on a small stack
 typedef struct {
@@ -52,7 +53,7 @@ typedef struct {
 
 typedef enum {
     ECC_FE_OK = 0,
-    ECC_FE_UNAVAILABLE = -1,     // no field engine, or not enabled
+    ECC_FE_UNAVAILABLE = -1,     // no field engine, not enabled, or too narrow for the curve
     ECC_FE_BAD_PUBLIC_KEY = -2,  // coordinate >= p, or not on the curve
     ECC_FE_BAD_PRIVATE_KEY = -3, // not in 1 .. n-1
     ECC_FE_BAD_SIGNATURE = -4,
