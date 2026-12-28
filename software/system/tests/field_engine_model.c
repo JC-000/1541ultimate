@@ -37,7 +37,24 @@ static struct {
     uint64_t pop_time[FIFO_DEPTH];
     unsigned pop_index;
     fem_stats_t stats;
-} m;
+} m, saved;
+
+static uint32_t hit;
+
+uint32_t fem_hit(void)
+{
+    return hit;
+}
+
+void fem_save(void)
+{
+    saved = m;
+}
+
+void fem_restore(void)
+{
+    m = saved;
+}
 
 void fem_stats_clear(void)
 {
@@ -292,6 +309,7 @@ static void damage_result(uint32_t command)
         d[m.stuck_word] = (d[m.stuck_word] & ~(1u << m.stuck_bit)) | ((uint32_t)m.stuck_value << m.stuck_bit);
     }
     if (fault_due(FEM_FAULT_RESULT)) {
+        hit = command;
         if (op <= OP_CPY) {
             unsigned bit = m.fault_bit % ((m.smax + 1) * (unsigned)m.w);
             d[bit / (unsigned)m.w] ^= 1u << (bit % (unsigned)m.w);
@@ -307,10 +325,12 @@ static void issue_command(uint32_t command)
     m.stats.own_source += own;
     unsigned steps;
     if (fault_due(FEM_FAULT_LOSE)) {
+        hit = command;
         steps = 1;
     } else {
         steps = execute(command);
         if (own && fault_due(FEM_FAULT_REPEAT)) {
+            hit = command;
             execute(command);
         }
         damage_result(command);
@@ -364,6 +384,7 @@ void field_engine_io_write(uint32_t offset, uint32_t value)
     m.stats.data_writes++;
     hash(&m.stats.data_hash, value);
     if (fault_due(FEM_FAULT_WRITE)) {
+        hit = offset;
         value ^= 1u << (m.fault_bit % (unsigned)m.w);
     }
 
@@ -407,6 +428,7 @@ uint32_t field_engine_io_read(uint32_t offset)
 {
     uint32_t value = read_word(offset);
     if (fault_due(FEM_FAULT_READ)) {
+        hit = offset;
         value ^= 1u << (m.fault_bit % (unsigned)m.w);
     }
     return value;

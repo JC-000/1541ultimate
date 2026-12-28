@@ -562,6 +562,139 @@ static int campaign_ecdh(uint8_t *out, int first_use)
     return ecc_fe_ecdh(&ecc, campaign_d, campaign_peer, out) == ECC_FE_OK;
 }
 
+typedef struct {
+    uint8_t point[96], hash[48], r[48], s[48];
+} signature_t;
+
+// The first valid signature of the curve in a vector file
+static int find_signature(int argc, char **argv, signature_t *sig)
+{
+    static char text[2048];
+
+    for (int i = 1; i < argc; i++) {
+        FILE *f = open_vectors(argv[i]);
+        int ours = curve == &ecc_fe_p256;
+        while (fgets(text, sizeof(text), f)) {
+            char a[5][200];
+            int expected;
+            if (!strncmp(text, "CURVE ", 6)) {
+                ours = strncmp(text + 6, "P-384", 5) ? curve == &ecc_fe_p256 : curve == &ecc_fe_p384;
+            } else if (ours &&
+                       sscanf(text, "VER %d %199s %199s %199s %199s %199s", &expected, a[0], a[1], a[2], a[3], a[4]) == 6 &&
+                       expected == ECC_FE_OK && strlen(a[2]) == 2u * BYTES) {
+                hex_to_bytes(a[0], sig->point, BYTES);
+                hex_to_bytes(a[1], sig->point + BYTES, BYTES);
+                hex_to_bytes(a[2], sig->hash, BYTES);
+                hex_to_bytes(a[3], sig->r, BYTES);
+                hex_to_bytes(a[4], sig->s, BYTES);
+                fclose(f);
+                return 1;
+            }
+        }
+        fclose(f);
+    }
+    return 0;
+}
+
+static ecc_fe_result_t verify(const signature_t *sig)
+{
+    return ecc_fe_ecdsa_verify(&ecc, sig->point, sig->hash, BYTES, sig->r, sig->s);
+}
+
+// Every single fault at every index of one verification, each run started from the
+// engine as a verification of the valid signature left it: stale registers then
+// hold the values that lead to "valid". With first_use the field constants are
+// computed in the run (first 1000 indices).
+static void verify_campaign(const char *name, const signature_t *good, const signature_t *sig, int first_use,
+                            int word_bits)
+{
+    static const char *const names[] = { "", "repeat", "lose", "result", "read", "write" };
+    const ecc_fe_result_t expected = sig == good ? ECC_FE_OK : ECC_FE_BAD_SIGNATURE;
+    unsigned long total = 0, accepted = 0, rejected = 0, errors = 0, dangerous = 0;
+
+    fe.fault = 0;
+    CHECK(verify(good) == ECC_FE_OK, "%s: valid signature", name);
+    fem_save();
+    ecc.have_p = ecc.have_n = !first_use;
+    fem_stats_clear();
+    CHECK(verify(sig) == expected, "%s: without a fault", name);
+    const fem_stats_t stats = *fem_stats();
+    uint64_t commands = 0;
+    for (int i = 0; i < FEM_OPS; i++) {
+        commands += stats.commands[i];
+    }
+
+    for (int kind = FEM_FAULT_REPEAT; kind <= FEM_FAULT_WRITE; kind++) {
+        uint64_t count = kind == FEM_FAULT_REPEAT ? stats.own_source :
+                         kind == FEM_FAULT_READ ? stats.data_reads :
+                         kind == FEM_FAULT_WRITE ? stats.data_writes : commands;
+        if (first_use && count > 1000) {
+            count = 1000;
+        }
+        const int passes = kind == FEM_FAULT_READ ? 2 : 1;
+        unsigned long shown = 0, wrong = 0;
+
+        for (int pass = 0; pass < passes; pass++) {
+            for (uint64_t n = 0; n < count; n++) {
+                uint32_t bit = kind == FEM_FAULT_READ ? (pass ? (uint32_t)word_bits - 3 : 0)
+                                                      : (uint32_t)(7 * n + 3) % (uint32_t)word_bits;
+                fem_restore();
+                fe.fault = 0;
+                ecc.have_p = ecc.have_n = !first_use;
+                fem_fault((fem_fault_t)kind, n, bit);
+                ecc_fe_result_t result = verify(sig);
+                fem_fault(FEM_FAULT_NONE, 0, 0);
+                total++;
+                accepted += result == ECC_FE_OK;
+                rejected += result == ECC_FE_BAD_SIGNATURE;
+                errors += result != ECC_FE_OK && result != ECC_FE_BAD_SIGNATURE;
+                if (result == ECC_FE_OK && expected != ECC_FE_OK) {
+                    dangerous++;
+                    wrong++;
+                    if (shown++ < 20) {
+                        printf("  %s: ACCEPTED: %s at index %llu, bit %u, hit 0x%08x\n", name, names[kind],
+                               (unsigned long long)n, (unsigned)bit, (unsigned)fem_hit());
+                    }
+                }
+            }
+        }
+        if (wrong) {
+            printf("  %s: %s: %lu accepted of %llu\n", name, names[kind], wrong, (unsigned long long)count * passes);
+        }
+    }
+    printf("%s: %lu injections, valid %lu, invalid %lu, error %lu, INVALID ACCEPTED %lu (commands %llu, reads %llu, "
+           "writes %llu)\n", name, total, accepted, rejected, errors, dangerous, (unsigned long long)commands,
+           (unsigned long long)stats.data_reads, (unsigned long long)stats.data_writes);
+    fflush(stdout);
+}
+
+// FAULT_CAMPAIGN=verify-P-256 or verify-P-384
+static void run_verify_campaign(const char *which, int argc, char **argv)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const char *const cases[] = { "valid", "wrong message", "altered r", "altered s" };
+    signature_t good;
+
+    curve = strcmp(which, "verify-P-384") ? &ecc_fe_p256 : &ecc_fe_p384;
+    CHECK(find_signature(argc, argv, &good), "no valid signature in the vector files");
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        for (int first_use = 0; first_use < 2; first_use++) {
+            for (int k = 0; k < 4; k++) {
+                signature_t sig = good;
+                char name[80];
+                uint8_t *changed = k == 1 ? sig.hash : k == 2 ? sig.r : sig.s;
+                if (k) {
+                    changed[BYTES - 1] ^= 1;
+                }
+                snprintf(name, sizeof(name), "%s w%d %s%s", which, configs[c][0], cases[k],
+                         first_use ? " first use" : "");
+                verify_campaign(name, &good, k ? &sig : &good, first_use, configs[c][0]);
+            }
+        }
+    }
+}
+
 // FAULT_CAMPAIGN=P-256 or P-384
 static void run_campaign(const char *which)
 {
@@ -596,7 +729,11 @@ int main(int argc, char **argv)
         return 2;
     }
     if (getenv("FAULT_CAMPAIGN")) {
-        run_campaign(getenv("FAULT_CAMPAIGN"));
+        if (!strncmp(getenv("FAULT_CAMPAIGN"), "verify-", 7)) {
+            run_verify_campaign(getenv("FAULT_CAMPAIGN"), argc, argv);
+        } else {
+            run_campaign(getenv("FAULT_CAMPAIGN"));
+        }
         return test_report("ecc_fe_test");
     }
     for (int i = 0; i < 2; i++) {

@@ -63,6 +63,14 @@ typedef enum {
 } fem_fault_t;
 void fem_fault(fem_fault_t kind, uint64_t n, uint32_t bit);
 
+// What the last fault of fem_fault() hit: the command word, or the offset of the
+// read or write
+uint32_t fem_hit(void);
+
+// The whole state of the engine, to start several runs from the same one
+void fem_save(void);
+void fem_restore(void);
+
 // Fault injection: bit 'bit' of word 'word' of every result is stuck at 'value'
 // (0 or 1); a negative value ends it. Off after fem_init().
 void fem_stick_bit(int word, int bit, int value);
