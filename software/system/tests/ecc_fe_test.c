@@ -258,6 +258,61 @@ static void test_repeated_commands(void)
     CHECK(errors > 100 && right > 20, "the injection had no effect: %lu errors, %lu right", errors, right);
 }
 
+// Single faults on the way of a result out of the engine: the last commands lost or
+// wrong in one bit, and every read of the last ones. A result is right or an error
+// with a cleared output, never wrong with OK.
+static void test_single_faults(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const fem_fault_t kinds[] = { FEM_FAULT_LOSE, FEM_FAULT_RESULT, FEM_FAULT_READ };
+    uint8_t d[48], peer[96], good[2][96], out[96];
+
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        const uint32_t w = (uint32_t)configs[c][0];
+        for (int i = 0; i < BYTES; i++) {
+            d[i] = (uint8_t)(7 * i + 3);
+        }
+        d[0] &= 0x7F;
+        CHECK(ecc_fe_public_key(&ecc, d, peer) == ECC_FE_OK, "key");
+        for (int dh = 0; dh < 2; dh++) {
+            const size_t length = dh ? BYTES : 2u * BYTES;
+            unsigned long wrong = 0;
+            uint64_t commands = 0;
+
+            fem_stats_clear();
+            CHECK((dh ? ecc_fe_ecdh(&ecc, d, peer, good[dh])
+                      : ecc_fe_public_key(&ecc, d, good[dh])) == ECC_FE_OK, "result");
+            const fem_stats_t stats = *fem_stats();
+            for (int i = 0; i < FEM_OPS; i++) {
+                commands += stats.commands[i];
+            }
+            for (int k = 0; k < 3; k++) {
+                uint64_t last = kinds[k] == FEM_FAULT_READ ? stats.data_reads : commands;
+                for (uint32_t bit = 0; bit < w; bit += w - 3) {
+                    int cached = 0;
+                    for (uint64_t n = last - 48; n < last; n++) {
+                        if (!cached) {
+                            CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "good engine");
+                        }
+                        fem_fault(kinds[k], n, bit);
+                        ecc_fe_result_t result = dh ? ecc_fe_ecdh(&ecc, d, peer, out)
+                                                    : ecc_fe_public_key(&ecc, d, out);
+                        fem_fault(FEM_FAULT_NONE, 0, 0);
+                        cached = result == ECC_FE_OK;
+                        int bad = result == ECC_FE_OK ? memcmp(out, good[dh], length) != 0 : !all_zero(out, length);
+                        CHECK(!bad, "P-%d, fault %d at %llu, bit %u: wrong value, result %d", 8 * BYTES,
+                              (int)kinds[k], (unsigned long long)n, (unsigned)bit, (int)result);
+                        wrong += bad;
+                    }
+                }
+            }
+            printf("P-%d, %d bit words, %s: single faults, %lu wrong\n", 8 * BYTES, configs[c][0],
+                   dh ? "ECDH" : "public key", wrong);
+        }
+    }
+}
+
 static int refused(void)
 {
     uint8_t d[32] = { 0 }, point[64] = { 0 }, out[64], r[32] = { 0 };
@@ -446,6 +501,7 @@ int main(int argc, char **argv)
     for (int c = 0; c < 2; c++) {
         curve = curves[c];
         test_repeated_commands();
+        test_single_faults();
     }
     curve = &ecc_fe_p256;
     test_enable();

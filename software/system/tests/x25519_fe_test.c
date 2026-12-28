@@ -287,6 +287,37 @@ static void test_each_command_repeated(void)
     }
 }
 
+// Single faults on the way of the result out of the engine (the last commands and
+// every read) and of the peer value into it (the writes before the ladder: modulus,
+// u and constants; not the swap words, which the checks do not cover)
+static void test_single_faults(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    fault_case_t f;
+
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        fault_case(&f);
+        const uint32_t w = (uint32_t)configs[c][0];
+        for (int dh = 0; dh < 2; dh++) {
+            uint64_t commands = 0, reads = f.stats[dh].data_reads;
+            for (int i = 0; i < FEM_OPS; i++) {
+                commands += f.stats[dh].commands[i];
+            }
+            unsigned long wrong = 0;
+            for (uint32_t bit = 0; bit < w; bit += w - 3) {
+                wrong += one_fault_each(FEM_FAULT_LOSE, commands - 80, commands, bit, dh, f.d, f.peer, f.good[dh]);
+                wrong += one_fault_each(FEM_FAULT_RESULT, commands - 80, commands, bit, dh, f.d, f.peer, f.good[dh]);
+                wrong += one_fault_each(FEM_FAULT_READ, 0, reads, bit, dh, f.d, f.peer, f.good[dh]);
+                // modulus, m', word count, R^2, u, 121665, 2 * 486662, the number 1
+                wrong += one_fault_each(FEM_FAULT_WRITE, 0, 6 * (256 / w) + 2, bit, dh, f.d, f.peer, f.good[dh]);
+            }
+            printf("%d bit words, %s: single faults, %lu wrong\n", configs[c][0],
+                   dh ? "shared secret" : "public key", wrong);
+        }
+    }
+}
+
 // Field constants computed while the engine was wrong are not kept
 static void test_constants_recomputed(void)
 {
@@ -352,6 +383,7 @@ int main(int argc, char **argv)
     test_errors();
     test_repeated_commands();
     test_each_command_repeated();
+    test_single_faults();
     test_constants_recomputed();
     return test_report("x25519_fe_test");
 }
