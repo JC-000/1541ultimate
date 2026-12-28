@@ -133,7 +133,7 @@ static int first_step_holds(x25519_fe_t *x25519)
     int same = field_engine_is_zero(fe, T0);
     int infinity = field_engine_is_zero(fe, Z2);
     int u_is_zero = field_engine_is_zero(fe, X1);
-    return same & (!infinity | u_is_zero);
+    return same & ((infinity ^ 1) | u_is_zero);
 }
 
 // X2/Z2 = k u(P) and X3/Z3 = (k + 1) u(P) for u(P) in X1. 0 when the first step
