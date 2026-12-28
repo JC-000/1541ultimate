@@ -14,7 +14,7 @@ PATH_SW = ../../../../software
 VPATH   = $(PATH_SW)/system $(PATH_SW)/test/trng_entropy
 
 CC      = gcc
-COPTIONS = -std=c99 -g -O0 -Wall -Wextra -DRUNS_ON_PC \
+COPTIONS = -std=c99 -g -O0 -Wall -Wextra -DRUNS_ON_PC -DTRNG_MBEDTLS_WIPE_HOOK \
            $(addprefix -I, $(VPATH))
 
 SRCS_C  = trng.c trng_mbedtls.c trng_entropy_test.c

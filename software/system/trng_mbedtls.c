@@ -16,15 +16,23 @@
 
 #define CHUNK 32
 
+#ifdef TRNG_MBEDTLS_WIPE_HOOK
+void trng_mbedtls_test_wiped(const void *buffer, size_t length);
+#endif
+
 static const trng_second_source_t *second;
 static trng_second_stats_t stats;
 
 // The words must not stay on the stack
 static void wipe(void *buffer, size_t length)
 {
-    for (volatile uint8_t *p = (volatile uint8_t *)buffer; length; length--) {
-        *p++ = 0;
+    volatile uint8_t *p = (volatile uint8_t *)buffer;
+    for (size_t i = 0; i < length; i++) {
+        p[i] = 0;
     }
+#ifdef TRNG_MBEDTLS_WIPE_HOOK // the host test looks at what was cleared
+    trng_mbedtls_test_wiped(buffer, length);
+#endif
 }
 
 int trng_mbedtls_set_second_source(const trng_second_source_t *source)

@@ -69,6 +69,31 @@ static int all_zero(const uint8_t *p, size_t len)
     return 1;
 }
 
+// ---- the wipes ------------------------------------------------------------------
+// The callback's buffers are on its stack, so they are looked at when it says that
+// it has cleared them.
+static int word_wipes, source_wipes, dirty_wipes;
+static const void *fetch_buffer, *wiped_source_buffer;
+
+void trng_mbedtls_test_wiped(const void *buffer, size_t length)
+{
+    if (!all_zero(buffer, length)) {
+        dirty_wipes++;
+    }
+    if (length == TRNG_SECOND_SOURCE_MAX_BYTES) {
+        source_wipes++;
+        wiped_source_buffer = buffer;
+    } else {
+        word_wipes++;
+    }
+}
+
+static void reset_wipes(void)
+{
+    word_wipes = source_wipes = dirty_wipes = 0;
+    fetch_buffer = wiped_source_buffer = NULL;
+}
+
 // ---- the second source ----------------------------------------------------------
 typedef enum { SRC_GOOD, SRC_CONSTANT, SRC_ECHO, SRC_SILENT_SUCCESS, SRC_BUSY, SRC_TIMEOUT, SRC_ERROR,
         SRC_SHORT, SRC_LONG } src_mode_t;
@@ -92,6 +117,7 @@ static int fake_fetch(uint8_t *buf, size_t len)
 {
     fetch_calls++;
     fetch_bytes += len;
+    fetch_buffer = buf;
     switch (src_mode) {
     case SRC_GOOD:
         for (size_t i = 0; i < len; i++) {
@@ -278,6 +304,30 @@ static void test_second_source(void)
 }
 
 // ---- tests ----------------------------------------------------------------------
+static void test_wipes(void)
+{
+    uint8_t out[128], x[128];
+    trng_second_stats_t d;
+    static const src_mode_t modes[] = { SRC_GOOD, SRC_ERROR, SRC_SHORT };
+
+    CHECK(trng_mbedtls_set_second_source(&fake) == 0);
+    for (int i = 0; i < 3; i++) {
+        reset_source(modes[i]);
+        reset_wipes();
+        run(128, out, x, &d);
+        CHECK(word_wipes == 1 && source_wipes == 1 && dirty_wipes == 0);
+        CHECK(fetch_buffer && (wiped_source_buffer == fetch_buffer));
+    }
+    // a TRNG that dies with words already in the buffer
+    size_t bits;
+    reset_rng(RNG_GOOD);
+    words_left = 100;
+    reset_wipes();
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(word_wipes == 1 && source_wipes == 0 && dirty_wipes == 0);
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+}
+
 static void test_trng_alone(void)
 {
     static const size_t sizes[] = { 1, 31, 32, 33, 64, 128, 130, 512 };
@@ -334,6 +384,7 @@ int main(void)
     test_trng_alone();
     test_trng_fails();
     test_flags();
+    test_wipes();
     test_second_source(); // last: it registers a source
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
