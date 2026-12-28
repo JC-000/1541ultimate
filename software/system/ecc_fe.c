@@ -179,11 +179,21 @@ static void load_point(ecc_fe_t *ecc, int x, uint32_t entry[3][ECC_FE_MAX_LIMBS]
     }
 }
 
-// Loads table[digit] into x, x+1, x+2, reading every entry
-static void select_point(ecc_fe_t *ecc, int x, uint32_t table[ECC_FE_TABLE][3][ECC_FE_MAX_LIMBS], uint32_t digit)
+// Digit i of a big endian number, counted from the top; i is public
+static uint32_t digit4(const uint8_t *number, int i)
+{
+    return (number[i / 2] >> ((i & 1) ? 0 : 4)) & 15u;
+}
+
+// Loads table[d], for digit i = d of the secret number, into x, x+1, x+2, reading
+// every entry. The digit is read here, after the last call that could make the
+// compiler store it on the stack.
+static void select_point(ecc_fe_t *ecc, int x, uint32_t table[ECC_FE_TABLE][3][ECC_FE_MAX_LIMBS],
+                         const uint8_t *number, int digit_index)
 {
     uint32_t point[3][ECC_FE_MAX_LIMBS];
     memset(point, 0, sizeof(point));
+    uint32_t digit = digit4(number, digit_index);
     for (uint32_t i = 0; i < ECC_FE_TABLE; i++) {
         uint32_t mask = equal_mask(i, digit);
         for (int c = 0; c < 3; c++) {
@@ -216,12 +226,6 @@ static void build_table(ecc_fe_t *ecc, uint32_t table[ECC_FE_TABLE][3][ECC_FE_MA
         RUN(point_add);
         store_point(ecc, table[i], QX);
     }
-}
-
-// Digit i of a big endian number, counted from the top; i is public
-static uint32_t digit4(const uint8_t *number, int i)
-{
-    return (number[i / 2] >> ((i & 1) ? 0 : 4)) & 15u;
 }
 
 // Selects a modulus, computing its constants the first time
@@ -340,9 +344,8 @@ static int multiply_secret(ecc_fe_t *ecc, const uint8_t *scalar)
             RUN(point_double);
         }
         bad |= (uint32_t)field_engine_is_zero(ecc->fe, QZ) ^ (equal_mask(seen, 0) & 1u);
-        uint32_t digit = digit4(scalar, i);
-        seen |= digit;
-        select_point(ecc, SX, ecc->table[0], digit);
+        select_point(ecc, SX, ecc->table[0], scalar, i);
+        seen |= digit4(scalar, i);
         RUN(point_add);
     }
     return !bad;
