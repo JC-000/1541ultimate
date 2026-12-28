@@ -320,6 +320,28 @@ static void test_single_faults(void)
     }
 }
 
+// The start of the ladder, which its relation does not cover: every command up to
+// past the first step lost, and every bit of the writes up to past the first swap word
+static void test_first_step_faults(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    fault_case_t f;
+
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        fault_case(&f);
+        const uint32_t w = (uint32_t)configs[c][0];
+        for (int dh = 0; dh < 2; dh++) {
+            unsigned long wrong = one_fault_each(FEM_FAULT_LOSE, 0, 80, 0, dh, f.d, f.peer, f.good[dh]);
+            for (uint32_t bit = 0; bit < w; bit++) {
+                wrong += one_fault_each(FEM_FAULT_WRITE, 0, 8 * (256 / w) + 8, bit, dh, f.d, f.peer, f.good[dh]);
+            }
+            printf("%d bit words, %s: faults at the start of the ladder, %lu wrong\n", configs[c][0],
+                   dh ? "shared secret" : "public key", wrong);
+        }
+    }
+}
+
 // Field constants computed while the engine was wrong are not kept
 static void test_constants_recomputed(void)
 {
@@ -423,6 +445,7 @@ int main(int argc, char **argv)
     test_repeated_commands();
     test_each_command_repeated();
     test_single_faults();
+    test_first_step_faults();
     test_constants_recomputed();
     return test_report("x25519_fe_test");
 }
