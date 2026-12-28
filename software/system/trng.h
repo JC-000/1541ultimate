@@ -8,7 +8,6 @@
 #ifndef TRNG_H
 #define TRNG_H
 
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -36,13 +35,21 @@ typedef enum {
 // is a single instruction, two tasks never get the same word.
 uint32_t trng_read_seed(void);
 
-// Whether the FPGA has the TRNG: any read of the CSR other than zero says so, a failed TRNG
-// included; only zero through a whole search says there is none. The first call searches and
-// later calls give the same answer. All callers have to be on one task.
-bool trng_present(void);
-
 // Fills the buffer. When the result is not TRNG_OK, the buffer is cleared.
 trng_result_t trng_read(void *buffer, size_t length);
+
+// 1: this CPU has a TRNG, 0: it has none. This says nothing about the health of the
+// noise source: a broken one is present, and trng_read() reports the failure.
+// Any value other than zero read from the CSR, here or in trng_read(), proves a
+// TRNG; a full search that read only zeros means there is none. The first of the two
+// is kept until reset.
+// Any task may call this at any time; it takes no lock and does not wait for
+// another task. While no answer is kept it reads the CSR until it knows: once on a
+// CPU with a TRNG, apart from start up, and 65,536 times on one without (at least
+// 2.6 ms at 100 MHz and 5.2 ms at 50 MHz). Call it at start-up to get that over
+// with. It takes the CSR's word if there is one and throws it away.
+// Only for the rvlite CPU: other CPUs do not have this CSR.
+int trng_present(void);
 
 #ifdef __cplusplus
 }
