@@ -10,8 +10,12 @@
  */
 #include "engine_detect.h"
 
-#if (ENGINE_DETECT == ENGINE_DETECT_TRNG) && !defined(__riscv) && !defined(RUNS_ON_PC)
-#error "ENGINE_DETECT_TRNG needs the RiscV CPU"
+#if (ENGINE_DETECT < ENGINE_DETECT_NEVER) || (ENGINE_DETECT > ENGINE_DETECT_ALWAYS)
+#error "ENGINE_DETECT must be 0 (never), 1 (TRNG), 2 (core version) or 3 (always)"
+#endif
+// The Nios II (U64, U64 Elite) has neither TRNG nor engine
+#if (ENGINE_DETECT != ENGINE_DETECT_NEVER) && !defined(__riscv) && !defined(RUNS_ON_PC)
+#error "Any ENGINE_DETECT method other than NEVER needs the RiscV CPU"
 #endif
 #if ENGINE_DETECT == ENGINE_DETECT_CORE_VERSION
 #ifndef ENGINE_MIN_CORE_VERSION

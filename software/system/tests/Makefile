@@ -47,6 +47,7 @@ test: output/heap_track_test output/field_engine_model_test output/field_engine_
 	./output/ecc_fe_test ecc_fe_vectors.txt output/ecc_fe_random_vectors.txt
 	for n in $(TRNG_PRESENT_CASES); do ./output/trng_present_test $$n || exit 1; done
 	for t in $(ENGINE_DETECT_TESTS); do ./$$t || exit 1; done
+	CC="$(CC)" sh engine_detect_guard_test.sh
 
 # Model of the field engine against its VHDL; needs GHDL
 cosim:

@@ -17,6 +17,10 @@
  *                                separates the two kinds of core yet.
  * ENGINE_DETECT_ALWAYS           the builder knows that the core has the engine
  *
+ * Every method but NEVER is refused on a CPU other than the RiscV one. Which core
+ * version has the engine differs per product, and some RiscV products (U2+, U2) have
+ * no engine at any version: the choice belongs in each product's Makefile.
+ *
  * A positive answer only permits the known answer test of the engine; it does not
  * say that the engine computes correctly. The intended call is
  *     ecc_engine_enable(&fe, engine_available(), &work);
