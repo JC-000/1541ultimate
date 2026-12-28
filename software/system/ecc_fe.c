@@ -311,18 +311,30 @@ static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_ke
     return ECC_FE_OK;
 }
 
-// Q = scalar * S, in constant time
-static void multiply_secret(ecc_fe_t *ecc, const uint8_t *scalar)
+// Q = scalar * S, in constant time, for a scalar in 1 .. n-1. Q is at infinity
+// exactly while all digits so far are zero, as the number they make is below n. A
+// command lost in an addition with a point at infinity can leave Q there, or at a
+// point off the curve which the doublings take there, and the check of the result
+// cannot see that: the multiple of the remaining digits is on the curve. So this is
+// compared before every addition (the last one is covered by affine_result()). 0
+// when it did not hold.
+static int multiply_secret(ecc_fe_t *ecc, const uint8_t *scalar)
 {
+    uint32_t seen = 0, bad = 0;
+
     build_table(ecc, ecc->table[0]);
     set_infinity(QX);
     for (int i = 0; i < 2 * ecc->curve->bytes; i++) {
         for (int k = 0; k < 4; k++) {
             RUN(point_double);
         }
-        select_point(ecc, SX, ecc->table[0], digit4(scalar, i));
+        bad |= (uint32_t)field_engine_is_zero(ecc->fe, QZ) ^ (equal_mask(seen, 0) & 1u);
+        uint32_t digit = digit4(scalar, i);
+        seen |= digit;
+        select_point(ecc, SX, ecc->table[0], digit);
         RUN(point_add);
     }
+    return !bad;
 }
 
 // Whether 'number', converted into Montgomery form again, is what reg holds. For a
@@ -422,8 +434,7 @@ static __attribute__((noinline)) ecc_fe_result_t scalar_multiply(ecc_fe_t *ecc, 
             }
         }
         if (result == ECC_FE_OK) {
-            multiply_secret(ecc, private_key);
-            result = affine_result(ecc, out_x, out_y);
+            result = multiply_secret(ecc, private_key) ? affine_result(ecc, out_x, out_y) : ECC_FE_ENGINE_ERROR;
         }
         if (field_engine_wipe(ecc->fe) != FIELD_ENGINE_OK) {
             result = ECC_FE_ENGINE_ERROR;
