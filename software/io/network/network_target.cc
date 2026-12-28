@@ -819,6 +819,8 @@ static int draw_random(uint8_t *buf, uint16_t len)
     }
     // DECISION POINT: the TRNG is there and has failed. The request is refused, although the module
     // might still serve it. To serve it from the module instead: return module_random(buf, len);
+    // The callback in trng_mbedtls.c and the TLS port's entropy_source() make the same choice;
+    // change them together.
     return 87;
 }
 #else
