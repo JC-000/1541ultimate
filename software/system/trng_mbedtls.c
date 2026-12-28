@@ -61,27 +61,24 @@ static void mix_second_source(uint8_t *output, size_t output_size)
         stats.absent++;
         return;
     }
-    for (size_t done = 0; done < output_size; done += sizeof(bytes)) {
-        size_t n = (output_size - done < sizeof(bytes)) ? output_size - done : sizeof(bytes);
-        // Zeros change nothing, should a source claim bytes it did not write
-        memset(bytes, 0, sizeof(bytes));
-        int got = source->fetch(bytes, n);
-        if (got != (int)n) {
-            // One wait is enough: the rest is not asked for
-            if (got < 0) {
-                stats.failed++;
-            } else {
-                stats.short_read++;
-            }
-            wipe(bytes, sizeof(bytes));
-            return;
-        }
+    // One fetch per callback, so that the callback waits for the source once at most.
+    // Output past what one fetch gives is the TRNG's alone; the library asks for no
+    // more than that.
+    size_t n = (output_size < sizeof(bytes)) ? output_size : sizeof(bytes);
+    // Zeros change nothing, should a source claim bytes it did not write
+    memset(bytes, 0, sizeof(bytes));
+    int got = source->fetch(bytes, n);
+    if (got == (int)n) {
         for (size_t i = 0; i < n; i++) {
-            output[done + i] ^= bytes[i];
+            output[i] ^= bytes[i];
         }
+        stats.mixed++;
+    } else if (got < 0) {
+        stats.failed++;
+    } else {
+        stats.short_read++;
     }
     wipe(bytes, sizeof(bytes));
-    stats.mixed++;
 }
 
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,

@@ -71,7 +71,7 @@ static int all_zero(const uint8_t *p, size_t len)
 
 // ---- the second source ----------------------------------------------------------
 typedef enum { SRC_GOOD, SRC_CONSTANT, SRC_ECHO, SRC_SILENT_SUCCESS, SRC_BUSY, SRC_TIMEOUT, SRC_ERROR,
-        SRC_SHORT, SRC_LONG, SRC_FAILS_SECOND } src_mode_t;
+        SRC_SHORT, SRC_LONG } src_mode_t;
 static src_mode_t src_mode;
 static int src_ready = 1, src_may_wait = 1;
 static int ready_calls, fetch_calls;
@@ -94,10 +94,6 @@ static int fake_fetch(uint8_t *buf, size_t len)
     fetch_bytes += len;
     switch (src_mode) {
     case SRC_GOOD:
-    case SRC_FAILS_SECOND:
-        if (src_mode == SRC_FAILS_SECOND && fetch_calls > 1) {
-            return -1;
-        }
         for (size_t i = 0; i < len; i++) {
             buf[i] = (uint8_t)(i * 37 + 11);
         }
@@ -198,9 +194,12 @@ static void test_second_source(void)
     CHECK(fetch_calls == 1 && fetch_bytes == 128);
     CHECK_COUNTS(1, 0, 0, 0, 0);
 
+    // one fetch per callback, so that its wait has one bound whatever the size: the
+    // bytes past what one fetch gives are the TRNG's alone
     reset_source(SRC_GOOD);
     run(300, out, x, &d);
-    CHECK(fetch_calls == 3 && fetch_bytes == 300);
+    CHECK(fetch_calls == 1 && fetch_bytes == 128);
+    CHECK(memcmp(x, pattern, 128) == 0 && all_zero(x + 128, 172));
     CHECK_COUNTS(1, 0, 0, 0, 0);
 
     // constant bytes: the output still varies with the TRNG
@@ -252,16 +251,10 @@ static void test_second_source(void)
         CHECK_COUNTS(0, 0, 0, 0, 1);
     }
 
-    // a failing source is asked once, not once per chunk
+    // a failing source is asked once
     reset_source(SRC_ERROR);
     run(512, out, x, &d);
     CHECK(fetch_calls == 1);
-    CHECK_COUNTS(0, 0, 0, 1, 0);
-
-    // a later chunk fails: what was mixed before stays, the rest is the TRNG's
-    reset_source(SRC_FAILS_SECOND);
-    run(300, out, x, &d);
-    CHECK(fetch_calls == 2 && memcmp(x, pattern, 128) == 0 && all_zero(x + 128, 172));
     CHECK_COUNTS(0, 0, 0, 1, 0);
 
     // a dead or missing TRNG fails although the source is healthy, and it is not asked

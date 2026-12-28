@@ -40,8 +40,13 @@ extern "C" {
 
 // The longest that fetch() of a second source may take. For the module: 4 ticks
 // (20 ms) for a transmit buffer and 200 ms for the answer.
+// A callback calls fetch() once at most. The first seed of the library's generator
+// is two callbacks (the seed and a nonce), so with a module that does not answer it
+// waits up to 440 ms, plus about 21 ms (100 MHz) or 42 ms (50 MHz) of polling the
+// TRNG. A reseed is one callback.
 #define TRNG_SECOND_SOURCE_MAX_WAIT_MS 220
-// The most that one fetch() is asked for; the library asks for this much in all
+// The most that one fetch() is asked for, which is what the library asks of one
+// callback
 #define TRNG_SECOND_SOURCE_MAX_BYTES 128
 
 typedef struct {
