@@ -610,13 +610,17 @@ static ecc_fe_result_t refused_input(const signature_t *sig, int validate)
 
 // One flipped or stuck zero flag must not turn a refusal into OK: every command
 // result and status read near the end of a verification, where the accept decisions
-// are (the whole operation for a public key).
+// are (the whole operation for a public key). Also bit 0 of a written word there,
+// which for the key is the bit in which it is wrong: a key loaded once must not
+// decide alone. NOT covered: the writes of the hash and s at the start of a
+// verification.
 static void accept_faults(const char *name, const signature_t *good, const signature_t *bad, int validate,
                           int word_bits)
 {
-    static const char *const names[] = { "flipped result", "flipped read", "flag stuck at 0", "flag stuck at 1" };
-    unsigned long accepted[4] = { 0 };
-    uint64_t first[4] = { 0 };
+    static const char *const names[] = { "flipped result", "flipped read", "flag stuck at 0", "flag stuck at 1",
+                                         "flipped write" };
+    unsigned long accepted[5] = { 0 };
+    uint64_t first[5] = { 0 };
 
     fe.fault = 0;
     CHECK(verify(good) == ECC_FE_OK, "%s: valid signature", name);
@@ -630,8 +634,8 @@ static void accept_faults(const char *name, const signature_t *good, const signa
         commands += stats.commands[i];
     }
 
-    for (int kind = 0; kind < 4; kind++) {
-        const uint64_t count = kind ? stats.data_reads : commands;
+    for (int kind = 0; kind < 5; kind++) {
+        const uint64_t count = kind == 0 ? commands : kind == 4 ? stats.data_writes : stats.data_reads;
         const uint64_t start = (validate || count < 64) ? 0 : count - 64;
         // a flag stuck from the start on as well
         for (uint64_t i = start ? start - 1 : 0; i < count; i++) {
@@ -639,7 +643,9 @@ static void accept_faults(const char *name, const signature_t *good, const signa
             fem_restore();
             fe.fault = 0;
             ecc.have_p = ecc.have_n = 1; // a refusal drops them, which would move the indices
-            if (kind < 2) {
+            if (kind == 4) {
+                fem_fault(FEM_FAULT_WRITE, n, 0);
+            } else if (kind < 2) {
                 fem_fault(kind ? FEM_FAULT_READ : FEM_FAULT_RESULT, n, kind ? 0 : (uint32_t)word_bits - 1);
             } else {
                 fem_stick_flag(n, kind - 2);
@@ -652,7 +658,7 @@ static void accept_faults(const char *name, const signature_t *good, const signa
         }
     }
     fem_restore(); // no stuck flag any more
-    for (int kind = 0; kind < 4; kind++) {
+    for (int kind = 0; kind < 5; kind++) {
         CHECK(!accepted[kind], "%s: %s: accepted %lu times, first at index %llu", name, names[kind],
               accepted[kind], (unsigned long long)first[kind]);
     }
