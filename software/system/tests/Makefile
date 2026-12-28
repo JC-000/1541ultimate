@@ -31,6 +31,7 @@ test: output/heap_track_test output/field_engine_model_test output/field_engine_
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
+	PYTHONDONTWRITEBYTECODE=1 python3 check_ecc_edges.py ecc_fe_vectors.txt ecc_fe_p384_vectors.txt
 	./output/ecc_fe_test ecc_fe_vectors.txt ecc_fe_p384_vectors.txt output/ecc_fe_random_vectors.txt
 	./output/x25519_fe_test x25519_fe_vectors.txt output/x25519_fe_random_vectors.txt
 
