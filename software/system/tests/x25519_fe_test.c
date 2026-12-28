@@ -10,6 +10,7 @@
 #include "x25519_fe.h"
 #include "field_engine_model.h"
 #include "test_util.h"
+#include "fault_campaign.h"
 
 static x25519_fe_t x25519;
 static field_engine_t fe;
@@ -196,7 +197,7 @@ static void test_repeated_commands(void)
 
     for (int c = 0; c < 2; c++) {
         for (int r = 0; r < 4; r++) {
-            for (int i = 0; i < 40; i++) {
+            for (int i = 0; i < repeat_keys(40); i++) {
                 setup(configs[c][0], configs[c][1]);
                 fill(d, 32, &state);
                 fill(peer, 32, &state);
@@ -362,6 +363,39 @@ static void report_cost(void)
     report("shared secret");
 }
 
+static uint8_t campaign_d[32], campaign_peer[32];
+
+static int campaign_public_key(uint8_t *out, int first_use)
+{
+    x25519.have_p &= !first_use;
+    return x25519_fe_public_key(&x25519, campaign_d, out) == ECC_FE_OK;
+}
+
+static int campaign_shared(uint8_t *out, int first_use)
+{
+    x25519.have_p &= !first_use;
+    return x25519_fe_shared_secret(&x25519, campaign_d, campaign_peer, out) == ECC_FE_OK;
+}
+
+static void run_campaign(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint32_t state = 5;
+
+    fill(campaign_d, 32, &state);
+    fill(campaign_peer, 32, &state);
+    for (int c = 0; c < 2; c++) {
+        for (int first_use = 0; first_use < 2; first_use++) {
+            char name[80];
+            setup(configs[c][0], configs[c][1]);
+            snprintf(name, sizeof(name), "X25519 w%d public key%s", configs[c][0], first_use ? " first use" : "");
+            campaign(name, campaign_public_key, 32, configs[c][0], &fe, first_use);
+            snprintf(name, sizeof(name), "X25519 w%d shared%s", configs[c][0], first_use ? " first use" : "");
+            campaign(name, campaign_shared, 32, configs[c][0], &fe, first_use);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
@@ -369,6 +403,10 @@ int main(int argc, char **argv)
     if (argc < 2) {
         printf("usage: %s vectors...\n", argv[0]);
         return 2;
+    }
+    if (getenv("FAULT_CAMPAIGN")) {
+        run_campaign();
+        return test_report("x25519_fe_test");
     }
     for (int i = 0; i < 2; i++) {
         unsigned long cases = 0;

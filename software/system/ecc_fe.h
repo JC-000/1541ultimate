@@ -17,7 +17,9 @@
  * against the curve equation before it is returned, and the bytes returned against
  * that point (ECC_FE_ENGINE_ERROR). These checks find engine faults; they are no
  * protection against induced ones, and verification has no second check of its
- * answer.
+ * answer. They do not cover the scalar: a command lost in the accumulation can
+ * leave the accumulated point at infinity, and the multiple of the remaining digits
+ * is on the curve.
  *
  * The functions take field_engine_lock() themselves. They block the calling task:
  * there is no yield while the engine works. An ecc_fe_t must not be used by two

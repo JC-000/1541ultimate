@@ -16,7 +16,7 @@ output/field_engine_test: field_engine_test.c field_engine_model.c field_engine_
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. field_engine_test.c field_engine_model.c ../field_engine.c -o $@
 
-output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_fe.c ../ecc_fe.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test_util.h fault_campaign.h ../ecc_fe.c ../ecc_fe.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_test.c field_engine_model.c ../ecc_engine.c ../ecc_fe.c ../x25519_fe.c ../field_engine.c -o $@
 
@@ -41,7 +41,7 @@ output/x25519_fe_random_vectors.txt: gen_x25519_vectors.py
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_x25519_vectors.py --random $(X25519_RANDOM_CASES) > $@.tmp
 	mv $@.tmp $@
 
-output/x25519_fe_test: x25519_fe_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+output/x25519_fe_test: x25519_fe_test.c field_engine_model.c field_engine_model.h test_util.h fault_campaign.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. x25519_fe_test.c field_engine_model.c ../ecc_engine.c ../ecc_fe.c ../x25519_fe.c ../field_engine.c -o $@
 

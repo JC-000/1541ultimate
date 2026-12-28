@@ -9,6 +9,7 @@
 #include "ecc_engine.h"
 #include "field_engine_model.h"
 #include "test_util.h"
+#include "fault_campaign.h"
 
 static ecc_fe_t ecc;
 static field_engine_t fe;
@@ -231,7 +232,7 @@ static void test_repeated_commands(void)
 
     for (int c = 0; c < 2; c++) {
         for (int r = 0; r < 4; r++) {
-            for (int i = 0; i < 25; i++) {
+            for (int i = 0; i < repeat_keys(25); i++) {
                 setup(configs[c][0], configs[c][1]);
                 memset(d, 0, sizeof(d));
                 d[0] = (uint8_t)i;
@@ -358,9 +359,10 @@ static void test_enable(void)
             fem_force_status(0);
         }
 
-        // wrong for one modulus only: the field of 2^255 - 19, the P-256 order
-        static const uint32_t moduli[] = { 0xffffffedu, 0xfc632551u };
-        for (int i = 0; i < 2; i++) {
+        // wrong for one modulus only: the field of 2^255 - 19, the P-256 order, the
+        // P-384 order (which only the P-384 signature uses)
+        static const uint32_t moduli[] = { 0xffffffedu, 0xfc632551u, 0xccc52973u };
+        for (int i = 0; i < 3; i++) {
             fem_init(configs[c][0], configs[c][1]);
             fem_break_modulus(moduli[i]);
             CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_ENGINE_ERROR && refused(), "wrong for modulus %08x",
@@ -502,6 +504,44 @@ static void report_cost(void)
     report("first use", run);
 }
 
+static uint8_t campaign_d[48], campaign_peer[96];
+
+static int campaign_public_key(uint8_t *out, int first_use)
+{
+    ecc.have_p &= !first_use;
+    return ecc_fe_public_key(&ecc, campaign_d, out) == ECC_FE_OK;
+}
+
+static int campaign_ecdh(uint8_t *out, int first_use)
+{
+    ecc.have_p &= !first_use;
+    return ecc_fe_ecdh(&ecc, campaign_d, campaign_peer, out) == ECC_FE_OK;
+}
+
+// FAULT_CAMPAIGN=P-256 or P-384
+static void run_campaign(const char *which)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint32_t state = 5;
+
+    curve = strcmp(which, "P-384") ? &ecc_fe_p256 : &ecc_fe_p384;
+    for (int c = 0; c < 2; c++) {
+        for (int first_use = 0; first_use < 2; first_use++) {
+            char name[80];
+            setup(configs[c][0], configs[c][1]);
+            fill(campaign_d, BYTES, &state);
+            campaign_d[0] &= 0x7F;
+            CHECK(ecc_fe_public_key(&ecc, campaign_d, campaign_peer) == ECC_FE_OK, "peer");
+            fill(campaign_d, BYTES, &state);
+            campaign_d[0] &= 0x7F;
+            snprintf(name, sizeof(name), "%s w%d public key%s", which, configs[c][0], first_use ? " first use" : "");
+            campaign(name, campaign_public_key, 2 * BYTES, configs[c][0], &fe, first_use);
+            snprintf(name, sizeof(name), "%s w%d ECDH%s", which, configs[c][0], first_use ? " first use" : "");
+            campaign(name, campaign_ecdh, BYTES, configs[c][0], &fe, first_use);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
@@ -510,6 +550,10 @@ int main(int argc, char **argv)
     if (argc < 2) {
         printf("usage: %s vectors...\n", argv[0]);
         return 2;
+    }
+    if (getenv("FAULT_CAMPAIGN")) {
+        run_campaign(getenv("FAULT_CAMPAIGN"));
+        return test_report("ecc_fe_test");
     }
     for (int i = 0; i < 2; i++) {
         unsigned long cases = 0;

@@ -32,6 +32,13 @@ static inline int test_report(const char *name)
     return test_failures ? 1 : 0;
 }
 
+// Keys per rate of the repeated command tests; REPEAT_KEYS=<n> for a longer run
+static inline int repeat_keys(int normal)
+{
+    const char *n = getenv("REPEAT_KEYS");
+    return n ? atoi(n) : normal;
+}
+
 // Big-endian hexadecimal text to bytes, right aligned; "-" is all zero
 static inline void hex_to_bytes(const char *hex, uint8_t *out, size_t length)
 {
