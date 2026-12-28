@@ -59,6 +59,12 @@ over WiFi. An Ultimate II+L has no module to draw from, only the TRNG of a
 current FPGA, so it may hand out bytes or refuse, and its report does not say
 which it owes. Any other product has to refuse.
 
+On an Ultimate 64-II or C64 Ultimate whose FPGA has a TRNG, bytes are served
+although the module cannot give any, so one that reports no wifi_mac is not
+failed for that alone: it still owes bytes. For the same reason the suite cannot
+tell whether the TRNG went into them, and on an Ultimate II+L a failed TRNG
+looks like an FPGA without one.
+
 The UDP commands SEND_TO ($17), RECV_FROM ($18) and SET_PEER ($19) are
 checked the same way: a second host socket is the second address
 or source, and SEND_TO's own probe datagram tells this host where the device
@@ -242,7 +248,8 @@ U64_MK1_PRODUCTS = ("Ultimate 64", "Ultimate 64 Elite")
 #    produces it; it is listed so that such a unit is not taken to be a product
 #    that must refuse.
 U64_MK2_PRODUCTS = ("Ultimate 64-II", "C64 Ultimate")
-# Every other product answers 87, even with a wifi_mac: its ESP32 runs other code.
+# Those and TRNG_ONLY_PRODUCTS apart, every product answers 87, even with a wifi_mac: its
+# ESP32 runs other code.
 GET_RANDOM_PRODUCTS = U64_MK1_PRODUCTS + U64_MK2_PRODUCTS
 # These serve bytes from the FPGA's TRNG when their FPGA image has one, and answer 87 when not.
 TRNG_ONLY_PRODUCTS = ("Ultimate II+L",)
@@ -1647,14 +1654,16 @@ class RandomDuty(NamedTuple):
 def random_duty(info) -> RandomDuty:
     """What a device with "WiFi Enabled" set has to answer to GET_RANDOM.
 
-    Only an Ultimate 64, Ultimate 64 Elite or Ultimate 64-II draws bytes at all,
-    so on any other product a reply with bytes in it came from somewhere else, which
-    is the fallback the command must never have. On those two the bytes are
-    owed, and one whose module never reported a wifi_mac fails rather than
-    skips; otherwise a firmware that always refuses would pass.
+    The Ultimate 64 family owes bytes, and an Ultimate II+L may serve them from
+    its FPGA's TRNG. On any other product a reply with bytes in it came from
+    somewhere else, which is the fallback the command must never have. An
+    Ultimate 64 or Ultimate 64 Elite has only the module, so one whose module
+    never reported a wifi_mac fails here rather than skips; otherwise a firmware
+    that always refuses would pass. An Ultimate 64-II or C64 Ultimate without a
+    wifi_mac still owes bytes, which only its TRNG can then give.
     """
     owed = info.product in GET_RANDOM_PRODUCTS
-    if owed and not reports_wifi_mac(info):
+    if info.product in U64_MK1_PRODUCTS and not reports_wifi_mac(info):
         raise Failure(f"this {info.product}, its radio taken to be on, reported no "
                       f"wifi_mac in /v1/info within {WIFI_MAC_SECONDS:g}s, so its WiFi module "
                       f"did not start. Check that the WiFi module is fitted and starts, "
@@ -1667,9 +1676,10 @@ def random_expected(net: Net, duty: RandomDuty) -> bool:
 
     `duty` is decided in main from the device's own report, never from this
     answer. Where bytes are owed, 87 is a failure, and so is an 88 that
-    outlasts its retries. Elsewhere 87 with no data is the one correct answer:
-    that is checked here, and the checks that need bytes skip; 00,OK fails
-    here. Anything else, the unknown-command answer of firmware without
+    outlasts its retries. Where they are optional, 00,OK goes on to the checks
+    that need bytes. Elsewhere, and where they are optional and refused, 87 with
+    no data is the one correct answer: that is checked here, and the checks that
+    need bytes skip; 00,OK where bytes are not optional fails here. Anything else, the unknown-command answer of firmware without
     GET_RANDOM included, goes on to fail the checks that need bytes.
     """
     if duty.owed:
@@ -1679,7 +1689,8 @@ def random_expected(net: Net, duty: RandomDuty) -> bool:
         with check(f"GET_RANDOM on this {duty.product} refuses rather than hand out bytes"):
             raise Failure(f"GET_RANDOM answered {STATUS_OK!r} with {len(probe.data)} bytes on "
                           f"this {duty.product}, which has no source to draw them from: only an "
-                          f"{' or '.join(GET_RANDOM_PRODUCTS)} does. The only correct answer "
+                          f"{' or '.join(GET_RANDOM_PRODUCTS + TRNG_ONLY_PRODUCTS)} does. "
+                          f"The only correct answer "
                           f"here is {STATUS_NO_ENTROPY!r}, with no data")
     if not probe.status_text.startswith(STATUS_NO_ENTROPY_PREFIX):
         return True
@@ -1688,7 +1699,8 @@ def random_expected(net: Net, duty: RandomDuty) -> bool:
             raise Failure(f"expected {STATUS_NO_ENTROPY!r}, got {probe.status_text!r}")
     check_start("GET_RANDOM hands out random bytes")
     check_skip(f"GET_RANDOM answered {probe.status_text[:2].decode()} on a device that owes "
-               f"no bytes: only an {' or '.join(GET_RANDOM_PRODUCTS)} serves them")
+               f"no bytes" + (": its FPGA has no TRNG, or the TRNG has failed"
+                             if duty.optional else ""))
     return False
 
 
