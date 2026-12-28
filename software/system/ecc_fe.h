@@ -16,9 +16,11 @@
  * every function returns ECC_FE_UNAVAILABLE. A point computed here is checked
  * against the curve equation before it is returned, and the bytes returned against
  * that point (ECC_FE_ENGINE_ERROR). These checks find engine faults; they are no
- * protection against induced ones, and verification has no second check of its
- * answer. With a private key, the accumulated point is also checked before every
- * addition to be at infinity exactly while the digits of the key say so.
+ * protection against induced ones. ecdsa_verify and the check of a public key
+ * accept only after a second computation and a zero test that must say no, so that
+ * one wrong zero flag cannot turn a refusal into ECC_FE_OK. With a private key,
+ * the accumulated point is also checked before every addition to be at infinity
+ * exactly while the digits of the key say so.
  *
  * The functions take field_engine_lock() themselves. They block the calling task:
  * there is no yield while the engine works. An ecc_fe_t must not be used by two

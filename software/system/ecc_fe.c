@@ -277,16 +277,17 @@ static void forget_on_failure(ecc_fe_t *ecc, ecc_fe_result_t result)
     }
 }
 
-// Whether the affine point in SX, SY (Montgomery form) satisfies the curve equation
-static int on_curve(ecc_fe_t *ecc)
+// Whether the affine point in registers x, y (Montgomery form) satisfies the curve
+// equation
+static int on_curve(ecc_fe_t *ecc, int x, int y)
 {
-    field_engine_mul(T0, SX, SX);
-    field_engine_mul(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
-    field_engine_sub(T0, T0, SX);
+    field_engine_mul(T0, x, x);
+    field_engine_mul(T0, T0, x);
+    field_engine_sub(T0, T0, x);
+    field_engine_sub(T0, T0, x);
+    field_engine_sub(T0, T0, x);
     field_engine_add(T0, T0, CB);
-    field_engine_mul(T1, SY, SY);
+    field_engine_mul(T1, y, y);
     field_engine_sub(T1, T1, T0);
     return field_engine_is_zero(ecc->fe, T1);
 }
@@ -305,8 +306,18 @@ static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_ke
     field_engine_to_mont(SY, SY);
     set_mont_one(SZ);
 
-    if (!on_curve(ecc)) {
+    if (!on_curve(ecc, SX, SY)) {
         return ecc->fe->fault ? ECC_FE_ENGINE_ERROR : ECC_FE_BAD_PUBLIC_KEY;
+    }
+    // One zero flag must not accept a key: the equation again, for the bytes loaded
+    // into other registers, and a zero test of the number 1, which must say no
+    write_number(ecc, T2, public_key);
+    write_number(ecc, T3, public_key + bytes);
+    field_engine_to_mont(T2, T2);
+    field_engine_to_mont(T3, T3);
+    int again = on_curve(ecc, T2, T3);
+    if (field_engine_is_zero(ecc->fe, SZ) || !again) {
+        return ECC_FE_ENGINE_ERROR;
     }
     return ECC_FE_OK;
 }
@@ -366,7 +377,7 @@ static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
 
     field_engine_mul(SX, QX, U0);
     field_engine_mul(SY, QY, U0);
-    if (!on_curve(ecc)) {
+    if (!on_curve(ecc, SX, SY)) {
         return ECC_FE_ENGINE_ERROR;
     }
     field_engine_from_mont(T0, SX);
@@ -466,14 +477,27 @@ ecc_fe_result_t ecc_fe_ecdh(ecc_fe_t *ecc, const uint8_t *private_key, const uin
     return result;
 }
 
-// Whether x(Q) equals candidate modulo p, without inverting Z
-static int x_equals(ecc_fe_t *ecc, const uint8_t *candidate)
+// Whether x(Q) equals candidate modulo p, without inverting Z, for Q not at
+// infinity: ECC_FE_OK, ECC_FE_BAD_SIGNATURE, or ECC_FE_ENGINE_ERROR. It accepts on
+// two differences computed apart, which must both be zero, and a zero test of Z,
+// which must say no, so that no one flipped or stuck zero flag gives OK.
+static ecc_fe_result_t x_equals(ecc_fe_t *ecc, const uint8_t *candidate)
 {
     write_number(ecc, U0, candidate);
     field_engine_to_mont(U0, U0);
     field_engine_mul(U0, U0, QZ);
     field_engine_sub(U0, QX, U0);
-    return field_engine_is_zero(ecc->fe, U0);
+    if (!field_engine_is_zero(ecc->fe, U0)) {
+        return ECC_FE_BAD_SIGNATURE;
+    }
+    write_number(ecc, T0, candidate);
+    field_engine_to_mont(T0, T0);
+    field_engine_mul(T0, T0, QZ);
+    field_engine_sub(T1, T0, QX);
+    int again = field_engine_is_zero(ecc->fe, T1);
+    // also the second look at infinity, where X and Z are zero and any candidate fits
+    int infinity = field_engine_is_zero(ecc->fe, QZ);
+    return (again && !infinity) ? ECC_FE_OK : ECC_FE_ENGINE_ERROR;
 }
 
 static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, const uint8_t *z,
@@ -541,8 +565,9 @@ static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, c
         return ECC_FE_BAD_SIGNATURE;
     }
     // x(Q) mod n == r: x(Q) is r or, when that is still below p, r + n
-    if (x_equals(ecc, r)) {
-        return ECC_FE_OK;
+    result = x_equals(ecc, r);
+    if (result != ECC_FE_BAD_SIGNATURE) {
+        return result;
     }
     uint8_t sum[ECC_FE_MAX_BYTES];
     uint32_t carry = 0;
@@ -551,8 +576,8 @@ static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, c
         sum[i] = (uint8_t)v;
         carry = v >> 8;
     }
-    if (!carry && less_than(sum, curve->p, bytes) && x_equals(ecc, sum)) {
-        return ECC_FE_OK;
+    if (!carry && less_than(sum, curve->p, bytes)) {
+        return x_equals(ecc, sum);
     }
     return ECC_FE_BAD_SIGNATURE;
 }
