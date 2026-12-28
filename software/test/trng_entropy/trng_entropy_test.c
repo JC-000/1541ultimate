@@ -150,6 +150,7 @@ static void run(size_t len, uint8_t *out, uint8_t *xored, trng_second_stats_t *d
     delta->no_wait = after->no_wait - before.no_wait;
     delta->failed = after->failed - before.failed;
     delta->short_read = after->short_read - before.short_read;
+    delta->empty = after->empty - before.empty;
 }
 
 #define CHECK_COUNTS(m, a, n, f, s) CHECK(d.mixed == (m) && d.absent == (a) && d.no_wait == (n) && \
@@ -220,6 +221,8 @@ static void test_second_source(void)
     reset_source(SRC_SILENT_SUCCESS);
     run(128, out, x, &d);
     CHECK(all_zero(x, 128));
+    CHECK_COUNTS(0, 0, 0, 0, 0); // and is not counted as mixed
+    CHECK(d.empty == 1);
 
     // not ready
     reset_source(SRC_GOOD);

@@ -71,6 +71,7 @@ typedef struct {
     uint32_t no_wait; // not asked, because the task must not wait
     uint32_t failed;  // busy, timeout or error
     uint32_t short_read;
+    uint32_t empty;   // claimed success, but every byte was zero
 } trng_second_stats_t;
 
 // 'source' has to stay valid; NULL removes it. Returns -1, and registers nothing,

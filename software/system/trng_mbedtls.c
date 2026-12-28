@@ -69,10 +69,17 @@ static void mix_second_source(uint8_t *output, size_t output_size)
     memset(bytes, 0, sizeof(bytes));
     int got = source->fetch(bytes, n);
     if (got == (int)n) {
+        uint8_t any = 0;
         for (size_t i = 0; i < n; i++) {
+            any |= bytes[i];
             output[i] ^= bytes[i];
         }
-        stats.mixed++;
+        // All zeros is a source that wrote nothing: it added nothing
+        if (any) {
+            stats.mixed++;
+        } else {
+            stats.empty++;
+        }
     } else if (got < 0) {
         stats.failed++;
     } else {
