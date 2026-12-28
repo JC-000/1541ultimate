@@ -31,6 +31,8 @@ static struct {
     uint64_t fault_left;        // events of its kind still to pass
     uint32_t fault_bit;
     int      stuck_word, stuck_bit, stuck_value;
+    int      flag_stuck, flag_value;
+    uint64_t flag_left;         // data reads still to pass
     // timing
     unsigned cost_command, cost_access;
     uint64_t cpu_time, engine_free, engine_idle;
@@ -126,6 +128,13 @@ void fem_stick_bit(int word, int bit, int value)
     m.stuck_word = word;
     m.stuck_bit = bit;
     m.stuck_value = value;
+}
+
+void fem_stick_flag(uint64_t n, int value)
+{
+    m.flag_stuck = 1;
+    m.flag_left = n;
+    m.flag_value = value;
 }
 
 // 1 when the fault of 'kind' is due now
@@ -411,6 +420,10 @@ static uint32_t read_word(uint32_t offset)
     wait_idle();
     trace(offset, 0, 0);
     m.stats.data_reads++;
+    const int stuck = m.flag_stuck && !m.flag_left;
+    if (m.flag_stuck && m.flag_left) {
+        m.flag_left--;
+    }
 
     if (region == 0) {
         return m.oram[(offset >> 2) & ((64u << m.sb) - 1)];
@@ -419,7 +432,8 @@ static uint32_t read_word(uint32_t offset)
         if (m.forced_status) {
             return m.forced_status;
         }
-        return (uint32_t)m.zf | ((uint32_t)m.w << 8) | ((uint32_t)m.sb << 16);
+        uint32_t flag = (uint32_t)(stuck ? m.flag_value : m.zf);
+        return flag | ((uint32_t)m.w << 8) | ((uint32_t)m.sb << 16);
     }
     return 0;
 }

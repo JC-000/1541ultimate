@@ -63,6 +63,10 @@ typedef enum {
 } fem_fault_t;
 void fem_fault(fem_fault_t kind, uint64_t n, uint32_t bit);
 
+// Fault injection: from the n-th (from 0) data read after the call on, the zero flag
+// of every status read is 'value' (0 or 1). Off after fem_init().
+void fem_stick_flag(uint64_t n, int value);
+
 // What the last fault of fem_fault() hit: the command word, or the offset of the
 // read or write
 uint32_t fem_hit(void);

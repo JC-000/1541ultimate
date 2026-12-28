@@ -601,6 +601,101 @@ static ecc_fe_result_t verify(const signature_t *sig)
     return ecc_fe_ecdsa_verify(&ecc, sig->point, sig->hash, BYTES, sig->r, sig->s);
 }
 
+// An input that must be refused: a signature for ecdsa_verify, or (validate) a
+// public key for validate_public_key
+static ecc_fe_result_t refused_input(const signature_t *sig, int validate)
+{
+    return validate ? ecc_fe_validate_public_key(&ecc, sig->point) : verify(sig);
+}
+
+// One flipped or stuck zero flag must not turn a refusal into OK: every command
+// result and status read near the end of a verification, where the accept decisions
+// are (the whole operation for a public key).
+static void accept_faults(const char *name, const signature_t *good, const signature_t *bad, int validate,
+                          int word_bits)
+{
+    static const char *const names[] = { "flipped result", "flipped read", "flag stuck at 0", "flag stuck at 1" };
+    unsigned long accepted[4] = { 0 };
+    uint64_t first[4] = { 0 };
+
+    fe.fault = 0;
+    CHECK(verify(good) == ECC_FE_OK, "%s: valid signature", name);
+    fem_save();
+    fem_stats_clear();
+    CHECK(refused_input(bad, validate) == (validate ? ECC_FE_BAD_PUBLIC_KEY : ECC_FE_BAD_SIGNATURE),
+          "%s: without a fault", name);
+    const fem_stats_t stats = *fem_stats();
+    uint64_t commands = 0;
+    for (int i = 0; i < FEM_OPS; i++) {
+        commands += stats.commands[i];
+    }
+
+    for (int kind = 0; kind < 4; kind++) {
+        const uint64_t count = kind ? stats.data_reads : commands;
+        const uint64_t start = (validate || count < 64) ? 0 : count - 64;
+        // a flag stuck from the start on as well
+        for (uint64_t i = start ? start - 1 : 0; i < count; i++) {
+            const uint64_t n = (start && i == start - 1) ? 0 : i;
+            fem_restore();
+            fe.fault = 0;
+            ecc.have_p = ecc.have_n = 1; // a refusal drops them, which would move the indices
+            if (kind < 2) {
+                fem_fault(kind ? FEM_FAULT_READ : FEM_FAULT_RESULT, n, kind ? 0 : (uint32_t)word_bits - 1);
+            } else {
+                fem_stick_flag(n, kind - 2);
+            }
+            const ecc_fe_result_t result = refused_input(bad, validate);
+            fem_fault(FEM_FAULT_NONE, 0, 0);
+            if (result == ECC_FE_OK && !accepted[kind]++) {
+                first[kind] = n;
+            }
+        }
+    }
+    fem_restore(); // no stuck flag any more
+    for (int kind = 0; kind < 4; kind++) {
+        CHECK(!accepted[kind], "%s: %s: accepted %lu times, first at index %llu", name, names[kind],
+              accepted[kind], (unsigned long long)first[kind]);
+    }
+}
+
+static void test_single_fault_accept(int argc, char **argv)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const char *const cases[] = { "wrong message", "altered r", "altered s", "point at infinity",
+                                         "key off the curve" };
+    signature_t good;
+
+    CHECK(find_signature(argc, argv, &good), "no valid signature in the vector files");
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        for (int k = 0; k < 5; k++) {
+            signature_t sig = good;
+            char name[80];
+            if (k == 0) {
+                sig.hash[BYTES - 1] ^= 1;
+            } else if (k == 1) {
+                sig.r[BYTES - 1] ^= 1;
+            } else if (k == 2) {
+                sig.s[BYTES - 1] ^= 1;
+            } else if (k == 3) {
+                // private key 1 and hash n - r: u1 G + u2 P is at infinity
+                memcpy(sig.point, curve->gx, BYTES);
+                memcpy(sig.point + BYTES, curve->gy, BYTES);
+                int borrow = 0;
+                for (int i = BYTES - 1; i >= 0; i--) {
+                    int v = (int)curve->n[i] - sig.r[i] - borrow;
+                    borrow = v < 0;
+                    sig.hash[i] = (uint8_t)v;
+                }
+            } else {
+                sig.point[2 * BYTES - 1] ^= 1;
+            }
+            snprintf(name, sizeof(name), "P-%d w%d %s", 8 * BYTES, configs[c][0], cases[k]);
+            accept_faults(name, &good, &sig, k == 4, configs[c][0]);
+        }
+    }
+}
+
 // Every single fault at every index of one verification, each run started from the
 // engine as a verification of the valid signature left it: stale registers then
 // hold the values that lead to "valid". With first_use the field constants are
@@ -757,6 +852,7 @@ int main(int argc, char **argv)
         test_repeated_commands();
         test_single_faults();
         test_lost_command_at_infinity();
+        test_single_fault_accept(argc, argv);
     }
     curve = &ecc_fe_p256;
     test_enable();
