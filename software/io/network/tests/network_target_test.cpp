@@ -763,10 +763,12 @@ static void test_zero_write(void)
 // command lengths are taken. wifi_random.cc is the real one; the module's answer is stubbed. -------
 static int module_result;
 static int asked;
+static const uint8_t *asked_buf; // where the module was last told to put its bytes
 
 int wifi_get_random(uint8_t *buf, uint16_t len)
 {
     asked++;
+    asked_buf = buf;
     if (module_result == 0) {
         memset(buf, 0x5A, len);
     }
@@ -904,6 +906,11 @@ static void test_get_random_trng(void)
             CHECK(reply->length == len && reply->last_part && is_trng_bytes(reply->message, len, module[m].mix),
                   "trng, %s, %d bytes: the TRNG's bytes%s", module[m].name, len, module[m].mix ? " XOR the module's" : " alone");
             CHECK(asked == 1, "trng, %s: module asked once, was %d", module[m].name, asked);
+            if (module_result == 0) {
+                int left = 0;
+                for (int i = 0; i < len; i++) left += (asked_buf[i] != 0);
+                CHECK(left == 0, "trng, %d bytes: the module's bytes are wiped, %d left", len, left);
+            }
         }
     }
 
