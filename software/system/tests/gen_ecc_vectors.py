@@ -293,9 +293,6 @@ def edges():
         x += 1
 
 
-def h_bytes(value):
-    return value.to_bytes(32, "big")
-
     # s + n must be refused although it has the same inverse: take a small s
     k, ss = rng.randrange(1, N), 3
     rr = mul(k, G)[0] % N
