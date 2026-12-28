@@ -315,6 +315,50 @@ static void test_single_faults(void)
     }
 }
 
+// Additions with a point at infinity, which the curve equation of the result does not
+// cover: every command of the start of a multiplication lost. The scalar begins with
+// the digits 0, b, 3, 0: a leading zero, the addition that leaves infinity, and a
+// zero digit after it.
+static void test_lost_command_at_infinity(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t d[48], peer[96], good[96], out[96];
+
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        for (int i = 0; i < BYTES; i++) {
+            d[i] = (uint8_t)(7 * i + 3);
+        }
+        d[0] &= 0x7F;
+        CHECK(ecc_fe_public_key(&ecc, d, peer) == ECC_FE_OK, "key");
+        d[0] = 0x0b;
+        d[1] = 0x30;
+        for (int dh = 0; dh < 2; dh++) {
+            const size_t length = dh ? BYTES : 2u * BYTES;
+            unsigned long wrong = 0;
+            int cached = 0;
+
+            CHECK((dh ? ecc_fe_ecdh(&ecc, d, peer, good) : ecc_fe_public_key(&ecc, d, good)) == ECC_FE_OK,
+                  "result");
+            for (uint64_t n = 0; n < 1600; n++) {
+                if (!cached) { // an error drops the constants of the field: compute them again
+                    CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "good engine");
+                }
+                fem_fault(FEM_FAULT_LOSE, n, 0);
+                ecc_fe_result_t result = dh ? ecc_fe_ecdh(&ecc, d, peer, out) : ecc_fe_public_key(&ecc, d, out);
+                fem_fault(FEM_FAULT_NONE, 0, 0);
+                cached = result == ECC_FE_OK;
+                int bad = result == ECC_FE_OK ? memcmp(out, good, length) != 0 : !all_zero(out, length);
+                CHECK(!bad, "P-%d, command %llu lost: wrong value, result %d", 8 * BYTES, (unsigned long long)n,
+                      (int)result);
+                wrong += bad;
+            }
+            printf("P-%d, %d bit words, %s: lost commands at the start, %lu wrong\n", 8 * BYTES, configs[c][0],
+                   dh ? "ECDH" : "public key", wrong);
+        }
+    }
+}
+
 static int refused(void)
 {
     uint8_t d[32] = { 0 }, point[64] = { 0 }, out[64], r[32] = { 0 };
@@ -575,6 +619,7 @@ int main(int argc, char **argv)
         curve = curves[c];
         test_repeated_commands();
         test_single_faults();
+        test_lost_command_at_infinity();
     }
     curve = &ecc_fe_p256;
     test_enable();
