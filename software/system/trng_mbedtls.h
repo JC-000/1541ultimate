@@ -24,12 +24,17 @@
 extern "C" {
 #endif
 
-// TRNG words that are XORed into one word of output. The library takes only full
-// entropy (8 bits per byte), and no figure is published for the words of this TRNG.
-// What sets the number: the min-entropy per 16 bit word, estimated with NIST SP
-// 800-90B from raw samples (g_trng_raw, doc/trng_test.md). Until then 4 is a
-// margin, not a result: it takes 512 bytes of TRNG output for the 128 bytes that
-// the library asks for, about 10 ms at 100 MHz and 21 ms at 50 MHz.
+// TRNG words that are XORed into one word of output. The library accepts an answer
+// only when 8 bits of entropy per byte are claimed for it, and no figure is
+// published for the words of this TRNG. So the claim made to the library rests on
+// a margin of 4 words that has not been measured.
+// What sets the number: the entropy per random word that
+// software/application/trng_test/analyze_raw.py reports from raw samples
+// (g_trng_raw, doc/trng_test.md). It models the jitter of the rings, and its result
+// is an upper limit. NIST SP 800-90B on the same samples is a cross-check only: it
+// can take the regular pattern of a ring without jitter for noise.
+// 4 words take 512 bytes of TRNG output for the 128 bytes that the library asks
+// for, about 10 ms at 100 MHz and 21 ms at 50 MHz, polling.
 #ifndef TRNG_WORDS_PER_OUTPUT_WORD
 #define TRNG_WORDS_PER_OUTPUT_WORD 4
 #endif
@@ -63,8 +68,14 @@ typedef struct {
     int (*fetch)(uint8_t *buf, size_t len);
 } trng_second_source_t;
 
-// Counts of callbacks by what became of the second source, for diagnostics. They
-// are not locked: the library calls the callback under its generator's mutex.
+// Counts of callbacks by what became of the second source, for diagnostics. Neither
+// they nor the other state of this file is locked. With MBEDTLS_THREADING_C the
+// library calls the callback under a mutex of its own; without it, only one task may
+// use the library.
+//
+// The UCI Server task must never call a PSA random function or psa_crypto_init().
+// The callback would not ask the second source on it, but with a threading layer it
+// could wait for the generator's mutex while another task waits for that source.
 typedef struct {
     uint32_t mixed;   // its bytes went into the output
     uint32_t absent;  // none registered, or not ready

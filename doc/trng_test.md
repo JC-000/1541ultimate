@@ -14,16 +14,23 @@ in the U2+L and U64E2 FPGAs, when built with `g_trng => true`.
   seeding of the library's random generator, so that no TLS connection is made with predictable
   keys.
 
-The library accepts only full entropy. No figure for the entropy of a TRNG word has been
-published, so the callback XORs `TRNG_WORDS_PER_OUTPUT_WORD` (4) words into each word it returns.
-This is a margin, not a proof; a measurement of the raw samples (below) is what should set the
-number. 128 bytes then take about 10 ms at 100 MHz and 21 ms at 50 MHz.
+The library accepts an answer only when 8 bits of entropy per byte are claimed for it. No figure
+for the entropy of a TRNG word has been published, so the callback XORs
+`TRNG_WORDS_PER_OUTPUT_WORD` (4) words into each word it returns. The claim rests on this margin
+of 4, which has not been measured. What should set the number is the entropy per random word that
+`analyze_raw.py` reports from the raw samples (below), an upper limit. 128 bytes then take about
+10 ms at 100 MHz and 21 ms at 50 MHz.
 
 A second generator, such as the one of the WiFi module, can be registered with
 `trng_mbedtls_set_second_source()`. Its bytes are XORed over those of the TRNG; the entropy
 estimate counts the TRNG only, a failing TRNG fails the callback, and a second source that is
-absent or does not answer is skipped. It is asked only on a task that may wait; see
-`trng_mbedtls.h`. Nothing registers one yet.
+absent or does not answer is skipped. It is asked only on a task that may wait, once per callback,
+for 128 bytes at most; see `trng_mbedtls.h`. Nothing registers one yet.
+
+The first seed of the library's generator is two callbacks: with a module that does not answer it
+waits up to 440 ms, plus about 21 ms (100 MHz) or 42 ms (50 MHz) of TRNG polling. A reseed is one
+callback. When the first seed got no byte of the second source,
+`trng_mbedtls_make_up_second_source()` asks for a reseed once the source can be asked.
 
 ## Test program
 

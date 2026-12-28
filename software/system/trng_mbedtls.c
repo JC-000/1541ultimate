@@ -8,7 +8,7 @@
  *
  * The library then calls mbedtls_platform_get_entropy() to seed and to reseed its
  * random generator, on the task that asked for random data. It accepts only a
- * result with full entropy for every byte.
+ * result for which 8 bits of entropy per byte are claimed.
  */
 #include <string.h>
 #include "trng.h"
@@ -128,6 +128,9 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
                 // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
                 // The callback FAILS. The second source is not asked and cannot
                 // stand in for the TRNG: its entropy is not counted.
+                // The same choice is made for UCI GET_RANDOM, in draw_random()
+                // (network_target.cc), and for the entropy_source() of the software
+                // TLS port: change all three together.
                 wipe(words, sizeof(words));
                 memset(output, 0, output_size);
                 // A first seed that fails leaves no generator, whatever it was
