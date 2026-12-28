@@ -26,6 +26,8 @@ NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/n
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
 	-DU64=1 -I../../wifi -I../../../wifi/raw_u64/main -I../../../wifi/common -I../../../wifi/tests/stub \
 	-I../../../lwip/src/include -DNET_RANDOM_TRNG=1 -I../../../system $(NETWORK_TARGET_SAN)
+# The cases with a TRNG: whether there is one is decided once, so each needs its own process.
+NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy
 SYS_ARCH_TEST := $(OUTPUT_DIR)/sysArchTest
@@ -536,6 +538,7 @@ network-target:
 	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
 	    -Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
 	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)
+	$(if $(NETWORK_TARGET_CASE),,for c in $(NETWORK_TARGET_TRNG_CASES); do env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $$c || exit 1; done)
 
 clean:
 	rm -rf $(OUTPUT_DIR)

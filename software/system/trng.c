@@ -38,6 +38,20 @@ static trng_result_t trng_read_word(uint16_t *word)
     return TRNG_TIMEOUT;
 }
 
+bool trng_present(void)
+{
+    static bool searched = false;
+    static bool present = false;
+
+    if (!searched) {
+        for (int i = 0; (i < TRNG_MAX_POLLS) && !present; i++) {
+            present = (trng_read_seed() != 0);
+        }
+        searched = true;
+    }
+    return present;
+}
+
 trng_result_t trng_read(void *buffer, size_t length)
 {
     uint8_t *dest = (uint8_t *)buffer;

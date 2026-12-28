@@ -8,6 +8,7 @@
 #ifndef TRNG_H
 #define TRNG_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,6 +35,11 @@ typedef enum {
 // Reads the CSR once. A random word is given only once: reading clears it. As this
 // is a single instruction, two tasks never get the same word.
 uint32_t trng_read_seed(void);
+
+// Whether the FPGA has the TRNG: any read of the CSR other than zero says so, a failed TRNG
+// included; only zero through a whole search says there is none. The first call searches and
+// later calls give the same answer. All callers have to be on one task.
+bool trng_present(void);
 
 // Fills the buffer. When the result is not TRNG_OK, the buffer is cleared.
 trng_result_t trng_read(void *buffer, size_t length);

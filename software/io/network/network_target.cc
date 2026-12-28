@@ -802,12 +802,13 @@ static int module_random(uint8_t *buf, uint16_t len)
 // data that does not depend on the TRNG's cannot make the result easier to guess.
 static int draw_random(uint8_t *buf, uint16_t len)
 {
-    static bool trng_seen = false;
     static uint8_t mix[NET_MAX_RANDOM]; // GET_RANDOM only runs on the worker
 
-    trng_result_t result = trng_read(buf, len);
-    if (result == TRNG_OK) {
-        trng_seen = true;
+    // Without a TRNG the module is the only source
+    if (!trng_present()) {
+        return module_random(buf, len);
+    }
+    if (trng_read(buf, len) == TRNG_OK) {
         if (module_random(mix, len) == 0) {
             for (int i = 0; i < len; i++) {
                 buf[i] ^= mix[i];
@@ -815,11 +816,6 @@ static int draw_random(uint8_t *buf, uint16_t len)
             memset(mix, 0, sizeof(mix));
         }
         return 0;
-    }
-    // An FPGA without the TRNG: the seed CSR reads as zero, so the read times out, and there has
-    // never been a word. The module is then the only source.
-    if ((result == TRNG_TIMEOUT) && !trng_seen) {
-        return module_random(buf, len);
     }
     // DECISION POINT: the TRNG is there and has failed. The request is refused, although the module
     // might still serve it. To serve it from the module instead: return module_random(buf, len);
