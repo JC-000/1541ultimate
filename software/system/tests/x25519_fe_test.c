@@ -291,7 +291,7 @@ static void test_each_command_repeated(void)
 
 // Single faults on the way of the result out of the engine (the last commands and
 // every read) and of the peer value into it (the writes before the ladder: modulus,
-// u and constants; not the swap words, which the checks do not cover)
+// u and constants)
 static void test_single_faults(void)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };

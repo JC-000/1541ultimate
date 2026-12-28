@@ -18,10 +18,9 @@
  * curve and on its twist, so peer values are covered too, and needs no y.
  *
  * That relation holds for whatever u is in X1 and whatever scalar the ladder ran
- * over, so two more things are compared: u is loaded a second time and compared
- * with X1, and the bytes returned are converted back and compared with the checked
- * quotient. A fault that makes the ladder use another scalar (a wrong swap word or
- * a lost command in its first steps) is not detected.
+ * over, so three more things are compared: the points after the first step with
+ * what bit 254 of the scalar makes them, u loaded a second time with X1, and the
+ * bytes returned, converted back, with the checked quotient.
  */
 #include <string.h>
 #include "x25519_fe.h"
@@ -122,10 +121,27 @@ static void write_swap(x25519_fe_t *x25519, uint32_t swap)
     field_engine_cleanse(limbs, sizeof(limbs));
 }
 
-// X2/Z2 = k u(P) and X3/Z3 = (k + 1) u(P) for u(P) in X1
-static void ladder(x25519_fe_t *x25519, const uint8_t *k)
+// Bit 254 of a clamped scalar is 1, so the first step must leave u(P) in X3/Z3 and
+// twice P in X2/Z2, whatever the key. Twice P is at infinity (Z2 = 0) only for
+// u = 0. Three zero tests in every case, on T0, Z2 and X1.
+static int first_step_holds(x25519_fe_t *x25519)
+{
+    field_engine_t *fe = x25519->fe;
+
+    field_engine_mul(T0, X1, Z3);
+    field_engine_sub(T0, T0, X3);
+    int same = field_engine_is_zero(fe, T0);
+    int infinity = field_engine_is_zero(fe, Z2);
+    int u_is_zero = field_engine_is_zero(fe, X1);
+    return same & (!infinity | u_is_zero);
+}
+
+// X2/Z2 = k u(P) and X3/Z3 = (k + 1) u(P) for u(P) in X1. 0 when the first step
+// did not give what it must: the relation checked at the end cannot see that.
+static int ladder(x25519_fe_t *x25519, const uint8_t *k)
 {
     uint32_t swap = 0;
+    int started = 0;
 
     set_constant(x25519, X2, 1);
     field_engine_sub(Z2, X2, X2);
@@ -136,9 +152,13 @@ static void ladder(x25519_fe_t *x25519, const uint8_t *k)
         write_swap(x25519, swap ^ bit);
         swap = bit;
         RUN(ladder_step, COUNT(ladder_step));
+        if (t == 254) {
+            started = first_step_holds(x25519);
+        }
     }
     write_swap(x25519, swap);
     RUN(ladder_step, SWAP_ONLY);
+    return started;
 }
 
 // out = X2/Z2, after checking the ladder and then the quotient
@@ -223,8 +243,8 @@ static __attribute__((noinline)) ecc_fe_result_t x25519_multiply(x25519_fe_t *x2
             load_u(x25519, X1, peer);
             set_constant(x25519, A24, 121665);
             set_constant(x25519, TWO_A, 2 * 486662);
-            ladder(x25519, k);
-            result = u_loaded(x25519, peer) ? affine_result(x25519, out) : ECC_FE_ENGINE_ERROR;
+            int started = ladder(x25519, k);
+            result = started && u_loaded(x25519, peer) ? affine_result(x25519, out) : ECC_FE_ENGINE_ERROR;
         }
         if (field_engine_wipe(fe) != FIELD_ENGINE_OK) {
             result = ECC_FE_ENGINE_ERROR;
