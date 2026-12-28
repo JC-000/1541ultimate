@@ -135,8 +135,9 @@ static ecc_fe_result_t affine_result(x25519_fe_t *x25519, uint8_t *out)
             return ECC_FE_ENGINE_ERROR;
         }
     }
-    field_engine_from_mont(T0, T0);
-    field_engine_read_limbs(fe, T0, limbs);
+    // not in place: a repeated command would divide by R a second time
+    field_engine_from_mont(T1, T0);
+    field_engine_read_limbs(fe, T1, limbs);
     for (int i = 0; i < LIMBS; i++) {
         out[4 * i] = (uint8_t)limbs[i];
         out[4 * i + 1] = (uint8_t)(limbs[i] >> 8);
