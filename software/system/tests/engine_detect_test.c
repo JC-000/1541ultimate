@@ -6,6 +6,14 @@
  * builds this once per method of engine_available().
  */
 #include <stdio.h>
+
+// Noted before the header gives ENGINE_DETECT its default
+#ifdef ENGINE_DETECT
+#define BUILT_WITHOUT_OPTION 0
+#else
+#define BUILT_WITHOUT_OPTION 1
+#endif
+
 #include "engine_detect.h"
 #include "field_engine.h"
 #include "test_util.h"
@@ -105,7 +113,8 @@ int main(void)
     seed_zeros = 0;
     seed_reads = version_reads = 0;
     version_value = 0x52;
-    int expected = ENGINE_DETECT != ENGINE_DETECT_NEVER;
+    // Without the option the answer is 'no', whatever the header's default says
+    int expected = !BUILT_WITHOUT_OPTION && ENGINE_DETECT != ENGINE_DETECT_NEVER;
     EXPECT(engine_available() == expected);
     EXPECT(seed_reads == (ENGINE_DETECT == ENGINE_DETECT_TRNG));
     EXPECT(version_reads == (ENGINE_DETECT == ENGINE_DETECT_CORE_VERSION));
