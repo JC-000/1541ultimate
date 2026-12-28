@@ -16,6 +16,12 @@
  * the Pollard and elliptic curve methods of factorization", 1987; C. Costello,
  * B. Smith, "Montgomery curves and their arithmetic", 2017). It holds for u on the
  * curve and on its twist, so peer values are covered too, and needs no y.
+ *
+ * That relation holds for whatever u is in X1 and whatever scalar the ladder ran
+ * over, so two more things are compared: u is loaded a second time and compared
+ * with X1, and the bytes returned are converted back and compared with the checked
+ * quotient. A fault that makes the ladder use another scalar (a wrong swap word or
+ * a lost command in its first steps) is not detected.
  */
 #include <string.h>
 #include "x25519_fe.h"
@@ -86,6 +92,28 @@ static void set_constant(x25519_fe_t *x25519, int reg, uint32_t value)
     field_engine_to_mont(reg, U0);
 }
 
+// reg = u of the peer in Montgomery form; a NULL peer is the base point, u = 9
+static void load_u(x25519_fe_t *x25519, int reg, const uint8_t *peer)
+{
+    uint32_t limbs[LIMBS] = { 9 };
+
+    if (peer) {
+        load_le(limbs, peer);
+        limbs[LIMBS - 1] &= 0x7FFFFFFFu;
+    }
+    // may be p or more: the product in to_mont is still fully reduced
+    field_engine_write_limbs(x25519->fe, U0, limbs);
+    field_engine_to_mont(reg, U0);
+}
+
+// Whether X1 still is u of the peer
+static int u_loaded(x25519_fe_t *x25519, const uint8_t *peer)
+{
+    load_u(x25519, T0, peer);
+    field_engine_sub(T0, T0, X1);
+    return field_engine_is_zero(x25519->fe, T0);
+}
+
 static void write_swap(x25519_fe_t *x25519, uint32_t swap)
 {
     // 2^256 mod p = 38, the number 1 in Montgomery form
@@ -144,8 +172,13 @@ static ecc_fe_result_t affine_result(x25519_fe_t *x25519, uint8_t *out)
         out[4 * i + 2] = (uint8_t)(limbs[i] >> 16);
         out[4 * i + 3] = (uint8_t)(limbs[i] >> 24);
     }
+    // the bytes returned, in Montgomery form again, must be the quotient in T0
+    load_le(limbs, out);
+    field_engine_write_limbs(fe, U0, limbs);
+    field_engine_to_mont(T1, U0);
+    field_engine_sub(T1, T1, T0);
     field_engine_cleanse(limbs, sizeof(limbs));
-    return ECC_FE_OK;
+    return field_engine_is_zero(fe, T1) ? ECC_FE_OK : ECC_FE_ENGINE_ERROR;
 }
 
 void x25519_fe_init(x25519_fe_t *x25519, field_engine_t *fe)
@@ -174,7 +207,6 @@ static __attribute__((noinline)) ecc_fe_result_t x25519_multiply(x25519_fe_t *x2
 {
     field_engine_t *fe = x25519->fe;
     uint8_t k[X25519_FE_BYTES];
-    uint32_t limbs[LIMBS] = { 9 };
     ecc_fe_result_t result;
 
     if (!fe->available || !fe->tested) {
@@ -188,17 +220,11 @@ static __attribute__((noinline)) ecc_fe_result_t x25519_multiply(x25519_fe_t *x2
         field_engine_lock();
         result = select_field(x25519);
         if (result == ECC_FE_OK) {
-            if (peer) {
-                load_le(limbs, peer);
-                limbs[LIMBS - 1] &= 0x7FFFFFFFu;
-            }
-            // may be p or more: the product in to_mont is still fully reduced
-            field_engine_write_limbs(fe, U0, limbs);
-            field_engine_to_mont(X1, U0);
+            load_u(x25519, X1, peer);
             set_constant(x25519, A24, 121665);
             set_constant(x25519, TWO_A, 2 * 486662);
             ladder(x25519, k);
-            result = affine_result(x25519, out);
+            result = u_loaded(x25519, peer) ? affine_result(x25519, out) : ECC_FE_ENGINE_ERROR;
         }
         if (field_engine_wipe(fe) != FIELD_ENGINE_OK) {
             result = ECC_FE_ENGINE_ERROR;

@@ -232,6 +232,7 @@ static unsigned long one_fault_each(fem_fault_t kind, uint64_t first, uint64_t l
 
     for (uint64_t n = first; n < last; n++) {
         if (!cached) { // an error drops the constants of the field: compute them again
+            fe.fault = 0; // sticky after a damaged status read
             CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_OK, "good engine");
         }
         fem_fault(kind, n, bit);

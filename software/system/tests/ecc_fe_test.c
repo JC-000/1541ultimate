@@ -292,7 +292,8 @@ static void test_single_faults(void)
                 for (uint32_t bit = 0; bit < w; bit += w - 3) {
                     int cached = 0;
                     for (uint64_t n = last - 48; n < last; n++) {
-                        if (!cached) {
+                        if (!cached) { // an error drops the constants of the field: compute them again
+                            fe.fault = 0; // sticky after a damaged status read
                             CHECK(ecc_fe_public_key(&ecc, d, out) == ECC_FE_OK, "good engine");
                         }
                         fem_fault(kinds[k], n, bit);

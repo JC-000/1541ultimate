@@ -10,8 +10,9 @@
  * do not depend on the key.
  *
  * As the functions of ecc_fe.h: the engine must have been enabled by
- * ecc_engine_enable(), the result is checked before it is returned, the calling
- * task is blocked, and an x25519_fe_t must not be used by two tasks at once.
+ * ecc_engine_enable(), the result is checked before it is returned (which does not
+ * cover the scalar the engine was made to use, see x25519_fe.c), the calling task
+ * is blocked, and an x25519_fe_t must not be used by two tasks at once.
  */
 #ifndef X25519_FE_H
 #define X25519_FE_H

@@ -7,7 +7,7 @@
  *
  * The status register of the engine cannot show wrong arithmetic, so this is what
  * keeps an FPGA with a broken engine out of use. Faults that only happen now and
- * then are caught by the checks on each result (see ecc_fe.c).
+ * then are for the checks on each result (see ecc_fe.c and x25519_fe.c).
  */
 #ifndef ECC_ENGINE_H
 #define ECC_ENGINE_H

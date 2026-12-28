@@ -325,10 +325,21 @@ static void multiply_secret(ecc_fe_t *ecc, const uint8_t *scalar)
     }
 }
 
+// Whether 'number', converted into Montgomery form again, is what reg holds. For a
+// result: covers the conversion out of that form, the read of the words and their
+// conversion to bytes.
+static int matches(ecc_fe_t *ecc, int reg, const uint8_t *number)
+{
+    write_number(ecc, U0, number);
+    field_engine_to_mont(U0, U0);
+    field_engine_sub(U0, U0, reg);
+    return field_engine_is_zero(ecc->fe, U0);
+}
+
 // Affine coordinates of Q, which is not at infinity; y may be NULL. The point is
-// checked against the curve equation before anything is returned: an engine that
-// computes wrongly (an FPGA without the fix for repeated accesses, for one) reports
-// nothing in its status register.
+// checked against the curve equation, and each number returned against the point:
+// an engine that computes wrongly (an FPGA without the fix for repeated accesses,
+// for one) reports nothing in its status register.
 static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
 {
     uint32_t exponent[ECC_FE_MAX_LIMBS];
@@ -348,9 +359,15 @@ static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
     }
     field_engine_from_mont(T0, SX);
     read_number(ecc, T0, x);
+    if (!matches(ecc, SX, x)) {
+        return ECC_FE_ENGINE_ERROR;
+    }
     if (y) {
         field_engine_from_mont(T1, SY);
         read_number(ecc, T1, y);
+        if (!matches(ecc, SY, y)) {
+            return ECC_FE_ENGINE_ERROR;
+        }
     }
     return ECC_FE_OK;
 }
