@@ -374,6 +374,34 @@ static void test_enable(void)
     }
 }
 
+// A result bit stuck in a word that only P-384 computes (P-256 and X25519 use the
+// low 256 bits): the known answer test must see it
+static void test_enable_wide_words(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    for (int c = 0; c < 2; c++) {
+        const int w = configs[c][0];
+        unsigned long enabled = 0, cases = 0;
+
+        for (int word = 256 / w; word < 384 / w; word++) {
+            for (int bit = 0; bit < w; bit += w - 1) {
+                for (int value = 0; value < 2; value++) {
+                    fem_init(w, configs[c][1]);
+                    fem_stick_bit(word, bit, value);
+                    ecc_fe_result_t result = ecc_engine_enable(&fe, 1, &ecc);
+                    fem_stick_bit(0, 0, -1);
+                    CHECK(result == ECC_FE_ENGINE_ERROR && refused(), "%d bit words: word %d bit %d stuck at %d",
+                          w, word, bit, value);
+                    enabled += result == ECC_FE_OK;
+                    cases++;
+                }
+            }
+        }
+        printf("%d bit words: stuck bit in the upper words, %lu of %lu enabled\n", w, enabled, cases);
+    }
+}
+
 // A wrong status read disables the engine until it is enabled again
 static void test_sticky_fault(void)
 {
@@ -505,6 +533,7 @@ int main(int argc, char **argv)
     }
     curve = &ecc_fe_p256;
     test_enable();
+    test_enable_wide_words();
     test_sticky_fault();
     test_constants_recomputed();
     test_narrow_engine();
