@@ -23,9 +23,9 @@ output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test
 # The presence decision, once per method that engine_available() can be built with
 ENGINE_METHODS = 0 1 2 3
 ENGINE_DETECT_TESTS = $(ENGINE_METHODS:%=output/engine_detect_test_%)
-$(ENGINE_DETECT_TESTS): output/engine_detect_test_%: engine_detect_test.c test_util.h ../engine_detect.c ../engine_detect.h ../trng.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+$(ENGINE_DETECT_TESTS): output/engine_detect_test_%: engine_detect_test.c test_util.h ../engine_detect.c ../engine_detect.h trng_present_stub.c trng_present_stub.h ../trng.h ../field_engine.c ../field_engine.h ../field_engine_io.h
 	mkdir -p output
-	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -DENGINE_DETECT=$* -DENGINE_MIN_CORE_VERSION=0x52 -I. -I.. engine_detect_test.c ../engine_detect.c ../field_engine.c -o $@
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -DENGINE_DETECT=$* -DENGINE_MIN_CORE_VERSION=0x52 -I. -I.. engine_detect_test.c trng_present_stub.c ../engine_detect.c ../field_engine.c -o $@
 
 # The answer of trng_present() is kept, so one process per case
 TRNG_PRESENT_CASES = 1 2 3 4 5 6 7 8 9 10
@@ -34,9 +34,9 @@ output/trng_present_test: trng_present_test.c test_util.h ../trng.c ../trng.h
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. trng_present_test.c ../trng.c -o $@
 
 # And built without the option, as a product that says nothing is
-output/engine_detect_test_default: engine_detect_test.c test_util.h ../engine_detect.c ../engine_detect.h ../trng.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+output/engine_detect_test_default: engine_detect_test.c test_util.h ../engine_detect.c ../engine_detect.h trng_present_stub.c trng_present_stub.h ../trng.h ../field_engine.c ../field_engine.h ../field_engine_io.h
 	mkdir -p output
-	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. engine_detect_test.c ../engine_detect.c ../field_engine.c -o $@
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. engine_detect_test.c trng_present_stub.c ../engine_detect.c ../field_engine.c -o $@
 
 # Random P-256 cases, from OpenSSL (python 'cryptography') when installed
 ECC_RANDOM_CASES ?= 2000

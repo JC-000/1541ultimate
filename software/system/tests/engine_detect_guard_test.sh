@@ -41,5 +41,12 @@ for method in -1 4 7; do
 done
 expect "needs ENGINE_MIN_CORE_VERSION" -D__riscv -DENGINE_DETECT=2
 
+# On the Nios II the start-up call must not need trng.c
+checks=$((checks + 1))
+if $CC -std=c11 -E -I. -I.. $nios ../engine_detect.c | grep -q 'trng_present();'; then
+    failures=$((failures + 1))
+    echo "FAIL: the Nios II build calls trng_present()"
+fi
+
 echo "engine_detect_guard_test: $checks checks, $failures failures"
 [ $failures -eq 0 ]

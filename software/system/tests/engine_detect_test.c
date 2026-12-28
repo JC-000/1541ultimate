@@ -15,27 +15,15 @@
 #endif
 
 #include "engine_detect.h"
+#include "trng_present_stub.h"
 #include "field_engine.h"
 #include "test_util.h"
 
 #define EXPECT(c) CHECK(c, "%s", #c)
 
-static uint32_t seed_value;
-static int seed_zeros;      // reads that return 0 before seed_value
-static int seed_reads;
 static int version_reads;
 static uint8_t version_value;
 static int engine_accesses;
-
-uint32_t trng_read_seed(void)
-{
-    seed_reads++;
-    if (seed_zeros > 0) {
-        seed_zeros--;
-        return 0;
-    }
-    return seed_value;
-}
 
 uint8_t engine_detect_core_version(void)
 {
@@ -58,12 +46,11 @@ void field_engine_io_write(uint32_t offset, uint32_t value)
     engine_accesses++;
 }
 
-static int decide_seed(uint32_t value, int zeros)
+static int decide_trng(int present)
 {
-    engine_detect_probe_t probe = { trng_read_seed, 0 };
-    seed_value = value;
-    seed_zeros = zeros;
-    seed_reads = 0;
+    engine_detect_probe_t probe = { trng_present, 0 };
+    trng_present_stub_answer = present;
+    trng_present_stub_calls = 0;
     return engine_detect_decide(ENGINE_DETECT_TRNG, 0, &probe);
 }
 
@@ -76,22 +63,12 @@ static int decide_version(uint8_t version, unsigned minimum)
 
 int main(void)
 {
-    // No TRNG: the CSR reads zero; give up after a bounded number of reads
-    EXPECT(decide_seed(0, 0) == 0);
-    EXPECT(seed_reads == ENGINE_DETECT_SEED_POLLS);
-
-    // Every state other than the all zero start-up value proves a TRNG
-    EXPECT(decide_seed(0x40000000u, 0) == 1);  // WAIT
-    EXPECT(decide_seed(0x80000000u, 0) == 1);  // ES16, word 0
-    EXPECT(decide_seed(0x80001234u, 0) == 1);  // ES16
-    EXPECT(decide_seed(0xC0000000u, 0) == 1);  // DEAD: broken noise, engine still there
-    EXPECT(seed_reads == 1);
-
-    // Start-up: zero for a while first, up to the last read allowed
-    EXPECT(decide_seed(0x40000000u, 3 * TRNG_CLOCKS_PER_WORD) == 1);
-    EXPECT(decide_seed(0x40000000u, ENGINE_DETECT_SEED_POLLS - 1) == 1);
-    EXPECT(seed_reads == ENGINE_DETECT_SEED_POLLS);
-    EXPECT(decide_seed(0x40000000u, ENGINE_DETECT_SEED_POLLS) == 0);
+    // The TRNG method is the answer of trng_present(), asked once
+    EXPECT(decide_trng(0) == 0);
+    EXPECT(trng_present_stub_calls == 1);
+    EXPECT(decide_trng(1) == 1);
+    EXPECT(trng_present_stub_calls == 1);
+    EXPECT(decide_trng(-1) == 0);              // only a clear yes counts
 
     EXPECT(decide_version(0x52, 0x52) == 1);
     EXPECT(decide_version(0x60, 0x52) == 1);
@@ -99,7 +76,7 @@ int main(void)
     EXPECT(decide_version(0x51, 0) == 0);      // no minimum given
 
     engine_detect_probe_t none = { 0, 0 };
-    seed_reads = version_reads = 0;
+    version_reads = 0;
     EXPECT(engine_detect_decide(ENGINE_DETECT_NEVER, 1, &none) == 0);
     EXPECT(engine_detect_decide(ENGINE_DETECT_ALWAYS, 0, &none) == 1);
     EXPECT(engine_detect_decide(ENGINE_DETECT_TRNG, 0, &none) == 0);
@@ -108,22 +85,25 @@ int main(void)
     EXPECT(engine_detect_decide(99, 1, &none) == 0);
     EXPECT(engine_accesses == 0);
 
-    // engine_available() for the method of this build: the stubs say yes
-    seed_value = 0x40000000u;
-    seed_zeros = 0;
-    seed_reads = version_reads = 0;
+    // The start-up function for the method of this build: the stubs say yes
+    trng_present_stub_answer = 1;
+    trng_present_stub_calls = 0;
+    version_reads = 0;
     version_value = 0x52;
     // Without the option the answer is 'no', whatever the header's default says
     int expected = !BUILT_WITHOUT_OPTION && ENGINE_DETECT != ENGINE_DETECT_NEVER;
-    EXPECT(engine_available() == expected);
-    EXPECT(seed_reads == (ENGINE_DETECT == ENGINE_DETECT_TRNG));
+    EXPECT(engine_detect_start() == expected);
+    // trng_present() is asked at start-up by every build, so that later callers
+    // find the answer
+    EXPECT(trng_present_stub_calls >= 1);
     EXPECT(version_reads == (ENGINE_DETECT == ENGINE_DETECT_CORE_VERSION));
 
-    // Recorded once: a later change of the registers is not looked at
-    seed_value = 0;
+    // Recorded once: a later change is not looked at
+    trng_present_stub_answer = 0;
+    trng_present_stub_calls = 0;
     version_value = 0;
     EXPECT(engine_available() == expected);
-    EXPECT(seed_reads == (ENGINE_DETECT == ENGINE_DETECT_TRNG));
+    EXPECT(trng_present_stub_calls == 0);
     EXPECT(version_reads == (ENGINE_DETECT == ENGINE_DETECT_CORE_VERSION));
     EXPECT(engine_accesses == 0);
 

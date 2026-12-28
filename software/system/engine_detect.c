@@ -3,10 +3,9 @@
  *
  * See engine_detect.h.
  *
- * Why the TRNG can stand for the engine: the 'seed' CSR of a core without g_trng
- * reads as zero and is not trapped (csr.vhd). With g_trng its two top bits leave
- * the start-up state within a few windows, whether the noise source is healthy
- * (WAIT, ES16) or broken (DEAD). So any value other than zero proves a TRNG.
+ * Why the TRNG can stand for the engine: see trng_present() in trng.c for how a
+ * TRNG is found. Without g_trng the 'seed' CSR reads as zero and is not trapped
+ * (csr.vhd).
  */
 #include "engine_detect.h"
 
@@ -32,16 +31,10 @@ int engine_detect_decide(int method, unsigned min_core_version, const engine_det
     case ENGINE_DETECT_ALWAYS:
         return 1;
     case ENGINE_DETECT_TRNG:
-        if (!probe || !probe->read_seed) {
+        if (!probe || !probe->trng_present) {
             return 0;
         }
-        // A word that happens to be read is thrown away
-        for (int i = 0; i < ENGINE_DETECT_SEED_POLLS; i++) {
-            if (probe->read_seed() != 0) {
-                return 1;
-            }
-        }
-        return 0;
+        return probe->trng_present() == 1;
     case ENGINE_DETECT_CORE_VERSION:
         if (!probe || !probe->core_version || !min_core_version) {
             return 0;
@@ -66,16 +59,24 @@ static uint8_t engine_detect_core_version(void) { return getFpgaVersion(); }
 
 int engine_available(void)
 {
-    static int8_t decision = -1;
+    static volatile int8_t decision = -1;
 
     if (decision < 0) {
         engine_detect_probe_t probe = { 0, 0 };
 #if ENGINE_DETECT == ENGINE_DETECT_TRNG
-        probe.read_seed = trng_read_seed;
+        probe.trng_present = trng_present;
 #elif ENGINE_DETECT == ENGINE_DETECT_CORE_VERSION
         probe.core_version = engine_detect_core_version;
 #endif
         decision = (int8_t)engine_detect_decide(ENGINE_DETECT, ENGINE_MIN_CORE_VERSION, &probe);
     }
     return decision;
+}
+
+int engine_detect_start(void)
+{
+#if !defined(NIOS) && (defined(__riscv) || defined(RUNS_ON_PC))
+    (void)trng_present();
+#endif
+    return engine_available();
 }
