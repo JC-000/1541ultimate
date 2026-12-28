@@ -123,17 +123,21 @@ static void write_swap(x25519_fe_t *x25519, uint32_t swap)
 
 // Bit 254 of a clamped scalar is 1, so the first step must leave u(P) in X3/Z3 and
 // twice P in X2/Z2, whatever the key. Twice P is at infinity (Z2 = 0) only for
-// u = 0. Three zero tests in every case, on T0, Z2 and X1.
+// u = 0. Three zero tests when the step holds, on T0, Z2 and X1. Each result is used
+// at once where it can be: it comes from secret numbers, and one kept across a call
+// is stored on the stack.
 static int first_step_holds(x25519_fe_t *x25519)
 {
     field_engine_t *fe = x25519->fe;
 
     field_engine_mul(T0, X1, Z3);
     field_engine_sub(T0, T0, X3);
-    int same = field_engine_is_zero(fe, T0);
+    if (!field_engine_is_zero(fe, T0)) {
+        return 0;
+    }
     int infinity = field_engine_is_zero(fe, Z2);
     int u_is_zero = field_engine_is_zero(fe, X1);
-    return same & ((infinity ^ 1) | u_is_zero);
+    return (infinity ^ 1) | u_is_zero;
 }
 
 // X2/Z2 = k u(P) and X3/Z3 = (k + 1) u(P) for u(P) in X1. 0 when the first step
@@ -141,7 +145,6 @@ static int first_step_holds(x25519_fe_t *x25519)
 static int ladder(x25519_fe_t *x25519, const uint8_t *k)
 {
     uint32_t swap = 0;
-    int started = 0;
 
     set_constant(x25519, X2, 1);
     field_engine_sub(Z2, X2, X2);
@@ -152,13 +155,13 @@ static int ladder(x25519_fe_t *x25519, const uint8_t *k)
         write_swap(x25519, swap ^ bit);
         swap = bit;
         RUN(ladder_step, COUNT(ladder_step));
-        if (t == 254) {
-            started = first_step_holds(x25519);
+        if (t == 254 && !first_step_holds(x25519)) {
+            return 0;
         }
     }
     write_swap(x25519, swap);
     RUN(ladder_step, SWAP_ONLY);
-    return started;
+    return 1;
 }
 
 // out = X2/Z2, after checking the ladder and then the quotient
