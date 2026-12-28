@@ -10,6 +10,16 @@
 // cycles, so this is at least 64 times the period in which the hardware makes a word.
 #define TRNG_MAX_POLLS (16 * TRNG_CLOCKS_PER_WORD)
 
+// -1: not known yet, 0: no TRNG, 1: TRNG. Never changed once it is 0 or 1.
+static volatile int8_t trng_presence = -1;
+
+static void trng_remember(int present)
+{
+    if (trng_presence < 0) {
+        trng_presence = (int8_t)present;
+    }
+}
+
 #ifndef RUNS_ON_PC
 uint32_t trng_read_seed(void)
 {
@@ -23,8 +33,14 @@ uint32_t trng_read_seed(void)
 
 static trng_result_t trng_read_word(uint16_t *word)
 {
+    uint32_t seen = 0; // all values read, combined
+
     for (int i = 0; i < TRNG_MAX_POLLS; i++) {
         uint32_t seed = trng_read_seed();
+        seen |= seed;
+        if (seed) {
+            trng_remember(1);
+        }
         switch (TRNG_STATE(seed)) {
         case TRNG_ES16:
             *word = (uint16_t)seed;
@@ -34,6 +50,9 @@ static trng_result_t trng_read_word(uint16_t *word)
         default: // the hardware starts again by itself after a failed health test
             break;
         }
+    }
+    if (!seen) {
+        trng_remember(0);
     }
     return TRNG_TIMEOUT;
 }
@@ -56,4 +75,16 @@ trng_result_t trng_read(void *buffer, size_t length)
         }
     }
     return TRNG_OK;
+}
+
+int trng_present(void)
+{
+    // A word that happens to be read is thrown away
+    for (int i = 0; trng_presence < 0 && i < TRNG_MAX_POLLS; i++) {
+        if (trng_read_seed() != 0) {
+            trng_remember(1);
+        }
+    }
+    trng_remember(0); // no effect if the answer is known by now
+    return trng_presence;
 }

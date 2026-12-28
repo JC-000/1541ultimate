@@ -27,6 +27,12 @@ $(ENGINE_DETECT_TESTS): output/engine_detect_test_%: engine_detect_test.c test_u
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -DENGINE_DETECT=$* -DENGINE_MIN_CORE_VERSION=0x52 -I. -I.. engine_detect_test.c ../engine_detect.c ../field_engine.c -o $@
 
+# The answer of trng_present() is kept, so one process per case
+TRNG_PRESENT_CASES = 1 2 3 4 5 6 7 8 9 10
+output/trng_present_test: trng_present_test.c test_util.h ../trng.c ../trng.h
+	mkdir -p output
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. trng_present_test.c ../trng.c -o $@
+
 # Random P-256 cases, from OpenSSL (python 'cryptography') when installed
 ECC_RANDOM_CASES ?= 2000
 output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
@@ -34,11 +40,12 @@ output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_random_vectors.py $(ECC_RANDOM_CASES) > $@.tmp
 	mv $@.tmp $@
 
-test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt $(ENGINE_DETECT_TESTS)
+test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/trng_present_test $(ENGINE_DETECT_TESTS)
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
 	./output/ecc_fe_test ecc_fe_vectors.txt output/ecc_fe_random_vectors.txt
+	for n in $(TRNG_PRESENT_CASES); do ./output/trng_present_test $$n || exit 1; done
 	for t in $(ENGINE_DETECT_TESTS); do ./$$t || exit 1; done
 
 # Model of the field engine against its VHDL; needs GHDL
