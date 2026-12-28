@@ -79,6 +79,15 @@ typedef struct {
 int trng_mbedtls_set_second_source(const trng_second_source_t *source);
 const trng_second_stats_t *trng_mbedtls_second_stats(void);
 
+// The first seed may have been made before the source was there: at start-up, before
+// the module answered, or on a task that must not wait. The library seeds again only
+// after many requests. So the code that sets the library up calls this after
+// psa_crypto_init(), and again before later use, on a task that may wait; 'reseed'
+// is psa_random_reseed(NULL, 0). It calls 'reseed' and returns 1 when the generator
+// holds no byte of the source yet and the source can be asked now, else returns 0.
+// A failed reseed leaves the generator usable.
+int trng_mbedtls_make_up_second_source(void (*reseed)(void));
+
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,

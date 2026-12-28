@@ -22,6 +22,8 @@ void trng_mbedtls_test_wiped(const void *buffer, size_t length);
 
 static const trng_second_source_t *second;
 static trng_second_stats_t stats;
+// The library's generator has been given bytes of the second source
+static uint8_t holds_second;
 
 // The words must not stay on the stack
 static void wipe(void *buffer, size_t length)
@@ -49,7 +51,18 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void)
     return &stats;
 }
 
-// XORs the second source over output that already has full entropy from the TRNG.
+int trng_mbedtls_make_up_second_source(void (*reseed)(void))
+{
+    const trng_second_source_t *source = second;
+    // May this task wait comes first, as in the callback
+    if (holds_second || !source || !source->may_wait() || !source->ready()) {
+        return 0;
+    }
+    reseed();
+    return 1;
+}
+
+// XORs the second source over output whose estimate comes from the TRNG.
 // Nothing here can fail the callback. Its own function, so that its buffer is only
 // on the stack while it is used.
 static void mix_second_source(uint8_t *output, size_t output_size)
@@ -84,6 +97,7 @@ static void mix_second_source(uint8_t *output, size_t output_size)
         }
         // All zeros is a source that wrote nothing: it added nothing
         if (any) {
+            holds_second = 1;
             stats.mixed++;
         } else {
             stats.empty++;
@@ -116,6 +130,9 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
                 // stand in for the TRNG: its entropy is not counted.
                 wipe(words, sizeof(words));
                 memset(output, 0, output_size);
+                // A first seed that fails leaves no generator, whatever it was
+                // given before. After a failed reseed this costs one more reseed.
+                holds_second = 0;
                 return TRNG_ENTROPY_INSUFFICIENT;
             }
             for (size_t i = 0; i < n; i++) {

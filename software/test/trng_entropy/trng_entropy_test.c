@@ -303,6 +303,75 @@ static void test_second_source(void)
     CHECK(all_zero(x, 128) && fetch_calls == 0);
 }
 
+// ---- making up a seed without the second source ---------------------------------
+static int reseed_calls;
+
+// What psa_random_reseed() does to the callback: one call
+static void fake_reseed(void)
+{
+    uint8_t out[128];
+    size_t bits;
+    reseed_calls++;
+    reset_rng(RNG_GOOD);
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == 0);
+}
+
+// One callback, as at a seed
+static void gather(void)
+{
+    uint8_t out[128], x[128];
+    trng_second_stats_t d;
+    run(128, out, x, &d);
+}
+
+static void dead_trng(void)
+{
+    reset_rng(RNG_DEAD);
+    expect_failure();
+}
+
+static void test_make_up(void)
+{
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+    dead_trng(); // no generator holds anything
+    reseed_calls = 0;
+    reset_source(SRC_GOOD);
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0); // no source
+
+    CHECK(trng_mbedtls_set_second_source(&fake) == 0);
+    // the first seed: the module is not there yet
+    src_ready = 0;
+    gather();
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 0);
+    // it is there, but this task must not wait: nothing is asked of the source
+    src_ready = 1;
+    src_may_wait = 0;
+    ready_calls = 0;
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 0);
+    CHECK(ready_calls == 0);
+    // a reseed that the module does not answer is tried again the next time
+    src_may_wait = 1;
+    src_mode = SRC_TIMEOUT;
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 1);
+    src_mode = SRC_GOOD;
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 2);
+    // once mixed, never again, also when a later seed misses
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 2);
+    src_mode = SRC_TIMEOUT;
+    gather();
+    src_mode = SRC_GOOD;
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 2);
+
+    // A first seed that mixed and then failed for the TRNG leaves no generator: the
+    // next one that misses is made up
+    dead_trng();
+    src_mode = SRC_TIMEOUT;
+    gather();
+    src_mode = SRC_GOOD;
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 3);
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+}
+
 // ---- tests ----------------------------------------------------------------------
 static void test_wipes(void)
 {
@@ -385,7 +454,8 @@ int main(void)
     test_trng_fails();
     test_flags();
     test_wipes();
-    test_second_source(); // last: it registers a source
+    test_second_source(); // from here on a source is registered
+    test_make_up();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
