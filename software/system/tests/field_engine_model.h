@@ -26,6 +26,7 @@ typedef struct {
     uint64_t trace_hash;     // over offset, direction and command word, not data
     uint64_t data_hash;      // over the written data words; differs with the data
     uint64_t undefined;      // operations the model cannot predict
+    uint64_t own_source;     // commands whose destination is also a source
 } fem_stats_t;
 
 // word_bits 16 or 32, stride_bits 0..5; as after a reset of the FPGA
@@ -46,6 +47,25 @@ void fem_force_status(uint32_t status);
 // Off (0) after fem_init(). The status register shows nothing of it.
 void fem_repeat_commands(uint32_t per_65536, uint32_t seed);
 uint64_t fem_repeats(void); // commands executed twice since then
+
+// Fault injection: one fault, at the n-th (from 0) event of its kind after the call.
+// REPEAT counts only commands whose destination is also a source (repeating any
+// other one changes nothing) and LOSE and RESULT count all commands. 'bit' is the
+// bit flipped, of the result (the zero flag for a zero test) or of the word read or
+// written. FEM_FAULT_NONE disarms.
+typedef enum {
+    FEM_FAULT_NONE,
+    FEM_FAULT_REPEAT, // executed twice
+    FEM_FAULT_LOSE,   // not executed
+    FEM_FAULT_RESULT, // one bit of the result is wrong
+    FEM_FAULT_READ,   // one bit of a CPU read is wrong
+    FEM_FAULT_WRITE,  // one bit of a CPU write is wrong
+} fem_fault_t;
+void fem_fault(fem_fault_t kind, uint64_t n, uint32_t bit);
+
+// Fault injection: bit 'bit' of word 'word' of every result is stuck at 'value'
+// (0 or 1); a negative value ends it. Off after fem_init().
+void fem_stick_bit(int word, int bit, int value);
 
 // Fault injection: every MUL is wrong in one bit while the lowest word of the
 // modulus is 'low_word' (taken at the word width). Off (0) after fem_init().

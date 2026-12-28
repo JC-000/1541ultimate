@@ -27,6 +27,10 @@ static struct {
     uint32_t repeat_random;
     uint64_t repeats;
     uint32_t broken_modulus;    // low word of the modulus MUL is wrong for
+    fem_fault_t fault;          // the single fault
+    uint64_t fault_left;        // events of its kind still to pass
+    uint32_t fault_bit;
+    int      stuck_word, stuck_bit, stuck_value;
     // timing
     unsigned cost_command, cost_access;
     uint64_t cpu_time, engine_free, engine_idle;
@@ -56,6 +60,7 @@ void fem_init(int word_bits, int stride_bits)
     m.smax = (1u << stride_bits) - 1; // reset value of smax: all ones
     m.cost_command = 10;
     m.cost_access = 6;
+    m.stuck_value = -1;
     fem_stats_clear();
 }
 
@@ -90,6 +95,30 @@ uint64_t fem_repeats(void)
 void fem_break_modulus(uint32_t low_word)
 {
     m.broken_modulus = low_word;
+}
+
+void fem_fault(fem_fault_t kind, uint64_t n, uint32_t bit)
+{
+    m.fault = kind;
+    m.fault_left = n;
+    m.fault_bit = bit;
+}
+
+void fem_stick_bit(int word, int bit, int value)
+{
+    m.stuck_word = word;
+    m.stuck_bit = bit;
+    m.stuck_value = value;
+}
+
+// 1 when the fault of 'kind' is due now
+static int fault_due(fem_fault_t kind)
+{
+    if (m.fault != kind || m.fault_left--) {
+        return 0;
+    }
+    m.fault = FEM_FAULT_NONE;
+    return 1;
 }
 
 void fem_force_status(uint32_t status)
@@ -246,9 +275,46 @@ static unsigned execute(uint32_t command)
     }
 }
 
+static int has_own_source(uint32_t command)
+{
+    unsigned op = command & 7;
+    unsigned d = (command >> 8) & 63;
+
+    return op <= OP_CPY && (d == ((command >> 16) & 63) || (op != OP_CPY && d == ((command >> 24) & 63)));
+}
+
+static void damage_result(uint32_t command)
+{
+    unsigned op = command & 7;
+    uint32_t *d = reg((command >> 8) & 63);
+
+    if (op <= OP_CPY && m.stuck_value >= 0 && (unsigned)m.stuck_word <= m.smax) {
+        d[m.stuck_word] = (d[m.stuck_word] & ~(1u << m.stuck_bit)) | ((uint32_t)m.stuck_value << m.stuck_bit);
+    }
+    if (fault_due(FEM_FAULT_RESULT)) {
+        if (op <= OP_CPY) {
+            unsigned bit = m.fault_bit % ((m.smax + 1) * (unsigned)m.w);
+            d[bit / (unsigned)m.w] ^= 1u << (bit % (unsigned)m.w);
+        } else {
+            m.zf ^= 1;
+        }
+    }
+}
+
 static void issue_command(uint32_t command)
 {
-    unsigned steps = execute(command);
+    int own = has_own_source(command);
+    m.stats.own_source += own;
+    unsigned steps;
+    if (fault_due(FEM_FAULT_LOSE)) {
+        steps = 1;
+    } else {
+        steps = execute(command);
+        if (own && fault_due(FEM_FAULT_REPEAT)) {
+            execute(command);
+        }
+        damage_result(command);
+    }
     if (m.repeat_rate) {
         m.repeat_random = m.repeat_random * 1664525u + 1013904223u;
         if ((m.repeat_random >> 16) < m.repeat_rate) {
@@ -297,6 +363,9 @@ void field_engine_io_write(uint32_t offset, uint32_t value)
     trace(offset, 1, 0);
     m.stats.data_writes++;
     hash(&m.stats.data_hash, value);
+    if (fault_due(FEM_FAULT_WRITE)) {
+        value ^= 1u << (m.fault_bit % (unsigned)m.w);
+    }
 
     if (region == 0) {
         m.oram[word & ((64u << m.sb) - 1)] = value & m.mask;
@@ -314,7 +383,7 @@ void field_engine_io_write(uint32_t offset, uint32_t value)
     }
 }
 
-uint32_t field_engine_io_read(uint32_t offset)
+static uint32_t read_word(uint32_t offset)
 {
     unsigned region = (offset >> 13) & 3;
 
@@ -332,4 +401,13 @@ uint32_t field_engine_io_read(uint32_t offset)
         return (uint32_t)m.zf | ((uint32_t)m.w << 8) | ((uint32_t)m.sb << 16);
     }
     return 0;
+}
+
+uint32_t field_engine_io_read(uint32_t offset)
+{
+    uint32_t value = read_word(offset);
+    if (fault_due(FEM_FAULT_READ)) {
+        value ^= 1u << (m.fault_bit % (unsigned)m.w);
+    }
+    return value;
 }

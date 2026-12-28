@@ -220,6 +220,73 @@ static void test_repeated_commands(void)
     CHECK(errors > 100 && right > 50, "the injection had no effect");
 }
 
+// One fault of 'kind' at each index in first .. last-1, in turn. A result is right or
+// an error with a cleared output, never wrong with OK. Returns the number of the
+// latter.
+static unsigned long one_fault_each(fem_fault_t kind, uint64_t first, uint64_t last, uint32_t bit, int dh,
+                                    const uint8_t *d, const uint8_t *peer, const uint8_t *good)
+{
+    uint8_t out[32];
+    unsigned long wrong = 0;
+    int cached = 0;
+
+    for (uint64_t n = first; n < last; n++) {
+        if (!cached) { // an error drops the constants of the field: compute them again
+            CHECK(x25519_fe_public_key(&x25519, d, out) == ECC_FE_OK, "good engine");
+        }
+        fem_fault(kind, n, bit);
+        ecc_fe_result_t result = dh ? x25519_fe_shared_secret(&x25519, d, peer, out)
+                                    : x25519_fe_public_key(&x25519, d, out);
+        fem_fault(FEM_FAULT_NONE, 0, 0);
+        cached = result == ECC_FE_OK;
+        int bad = result == ECC_FE_OK ? memcmp(out, good, 32) != 0 : !all_zero(out, 32);
+        CHECK(!bad, "fault %d at %llu, bit %u, %s: wrong value, result %d", (int)kind, (unsigned long long)n,
+              (unsigned)bit, dh ? "shared secret" : "public key", (int)result);
+        wrong += bad;
+    }
+    return wrong;
+}
+
+// The keys of the single fault tests, their results, and how many events of each
+// kind one operation has
+typedef struct {
+    uint8_t d[32], peer[32], good[2][32];
+    fem_stats_t stats[2];
+} fault_case_t;
+
+static void fault_case(fault_case_t *f)
+{
+    for (int i = 0; i < 32; i++) {
+        f->d[i] = (uint8_t)(7 * i + 3);
+        f->peer[i] = (uint8_t)(11 * i + 5);
+    }
+    CHECK(x25519_fe_public_key(&x25519, f->d, f->good[0]) == ECC_FE_OK, "key");
+    for (int dh = 0; dh < 2; dh++) {
+        fem_stats_clear();
+        CHECK((dh ? x25519_fe_shared_secret(&x25519, f->d, f->peer, f->good[1])
+                  : x25519_fe_public_key(&x25519, f->d, f->good[0])) == ECC_FE_OK, "result");
+        f->stats[dh] = *fem_stats();
+    }
+}
+
+// Every command of an operation that changes anything when repeated, repeated once
+static void test_each_command_repeated(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    fault_case_t f;
+
+    for (int c = 0; c < 2; c++) {
+        setup(configs[c][0], configs[c][1]);
+        fault_case(&f);
+        for (int dh = 0; dh < 2; dh++) {
+            unsigned long wrong = one_fault_each(FEM_FAULT_REPEAT, 0, f.stats[dh].own_source, 0, dh,
+                                                 f.d, f.peer, f.good[dh]);
+            printf("%d bit words, %s: %llu single repeats, %lu wrong\n", configs[c][0],
+                   dh ? "shared secret" : "public key", (unsigned long long)f.stats[dh].own_source, wrong);
+        }
+    }
+}
+
 // Field constants computed while the engine was wrong are not kept
 static void test_constants_recomputed(void)
 {
@@ -284,6 +351,7 @@ int main(int argc, char **argv)
     }
     test_errors();
     test_repeated_commands();
+    test_each_command_repeated();
     test_constants_recomputed();
     return test_report("x25519_fe_test");
 }
