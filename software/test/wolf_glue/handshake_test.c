@@ -33,6 +33,8 @@ typedef struct {
     int device_error;         // what the device says stopped a refused handshake
     const char *cipher;       // the only suite the client offers, or NULL
     int bulk;                 // after "pong": one full record each way, counted
+    const char *server_suites; // the server's list, or NULL for its default
+    int server_client_order;   // the server takes the client's preference
 } hs_t;
 
 typedef struct {
@@ -178,8 +180,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
         dup2(pair[1], 0);
         // The server exits without freeing. The leaks of the client are still looked for
         setenv("ASAN_OPTIONS", "detect_leaks=0", 1);
+        // A server without a suite list ends the arguments there
         execl(server_path, server_path, in_certs(h->chain, ".pem"), in_certs(h->key, ".key"), h->server_group,
-              (char *)NULL);
+              h->server_suites, h->server_client_order ? "client-order" : (char *)NULL, (char *)NULL);
         _exit(2);
     }
     close(pair[1]);
@@ -350,7 +353,8 @@ static void defaults(void)
     at += 1 + hello[at] + 2;
     static const unsigned char order[6] = { 0x13, 0x03, 0x13, 0x01, 0x13, 0x02 };
     CHECK(at + 6 <= hello_length && !memcmp(hello + at, order, 6), "cipher suite order in the ClientHello");
-    CHECK(at + 6 <= hello_length && hello[at - 1] == 6, "%u bytes of cipher suites", hello[at - 1]);
+    CHECK(at + 6 <= hello_length && hello[at - 2] == 0 && hello[at - 1] == 6, "%u bytes of cipher suites",
+          hello[at - 2] << 8 | hello[at - 1]);
     // The other groups are offered too
     static const struct { const char *server; int ops; } others[] = { { "x25519", 5 }, { "p256", 5 }, { "p384", 5 } };
     for (int i = 0; i < 3; i++) {
@@ -359,6 +363,40 @@ static void defaults(void)
         r = handshake(&h);
         CHECK(r.ok, "offered group %s: error %d", h.name, r.error);
     }
+}
+
+// The defaults against servers that have one of the three suites only, and against
+// servers that have all three, with AES first in their own list
+static void server_suites(void)
+{
+#define CHACHA "TLS13-CHACHA20-POLY1305-SHA256"
+#define AES128 "TLS13-AES128-GCM-SHA256"
+#define AES256 "TLS13-AES256-GCM-SHA384"
+    static const struct {
+        const char *name, *suites;
+        int client_order;
+        const char *taken; // by the name of the connection
+    } cases[] = {
+        { "server with AES-128 only", AES128, 0, AES128 },
+        { "server with AES-256 only", AES256, 0, AES256 },
+        { "server with ChaCha20 only", CHACHA, 0, CHACHA },
+        { "server takes the client's order", AES256 ":" AES128 ":" CHACHA, 1, CHACHA },
+        // The same list without it: the case above is about the client's order
+        { "server takes its own order", AES256 ":" AES128 ":" CHACHA, 0, AES256 },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        hs_t h = { cases[i].name, "p256-root", "p256-chain", "p256-leaf", "any", 0, NULL };
+        h.server_suites = cases[i].suites;
+        h.server_client_order = cases[i].client_order;
+        result_t r = handshake(&h);
+        printf("  %-34s %s: %s\n", h.name, r.ok ? "ok" : "FAILED", r.cipher);
+        CHECK(r.ok, "%s: error %d", h.name, r.error);
+        CHECK(!strcmp(r.cipher, cases[i].taken), "%s: suite %s", h.name, r.cipher);
+    }
+#undef CHACHA
+#undef AES128
+#undef AES256
 }
 
 // A trust anchor without an authority key id has its own signature checked as it
@@ -1213,6 +1251,7 @@ int main(int argc, char **argv)
 
     good_handshakes();
     defaults();
+    server_suites();
     self_signature();
     bad_handshakes();
     cross_signed();

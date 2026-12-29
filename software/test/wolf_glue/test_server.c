@@ -1,7 +1,10 @@
 /*
  * One TLS 1.3 connection on the socket at file descriptor 0.
  *
- *   test_server <chain.pem> <key.pem> any|x25519|p256|p384|hybrid
+ *   test_server <chain.pem> <key.pem> any|x25519|p256|p384|hybrid [suites [client-order]]
+ *
+ * 'suites' is the server's list, in its order of preference, which decides which
+ * one is taken unless client-order is given.
  *
  * Answers the request "ping" with "pong", then sends back what else comes until
  * the client closes. "rekey" is not sent back: a KeyUpdate that asks for one
@@ -53,7 +56,7 @@ static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 int main(int argc, char **argv)
 {
     char request[16] = { 0 };
-    if (argc != 4) {
+    if (argc < 4 || argc > 6 || (argc == 6 && strcmp(argv[5], "client-order"))) {
         return 2;
     }
     wolfSSL_Init();
@@ -73,6 +76,12 @@ int main(int argc, char **argv)
         if (wolfSSL_CTX_set_groups(ctx, &group, 1) != WOLFSSL_SUCCESS) {
             return 2;
         }
+    }
+    if (argc > 4 && wolfSSL_CTX_set_cipher_list(ctx, argv[4]) != WOLFSSL_SUCCESS) {
+        return 2;
+    }
+    if (argc > 5) {
+        wolfSSL_CTX_UseClientSuites(ctx);
     }
     WOLFSSL *ssl = wolfSSL_new(ctx);
     if (wolfSSL_accept(ssl) != WOLFSSL_SUCCESS) {
