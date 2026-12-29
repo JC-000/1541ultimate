@@ -78,6 +78,9 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 #define WOLF_CRYPTO_CB_ONLY_CURVE25519
 
 /* public key algorithms */
+/* shortest keys taken from a certificate; the library's own are 1024 and 224 */
+#define WOLFSSL_MIN_RSA_BITS 2048
+#define WOLFSSL_MIN_ECC_BITS 256
 #define HAVE_ECC
 #define ECC_USER_CURVES /* P-256 and, with the next line, P-384 */
 #define HAVE_ECC384

@@ -408,8 +408,9 @@ static void cross_signed_refusals(void)
     must_fail(&h, "no path leads to the trusted root");
 }
 
-// RSA below 2048 bits and curves below 256 bits. 'rsa-root' and RSA 2048 are
-// accepted in good_handshakes()
+// RSA below 2048 bits. 'rsa-root' and RSA 2048 are accepted in good_handshakes().
+// There is no case for curves below 256 bits: TLS 1.3 has no signature with one,
+// and none is built
 static void short_keys(void)
 {
 #ifndef WOLF_GLUE_NO_RSA
@@ -420,8 +421,6 @@ static void short_keys(void)
     h.key = "weak-under";
     must_fail(&h, "the key of the intermediate has 1024 bits");
 #endif
-    hs_t e = { "P-224 leaf", "p256-root", "p224-leaf-chain", "p224-leaf", "any", WOLFSSL_ECC_X25519, NULL };
-    must_fail(&e, "the key of the leaf has 224 bits");
 }
 
 // The device with a fault put in front of one of its operations

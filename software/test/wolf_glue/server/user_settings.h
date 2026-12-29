@@ -12,5 +12,4 @@
 /* to send the chains with keys that the client has to refuse */
 #undef WOLFSSL_MIN_RSA_BITS
 #define WOLFSSL_MIN_RSA_BITS 1024
-#define HAVE_ECC224
 #endif
