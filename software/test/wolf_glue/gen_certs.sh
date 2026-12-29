@@ -87,6 +87,51 @@ SUBJECT=p256-root
 root p256-evil-root p256 sha256
 SUBJECT=
 
+# A new root that the old root has cross signed, the way a CA brings in a root.
+# x-chain: leaf, intermediate, cross certificate; x-rev: the last two exchanged
+root xold-root p256 sha256
+root xnew-root p256 sha256
+cross() { # out digest days
+    $O req -new -key xnew-root.key -subj "/CN=xnew-root" -out xcross.csr
+    $O x509 -req -in xcross.csr -CA xold-root.pem -CAkey xold-root.key -"$2" -days "$3" \
+        -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out "$1.pem" 2>/dev/null
+}
+cross xcross sha256 3650
+cross xcross-short sha256 1
+spoil xcross.pem xcross-bad.pem
+issue x-int p256 sha256 xnew-root ca.ext x-int
+issue x-leaf p256 sha256 x-int leaf.ext localhost
+spoil x-int.pem x-badint.pem
+spoil x-leaf.pem x-badleaf.pem
+cat x-leaf.pem x-int.pem xcross.pem > x-chain.pem
+cat x-leaf.pem xcross.pem x-int.pem > x-rev-chain.pem
+cat x-leaf.pem x-badint.pem xcross.pem > x-badint-chain.pem
+cat x-badleaf.pem x-int.pem xcross.pem > x-badleaf-chain.pem
+cat x-leaf.pem x-int.pem xcross-bad.pem > x-badcross-chain.pem
+cat x-leaf.pem x-int.pem xcross-short.pem > x-shortcross-chain.pem
+# Ends in the self signed new root instead of the cross certificate
+cat x-leaf.pem x-int.pem xnew-root.pem > x-selfsigned-chain.pem
+
+# Certificates that expire after a day, the rest of their chains does not
+days_issue() { # name issuer extfile subject days
+    key p256 "$1.key"
+    $O req -new -key "$1.key" -subj "/CN=$4" -out "$1.csr"
+    $O x509 -req -in "$1.csr" -CA "$2.pem" -CAkey "$2.key" -sha256 -days "$5" \
+        -set_serial "0x$($O rand -hex 8)" -extfile "$3" -out "$1.pem" 2>/dev/null
+}
+days_issue x-shortleaf x-int leaf.ext localhost 1
+cat x-shortleaf.pem x-int.pem xcross.pem > x-shortleaf-chain.pem
+days_issue x-shortint xnew-root ca.ext x-shortint 1
+days_issue x-undershort x-shortint leaf.ext localhost 3650
+cat x-undershort.pem x-shortint.pem xcross.pem > x-shortint-chain.pem
+# An intermediate that no trusted root signed, offered next to the real one
+root rogue-root p256 sha256
+issue rogue-int p256 sha256 rogue-root ca.ext x-int
+issue rogue-leaf p256 sha256 rogue-int leaf.ext localhost
+cat rogue-leaf.pem rogue-int.pem > rogue-chain.pem
+cat rogue-leaf.pem rogue-int.pem x-int.pem xcross.pem > rogue-mixed-chain.pem
+cat rogue-leaf.pem rogue-int.pem rogue-root.pem > rogue-full-chain.pem
+
 # A root without an authority key id
 root noakid-root p256 sha256 none
 issue noakid-int p256 sha256 noakid-root ca.ext noakid-int

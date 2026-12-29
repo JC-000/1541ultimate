@@ -306,6 +306,11 @@ static void bad_handshakes(void)
     must_fail(&h, "the server does not have the key of its certificate");
 
     h = case_b;
+    h.name = "bad intermediate signature, P-384";
+    h.chain = "p384-badint-chain";
+    must_fail(&h, "the intermediate is not signed by the root");
+
+    h = case_b;
     h.name = "bad leaf signature, P-384";
     h.chain = "p384-badleaf-chain";
     must_fail(&h, "the leaf is not signed by the intermediate");
@@ -324,6 +329,83 @@ static void bad_handshakes(void)
     h.name = "clock 20 years ahead";
     h.clock_ahead = 20L * 365 * 86400;
     must_fail(&h, "the certificates have expired");
+}
+
+// A new root that an old one has cross signed: x-chain is leaf, intermediate,
+// cross certificate. The path is accepted through whichever of the two roots is
+// trusted, and the device verifies the signatures of that path and no others.
+static void cross_signed(void)
+{
+    static const ops_t new_root = { 0, 0, 0, 0, 3, 0, 1, 1 }; // intermediate, leaf, CertificateVerify
+    static const ops_t old_root = { 0, 0, 0, 0, 4, 0, 1, 1 }; // and the cross certificate
+    hs_t h = { "cross signed, new root trusted", "xnew-root", "x-chain", "x-leaf", "any", WOLFSSL_ECC_X25519,
+               NULL };
+    must_succeed(&h, &new_root);
+    h.name = "cross signed, reversed, new root";
+    h.chain = "x-rev-chain";
+    must_succeed(&h, &new_root);
+    h.name = "cross signed, old root trusted";
+    h.chain = "x-chain";
+    h.root = "xold-root";
+    must_succeed(&h, &old_root);
+    // Not on the path, so not looked at
+    h.name = "bad cross certificate, new root";
+    h.chain = "x-badcross-chain";
+    h.root = "xnew-root";
+    must_succeed(&h, &new_root);
+    // Expired, and not on the path
+    h.name = "expired cross certificate, new root";
+    h.chain = "x-shortcross-chain";
+    h.clock_ahead = 30L * 86400;
+    must_succeed(&h, &new_root);
+}
+
+// The same layout, everything that must not pass. 'root' is the one trusted
+static void cross_signed_bad(const char *root)
+{
+    hs_t h = { "", root, "x-chain", "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+    char name[80];
+#define REFUSE(label, chain_, why)                                \
+    do {                                                          \
+        hs_t c = h;                                               \
+        snprintf(name, sizeof(name), "%s, %s", label, root);      \
+        c.name = name;                                            \
+        c.chain = chain_;                                         \
+        must_fail(&c, why);                                       \
+    } while (0)
+    REFUSE("bad x intermediate", "x-badint-chain", "the intermediate is not signed by the new root");
+    REFUSE("bad x leaf", "x-badleaf-chain", "the leaf is not signed by the intermediate");
+    REFUSE("rogue chain", "rogue-chain", "no trusted root signed it");
+    REFUSE("rogue chain plus real", "rogue-mixed-chain", "the leaf is from the rogue intermediate");
+    REFUSE("rogue chain with its root", "rogue-full-chain", "its root is not trusted");
+    h.key = "p256-other";
+    REFUSE("bad x CertificateVerify", "x-chain", "the server does not have the key");
+    h.key = "x-leaf";
+    h.host = "other.example";
+    REFUSE("wrong x host", "x-chain", "the certificate is for another host");
+    h.host = NULL;
+    h.clock_ahead = 30L * 86400;
+    h.key = "x-shortleaf";
+    REFUSE("expired x leaf", "x-shortleaf-chain", "the leaf has expired");
+    h.key = "x-undershort";
+    REFUSE("expired x intermediate", "x-shortint-chain", "the intermediate has expired");
+#undef REFUSE
+}
+
+static void cross_signed_refusals(void)
+{
+    cross_signed_bad("xnew-root");
+    cross_signed_bad("xold-root");
+    hs_t h = { "bad cross certificate, old root", "xold-root", "x-badcross-chain", "x-leaf", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    must_fail(&h, "the cross certificate is not signed by the old root");
+    h.name = "self signed new root, old root";
+    h.chain = "x-selfsigned-chain";
+    must_fail(&h, "the chain ends in a root that is not trusted");
+    h.name = "cross signed, unrelated root";
+    h.chain = "x-chain";
+    h.root = "p256-root";
+    must_fail(&h, "no path leads to the trusted root");
 }
 
 // The device with a fault put in front of one of its operations
@@ -432,6 +514,8 @@ int main(int argc, char **argv)
     defaults();
     self_signature();
     bad_handshakes();
+    cross_signed();
+    cross_signed_refusals();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
     no_engine();
