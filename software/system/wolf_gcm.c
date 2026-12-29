@@ -46,9 +46,12 @@ static __attribute__((noinline)) int gcm(Aes *aes, byte *out, const byte *in, wo
                                          word32 tag_size)
 {
     byte stream[BATCH], first[WC_AES_BLOCK_SIZE], hash[WC_AES_BLOCK_SIZE];
+    // The caller's may lie in 'out', and every batch needs it
+    byte iv[NONCE_BYTES];
     word32 counter = 1; // the block of the tag, then those of the data
     word32 used = WC_AES_BLOCK_SIZE;
-    int ret = keystream(aes, stream, nonce, &counter);
+    XMEMCPY(iv, nonce, sizeof(iv));
+    int ret = keystream(aes, stream, iv, &counter);
 
     XMEMCPY(first, stream, sizeof(first));
     // The tag is checked before any of 'out' is written. All of it is compared
@@ -65,7 +68,7 @@ static __attribute__((noinline)) int gcm(Aes *aes, byte *out, const byte *in, wo
     // Forwards, a byte at a time: 'out' may start before 'in'
     for (word32 done = 0; ret == 0 && done < sz;) {
         if (used == BATCH) {
-            ret = keystream(aes, stream, nonce, &counter);
+            ret = keystream(aes, stream, iv, &counter);
             used = 0;
         } else {
             word32 n = (sz - done < BATCH - used) ? sz - done : BATCH - used;
@@ -82,6 +85,7 @@ static __attribute__((noinline)) int gcm(Aes *aes, byte *out, const byte *in, wo
             tag[i] = (byte)(hash[i] ^ first[i]);
         }
     }
+    wc_ForceZero(iv, sizeof(iv));
     wc_ForceZero(stream, sizeof(stream));
     wc_ForceZero(first, sizeof(first));
     wc_ForceZero(hash, sizeof(hash));
@@ -105,6 +109,12 @@ static int run(Aes *aes, byte *out, const byte *in, word32 sz, const byte *nonce
         return CRYPTOCB_UNAVAILABLE;
     }
     if (ahead != 0 && ahead < sz) {
+        return BAD_FUNC_ARG;
+    }
+    // An encryption reads the additional data after it has written all of 'out',
+    // and there is no bound on its length to copy it first
+    if (!expected && sz && aad_size && (uintptr_t)aad < (uintptr_t)out + sz &&
+        (uintptr_t)out < (uintptr_t)aad + aad_size) {
         return BAD_FUNC_ARG;
     }
     if (!WC_AES_KEY_IS_SET(aes)) {

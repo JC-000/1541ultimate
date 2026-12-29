@@ -24,6 +24,9 @@ extern "C" {
 //
 // 'out' may be 'in', or start before it. An 'out' that starts inside 'in' is
 // refused (BAD_FUNC_ARG). Decryption writes nothing before the tag has matched.
+// The nonce, the tag and, when decrypting, the additional data may lie anywhere,
+// in 'out' too: they are read before it is written. An encryption whose
+// additional data overlaps 'out' is refused (BAD_FUNC_ARG).
 int wolf_gcm_cipher(wc_CryptoInfo *info);
 
 #ifdef __cplusplus
