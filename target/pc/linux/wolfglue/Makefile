@@ -5,6 +5,7 @@
 #
 #   make test                 fetch the pinned wolfSSL, build, run
 #   make test WOLFSSL_DIR=... use sources that are there already (checked)
+#   make rv32residue          after a change of compiler, flags or wolfSSL
 #
 PATH_SW  = ../../../../software
 GLUE     = $(PATH_SW)/system
@@ -26,7 +27,7 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc noaestables residue nodirect devidsites
+.PHONY: all test clean fetch nosoftecc noaestables residue rv32residue nodirect devidsites
 .SECONDARY:
 
 all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
@@ -110,6 +111,13 @@ residue: $(RESULT)/test_server $(OUTPUT)/certs/done
 	./$(RESULT)/plain/residue_test $(RESULT)/test_server $(OUTPUT)/certs
 
 $(RESULT)/residue_test: LDLIBS = -pthread
+
+# The size of the scrub of wolf_gcm.c, on rv32 under QEMU. Not part of 'test': it
+# needs a RISC-V compiler (see run.sh). RV32_OUT must not exist yet
+RV32_OUT ?= $(OUTPUT)/rv32residue
+rv32residue: | fetch
+	@mkdir -p $(OUTPUT)
+	sh $(TEST)/rv32/run.sh $(WOLFSSL_DIR) $(RV32_OUT)
 
 # A file that includes wolf_ecc_cb.h cannot call the wolfSSL functions that leave
 # key material on the stack. The same line compiles when it asks for them
