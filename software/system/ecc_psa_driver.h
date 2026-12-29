@@ -62,8 +62,12 @@ extern "C" {
 /*
  * Supplied by the integration (there is no default, so that leaving them out does
  * not link). They give the caller sole use of the driver's working memory and
- * state, and through it of the engine, for a whole operation or enable: tens of
- * milliseconds. It must be a mutex with priority inheritance, set up before the
+ * state, and through it of the engine, for a whole operation or enable. An enable
+ * runs the known answer test and holds the lock for an estimated 0.13 s (FPGA at
+ * 100 MHz, 32 bit engine words), 0.43 s (16 bit words) or 0.85 s (U2+L): engine
+ * time only, summed by review from the model table of the ECC core, not measured.
+ * A single P-384 verification on U2+L is about 0.25 s. Other TLS tasks wait that
+ * long. It must be a mutex with priority inheritance, set up before the
  * first call below; it need not be recursive. field_engine_lock() nests inside
  * it, and nothing else is locked or waited for while it is held.
  * Never call the entry points from the UCI Server task.
