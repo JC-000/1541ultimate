@@ -172,7 +172,7 @@ static void fitted(int op, const input_t *in, int word_bits, tally_t *tally)
     // the lost commands: the MUL of u1 or u2 (within the first 1000 commands), or
     // the conversion of b at the start of a key check. The writes of a verification
     // that matter all come before the point tables, within the first 1500.
-    const int lose = !strcmp(in->kind, "F1") || !strcmp(in->kind, "F2") || !strcmp(in->kind, "Z");
+    const int lose = in->kind[0] == 'F' || !strcmp(in->kind, "Z");
     const uint64_t all = lose ? counts.commands : counts.writes;
     const uint64_t limit = !lose ? 1500 : op == VERIFY ? 1000 : 200;
     const uint64_t places = all < limit ? all : limit;
@@ -199,8 +199,10 @@ static void test_fitted_faults(void)
     for (int c = 0; c < 2; c++) {
         const int w = configs[c][0];
         start(w, configs[c][1]);
-        prepare(0);
         for (int k = 0; k < num_forges; k++) {
+            // F0 counts on registers a private key operation has wiped, the others
+            // on what a verification left
+            prepare(!strcmp(forges[k].kind, "F0"));
             if (k && !strcmp(forges[k].kind, forges[k - 1].kind)) {
                 continue; // one input of each kind; they differ in the bit
             }
@@ -299,20 +301,20 @@ static void campaign(void)
                 print_campaign(what, w, tally);
                 CHECK(!left_output, "%s: output not cleared", what);
             }
-        }
-        prepare(0);
-        const char *last = "";
-        for (int k = 0; k < num_forges; k++) {
-            // one input of each kind: the others differ only in the bit of the flipped write
-            if (!strcmp(forges[k].kind, last)) {
-                continue;
+            const char *last = "";
+            for (int k = 0; k < num_forges; k++) {
+                // one input of each kind: the others differ only in the bit of the flipped write
+                if (!strcmp(forges[k].kind, last)) {
+                    continue;
+                }
+                last = forges[k].kind;
+                tally_t tally[6] = { { 0, 0 } };
+                char what[64];
+                every_fault(VERIFY, &forges[k], w, tally);
+                snprintf(what, sizeof(what), "forged signature %s %d%s", forges[k].kind, forges[k].bit,
+                         wiped ? ", wiped engine" : "");
+                print_campaign(what, w, tally);
             }
-            last = forges[k].kind;
-            tally_t tally[6] = { { 0, 0 } };
-            char what[64];
-            every_fault(VERIFY, &forges[k], w, tally);
-            snprintf(what, sizeof(what), "forged signature %s %d", forges[k].kind, forges[k].bit);
-            print_campaign(what, w, tally);
         }
     }
 }

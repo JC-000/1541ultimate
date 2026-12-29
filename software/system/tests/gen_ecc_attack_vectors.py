@@ -67,6 +67,9 @@ def signatures(C):
     r = C.mul(k, C.G)[0] % n
     print("VALID", *map(C.h, (P[0], P[1], z, r, pow(k, -1, n) * (z + r * d) % n)))
 
+    # F0, the MUL of u1 lost on a wiped engine: u1 = 0, u2 = b. Any message.
+    T = C.mul(7, P)
+    line("FORGE F0", 0, z, T[0] % n, T[0] % n * pow(7, -1, n) % n)
     # F1, the MUL of u1 lost: u1 = the second load of Py in Montgomery form
     # (stale in T3), u2 = b. Any message.
     u1 = P[1] * R % p
