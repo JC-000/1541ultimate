@@ -14,6 +14,7 @@
  *   WOLF_GLUE_NO_RSA    no RSA verification (most public chains need it)
  *   WOLF_GLUE_MLDSA     ML-DSA verification
  *   WOLF_GLUE_AES_FAST  AES-GCM with table lookups that leak through the cache
+ *   WOLF_GLUE_NO_MUL    for a CPU without a hardware multiplier
  */
 #ifndef WOLF_GLUE_USER_SETTINGS_H
 #define WOLF_GLUE_USER_SETTINGS_H
@@ -149,21 +150,32 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 #define NO_AES_192
 #define NO_AES_CBC
 
-/* AES looks up a table with secret indexes. Behind a data cache the time of a
- * lookup then depends on the key. TOUCH_LINES reads every cache line of the table
- * for every lookup. The library turns it on for RiscV by itself; it is written
- * out here so that a change of that default does not change this build. The line
- * of the rvlite D-cache is 32 bytes (line_dcache.vhd).
+/* A table looked up with a secret index takes a time that depends on the secret
+ * behind a data cache. AES is therefore bitsliced: no S-box, no table. A word of
+ * 16 bits does 16 blocks at a time and makes an Aes of about 8 KB, one for each
+ * direction of a connection; the library's default of 32 makes it 31 KB.
  *
- * The GHASH of AES-GCM has the same problem with a table indexed by the hash
- * state. GCM_SMALL uses neither tables nor multiplications; it is what the
- * library chooses by itself for RiscV without Zkt, written out so that the host
- * tests run the same code. WOLF_GLUE_AES_FAST gives up both protections. */
-#define WC_CACHE_LINE_SZ 32
+ * GHASH uses no table either. GCM_INT_MUL multiplies (32x32 to 64 bits, mul and
+ * mulhu on rv32), so it is constant time only if the multiplier of the CPU is:
+ * choosing it asserts that for rvlite (multiply.vhd, one combinational
+ * expression). Without a hardware multiplier (U2+L; WOLF_GLUE_NO_MUL, and by
+ * itself when the compiler is told there is none) GCM_SMALL takes its place, with
+ * neither tables nor multiplications, and several times slower.
+ *
+ * WOLF_GLUE_AES_FAST gives up both protections for table lookups. */
 #ifndef WOLF_GLUE_AES_FAST
-  #define WOLFSSL_AES_TOUCH_LINES
-  #define GCM_SMALL
+  #define WC_AES_BITSLICED
+  #define HAVE_AES_ECB /* the bitsliced code needs it */
+  #define WC_AES_BS_WORD_SIZE 16
+  #if defined(WOLF_GLUE_NO_MUL) || (defined(__riscv) && !defined(__riscv_mul))
+    #define GCM_SMALL
+  #else
+    #define GCM_INT_MUL
+    #define GCM_IM_32W /* also in the 64 bit host tests: the code of the device */
+  #endif
 #else
+  /* the line of the rvlite D-cache is 32 bytes (line_dcache.vhd) */
+  #define WC_CACHE_LINE_SZ 32
   #define WOLFSSL_AES_NO_TOUCH_LINES
   #define GCM_TABLE_4BIT
 #endif
