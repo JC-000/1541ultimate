@@ -459,8 +459,40 @@ static void device_edges(const char *path)
     info.algo_type = WC_ALGO_TYPE_PK;
     info.pk.type = WC_PK_TYPE_ECDSA_SIGN;
     CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "signing");
+    // Another kind of operation, whatever its bytes look like
+    memset(&info, 0, sizeof(info));
     info.algo_type = WC_ALGO_TYPE_HASH;
+    info.pk.type = WC_PK_TYPE_EC_KEYGEN;
+    info.pk.eckg.rng = &vector_rng;
+    info.pk.eckg.key = &by_size;
+    info.pk.eckg.size = 32;
     CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "hash");
+
+    // A key with no curve is not one of ours
+    ecc_key no_curve;
+    wc_ecc_init_ex(&no_curve, NULL, WOLF_ECC_DEVID);
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_ECDH;
+    info.pk.ecdh.private_key = &no_curve;
+    info.pk.ecdh.public_key = &p256;
+    info.pk.ecdh.out = out;
+    info.pk.ecdh.outlen = &length;
+    length = sizeof(out);
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "ECDH without a curve");
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_ECDSA_VERIFY;
+    info.pk.eccverify.sig = der;
+    info.pk.eccverify.siglen = derlen;
+    info.pk.eccverify.hash = hash;
+    info.pk.eccverify.hashlen = 32;
+    info.pk.eccverify.res = &res;
+    info.pk.eccverify.key = &no_curve;
+    res = 1;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE && res == 0, "verify without a curve");
+    wc_ecc_free(&no_curve);
+    CHECK(wolf_ecc_ctx_configure(NULL) == BAD_FUNC_ARG, "no context configured");
 
     wc_ecc_free(&key);
     wc_ecc_free(&p256);
@@ -668,10 +700,34 @@ static void seed_edges(void)
 }
 
 // No memory for the working context: MEMORY_E, and nothing is done
+// and every working context that was taken has to be given back
 static int no_context;
+static void *contexts[4];
+static int contexts_live;
 static void *test_malloc(size_t n)
 {
-    return (no_context && n == sizeof(ecc_fe_t)) ? NULL : malloc(n);
+    if (n != sizeof(ecc_fe_t)) {
+        return malloc(n);
+    }
+    void *p = no_context ? NULL : malloc(n);
+    for (int i = 0; p && i < 4; i++) {
+        if (!contexts[i]) {
+            contexts[i] = p;
+            contexts_live++;
+            break;
+        }
+    }
+    return p;
+}
+static void test_free(void *p)
+{
+    for (int i = 0; p && i < 4; i++) {
+        if (contexts[i] == p) {
+            contexts[i] = NULL;
+            contexts_live--;
+        }
+    }
+    free(p);
 }
 
 static void memory_edges(void)
@@ -711,7 +767,7 @@ int main(int argc, char **argv)
         return 2;
     }
     fem_init(32, 4);
-    CHECK(wolfSSL_SetAllocators(test_malloc, free, realloc) == 0, "allocators");
+    CHECK(wolfSSL_SetAllocators(test_malloc, test_free, realloc) == 0, "allocators");
     CHECK(wolfCrypt_Init() == 0, "init");
     CHECK(wolf_ecc_register(1) == 0, "register");
     CHECK(wc_CryptoCb_RegisterDevice(TEST_RNG_DEVID, rng_cb, NULL) == 0, "test rng");
@@ -735,6 +791,7 @@ int main(int argc, char **argv)
     device_edges(argv[1]);
     der_strictness(argv[1]);
     memory_edges();
+    CHECK(contexts_live == 0, "%d working contexts were not freed", contexts_live);
     seed_edges();
 
     wc_FreeRng(&vector_rng);
