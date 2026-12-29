@@ -533,7 +533,8 @@ ecc_fe_result_t ecc_fe_ecdh(ecc_fe_t *ecc, const uint8_t *private_key, const uin
 // Whether x(Q) equals candidate modulo p, without inverting Z, for Q not at
 // infinity: ECC_FE_OK, ECC_FE_BAD_SIGNATURE, or ECC_FE_ENGINE_ERROR. It accepts on
 // two differences computed apart, which must both be zero, and a zero test of Z,
-// which must say no, so that no one flipped or stuck zero flag gives OK.
+// which must say no, so that no one flipped or stuck zero flag gives OK. Only the
+// first difference uses R^2.
 static ecc_fe_result_t x_equals(ecc_fe_t *ecc, const uint8_t *candidate)
 {
     write_number(ecc, U0, candidate);
@@ -543,10 +544,12 @@ static ecc_fe_result_t x_equals(ecc_fe_t *ecc, const uint8_t *candidate)
     if (!field_engine_is_zero(ecc->fe, U0)) {
         return ECC_FE_BAD_SIGNATURE;
     }
+    // The same difference without R^2, so that a wrong R^2 cannot make both agree
     write_number(ecc, T0, candidate);
-    field_engine_to_mont(T0, T0);
-    field_engine_mul(T0, T0, QZ);
-    field_engine_sub(T1, T0, QX);
+    write_one(ecc, V0);
+    field_engine_mul(T0, T0, QZ); // candidate Z
+    field_engine_mul(T1, QX, V0); // X
+    field_engine_sub(T1, T0, T1);
     int again = field_engine_is_zero(ecc->fe, T1);
     // also the second look at infinity, where X and Z are zero and any candidate fits
     int infinity = field_engine_is_zero(ecc->fe, QZ);

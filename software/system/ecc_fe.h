@@ -17,8 +17,10 @@
  * against the curve equation before it is returned, and the bytes returned against
  * that point (ECC_FE_ENGINE_ERROR). These checks find engine faults; they are no
  * protection against induced ones. ecdsa_verify and the check of a public key
- * accept only after a second computation and a zero test that must say no, so that
- * one wrong zero flag cannot turn a refusal into ECC_FE_OK. With a private key,
+ * accept only after a second computation, which does not use R^2 or the b loaded
+ * for the first, and a zero test that must say no, so that one wrong zero flag
+ * cannot turn a refusal into ECC_FE_OK. The two share the modulus and, in verify,
+ * the computed point. With a private key,
  * the accumulated point is also checked before every addition to be at infinity
  * exactly while the digits of the key say so.
  *
