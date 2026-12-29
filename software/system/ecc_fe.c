@@ -304,6 +304,32 @@ static int on_curve(ecc_fe_t *ecc, int x, int y)
     return field_engine_is_zero(ecc->fe, T1);
 }
 
+// The curve equation again, for plain numbers x in V0 and y in V1. Both sides carry
+// 1/R^2, so it uses neither R^2 nor b as select_field() left it: only the modulus,
+// which the caller selects anew, and b and 1 written here. One fault in the
+// constants of the engine or in b cannot make this and on_curve() agree on another
+// curve. Every step works in place, so a lost command leaves a number which is not
+// zero.
+static int on_curve_plain(ecc_fe_t *ecc)
+{
+    write_number(ecc, V2, ecc->curve->b);
+    write_one(ecc, V3);
+    field_engine_mul(V4, V0, V0);
+    field_engine_mul(V4, V4, V0); // x^3 / R^2
+    field_engine_mul(V5, V0, V3);
+    field_engine_mul(V5, V5, V3); // x / R^2
+    field_engine_sub(V4, V4, V5);
+    field_engine_sub(V4, V4, V5);
+    field_engine_sub(V4, V4, V5);
+    field_engine_mul(V2, V2, V3);
+    field_engine_mul(V2, V2, V3); // b / R^2
+    field_engine_add(V4, V4, V2);
+    field_engine_mul(V1, V1, V1);
+    field_engine_mul(V1, V1, V3); // y^2 / R^2
+    field_engine_sub(V1, V1, V4);
+    return field_engine_is_zero(ecc->fe, V1);
+}
+
 // S = the affine point (x, y), which must satisfy the curve equation
 static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_key)
 {
@@ -321,13 +347,16 @@ static ecc_fe_result_t load_public_point(ecc_fe_t *ecc, const uint8_t *public_ke
     if (!on_curve(ecc, SX, SY)) {
         return ecc->fe->fault ? ECC_FE_ENGINE_ERROR : ECC_FE_BAD_PUBLIC_KEY;
     }
-    // One zero flag must not accept a key: the equation again, for the bytes loaded
-    // into other registers, and a zero test of the number 1, which must say no
-    write_number(ecc, T2, public_key);
-    write_number(ecc, T3, public_key + bytes);
-    field_engine_to_mont(T2, T2);
-    field_engine_to_mont(T3, T3);
-    int again = on_curve(ecc, T2, T3);
+    // One fault must not accept a key: the equation again, for the bytes loaded into
+    // other registers, under constants loaded anew, and a zero test of the number 1,
+    // which must say no
+    ecc_fe_result_t result = use_modulus(ecc, &ecc->p, &ecc->have_p, ecc->curve->p);
+    if (result != ECC_FE_OK) {
+        return result;
+    }
+    write_number(ecc, V0, public_key);
+    write_number(ecc, V1, public_key + bytes);
+    int again = on_curve_plain(ecc);
     if (field_engine_is_zero(ecc->fe, SZ) || !again) {
         return ECC_FE_ENGINE_ERROR;
     }
@@ -403,7 +432,20 @@ static ecc_fe_result_t affine_result(ecc_fe_t *ecc, uint8_t *x, uint8_t *y)
             return ECC_FE_ENGINE_ERROR;
         }
     }
-    return ECC_FE_OK;
+    // The check above used the b and R^2 the point was computed with: what leaves
+    // is checked against the curve with constants loaded anew. y of a shared secret
+    // stays in the engine.
+    if (use_modulus(ecc, &ecc->p, &ecc->have_p, ecc->curve->p) != ECC_FE_OK) {
+        return ECC_FE_ENGINE_ERROR;
+    }
+    write_number(ecc, V0, x);
+    if (y) {
+        write_number(ecc, V1, y);
+    } else {
+        write_one(ecc, V3);
+        field_engine_mul(V1, SY, V3);
+    }
+    return on_curve_plain(ecc) ? ECC_FE_OK : ECC_FE_ENGINE_ERROR;
 }
 
 void ecc_fe_init(ecc_fe_t *ecc, field_engine_t *fe, const ecc_fe_curve_t *curve)
