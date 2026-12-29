@@ -170,6 +170,16 @@ cat rogue-leaf.pem rogue-int.pem > rogue-chain.pem
 cat rogue-leaf.pem rogue-int.pem x-int.pem xcross.pem > rogue-mixed-chain.pem
 cat rogue-leaf.pem rogue-int.pem rogue-root.pem > rogue-full-chain.pem
 
+# Fifty intermediates under one root
+i=0
+while [ $i -lt 50 ]; do
+    n=many$(printf '%02d' $i)
+    issue $n-int p256 sha256 p256-root ca.ext $n-int
+    issue $n-leaf p256 sha256 $n-int leaf.ext localhost
+    cat $n-leaf.pem $n-int.pem > $n-chain.pem
+    i=$((i + 1))
+done
+
 # A root without an authority key id
 root noakid-root p256 sha256 none
 issue noakid-int p256 sha256 noakid-root ca.ext noakid-int

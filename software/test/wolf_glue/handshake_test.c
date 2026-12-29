@@ -88,7 +88,17 @@ static void load_roots(WOLFSSL_CTX *ctx, const hs_t *h)
     }
 }
 
-static result_t handshake(const hs_t *h)
+static WOLFSSL_CTX *context_new(void)
+{
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    return ctx;
+}
+
+// One connection in a context that has its trust anchors
+static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
 {
     result_t result;
     int pair[2], status;
@@ -108,14 +118,7 @@ static result_t handshake(const hs_t *h)
     }
     close(pair[1]);
 
-    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
     WOLFSSL *ssl = NULL;
-    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0, "context");
-    wolfSSL_CTX_SetIORecv(ctx, receive);
-    wolfSSL_CTX_SetIOSend(ctx, transmit);
-    wolf_ecc_stats_clear();
-    load_roots(ctx, h);
-    result.load = *wolf_ecc_stats();
     wolf_ecc_stats_clear();
     hello_length = 0;
     test_time_offset = h->clock_ahead;
@@ -152,10 +155,23 @@ static result_t handshake(const hs_t *h)
     test_time_offset = 0;
     test_time_unset = 0;
     wolfSSL_free(ssl);
-    wolfSSL_CTX_free(ctx);
     close(pair[0]);
     waitpid(child, &status, 0);
     CHECK(!WIFEXITED(status) || WEXITSTATUS(status) != 2, "%s: the server did not start", h->name);
+    return result;
+}
+
+// A connection in a context of its own
+static result_t handshake(const hs_t *h)
+{
+    WOLFSSL_CTX *ctx = context_new();
+
+    wolf_ecc_stats_clear();
+    load_roots(ctx, h);
+    wolf_ecc_stats_t load = *wolf_ecc_stats();
+    result_t result = connection(ctx, h);
+    result.load = load;
+    wolfSSL_CTX_free(ctx);
     return result;
 }
 
@@ -527,6 +543,97 @@ static void root_loading(void)
     }
 }
 
+// Heap in use by the library, for the case below
+static long heap_live;
+static void *heap_take(size_t n)
+{
+    size_t *p = malloc(n + 16);
+    if (!p) {
+        return NULL;
+    }
+    *p = n;
+    heap_live += (long)n;
+    return p + 2;
+}
+
+static void heap_give(void *p)
+{
+    if (p) {
+        size_t *q = (size_t *)p - 2;
+        heap_live -= (long)*q;
+        free(q);
+    }
+}
+
+static void *heap_change(void *p, size_t n)
+{
+    void *q = heap_take(n);
+    if (p && q) {
+        size_t old = ((size_t *)p)[-2];
+        memcpy(q, p, old < n ? old : n);
+        heap_give(p);
+    }
+    return q;
+}
+
+// One context for several connections. What a server sent in one of them must
+// not count in the next
+static void reused_context(void)
+{
+    hs_t h = case_a;
+    WOLFSSL_CTX *ctx = context_new();
+    load_roots(ctx, &h);
+    h.name = "reused context, first";
+    result_t r = connection(ctx, &h);
+    CHECK(r.ok, "%s: error %d", h.name, r.error);
+    h.name = "intermediate of the first is not sent";
+    h.chain = "p256-leaf";
+    r = connection(ctx, &h);
+    printf("  %-34s %s: error %d\n", h.name, r.ok ? "ACCEPTED" : "refused", r.error);
+    CHECK(!r.ok && r.error == ASN_NO_SIGNER_E, "%s: error %d", h.name, r.error);
+    wolfSSL_CTX_free(ctx);
+
+    // The intermediate runs out between the two connections
+    hs_t e = { "intermediate before it runs out", "xnew-root", "x-shortint-chain", "x-undershort", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    ctx = context_new();
+    load_roots(ctx, &e);
+    r = connection(ctx, &e);
+    CHECK(r.ok, "%s: error %d", e.name, r.error);
+    e.name = "expired intermediate, sent again";
+    e.clock_ahead = 30L * 86400;
+    r = connection(ctx, &e);
+    CHECK(!r.ok && r.error == ASN_AFTER_DATE_E, "%s: error %d", e.name, r.error);
+    e.name = "expired intermediate, not sent";
+    e.chain = "x-undershort";
+    r = connection(ctx, &e);
+    printf("  %-34s %s: error %d\n", e.name, r.ok ? "ACCEPTED" : "refused", r.error);
+    CHECK(!r.ok && r.error == ASN_NO_SIGNER_E, "%s: error %d", e.name, r.error);
+    wolfSSL_CTX_free(ctx);
+
+    // Fifty servers with an intermediate each
+    char chain[20], key[20];
+    hs_t m = { "50 intermediates, one context", "p256-root", chain, key, "any", WOLFSSL_ECC_X25519, NULL };
+    ctx = context_new();
+    load_roots(ctx, &m);
+    long first = 0;
+    int connected = 0;
+    for (int i = 0; i < 50; i++) {
+        snprintf(chain, sizeof(chain), "many%02d-chain", i);
+        snprintf(key, sizeof(key), "many%02d-leaf", i);
+        r = connection(ctx, &m);
+        connected += r.ok;
+        if (i == 0) {
+            first = heap_live;
+        }
+    }
+    printf("  %-34s %d connected, heap %ld bytes more after the last than after the first\n", m.name, connected,
+           heap_live - first);
+    CHECK(connected == 50, "%s: %d connected", m.name, connected);
+    CHECK(first > 0 && heap_live - first < 100, "%s: the heap grew by %ld", m.name, heap_live - first);
+    wolfSSL_CTX_free(ctx);
+}
+
 // A clock that was never set says 0. Dates are checked all the same: no trust
 // anchor loads, and one that was loaded in time verifies nothing
 static void clock_unset(void)
@@ -684,6 +791,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     alarm(600);
     fem_init(32, 4);
+    CHECK(wolfSSL_SetAllocators(heap_take, heap_give, heap_change) == 0, "allocators");
     CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
     // Nothing to recover before the first registration
     CHECK(wolf_ecc_recover() != 0, "recovered what was never registered");
@@ -698,6 +806,7 @@ int main(int argc, char **argv)
     short_keys();
     rsa_keys();
     root_loading();
+    reused_context();
     clock_unset();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
