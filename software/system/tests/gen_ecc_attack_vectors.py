@@ -83,7 +83,7 @@ def signatures(C):
             line("FORGE F2", 0, z, T[0], s)
             break
 
-    # The next one needs a hash the attacker chooses (no known message for it), so
+    # The next two need a hash the attacker chooses (no known message for it), so
     # they are weaker than F1 and F2.
     def forced(kind, bit, scale_u, scale_r):
         """u = scale_u * (z / s, r / s) and x(u1 G + u2 P) = scale_r * r"""
@@ -100,6 +100,9 @@ def signatures(C):
     # ONE: a flipped write of the number 1 under the group order scales both
     for bit in (1, 77, 8 * size - 1):
         forced("FORGE ONE", bit, pow(1 ^ (1 << bit), R, n), 1)
+    # R2: a flipped write of R^2 under the field prime scales the comparison of x
+    for bit in (1, 100, 8 * size - 2):
+        forced("FORGE R2", bit, 1, (R * R % p ^ (1 << bit)) * pow(R * R, -1, p) % p)
 
 
 def points(C):
