@@ -10,6 +10,8 @@ key() {
     case $1 in
         p256) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$2" ;;
         p384) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$2" ;;
+        rsa1024) $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out "$2" 2>/dev/null ;;
+        p224) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-224 -out "$2" ;;
         rsa2048) $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$2" 2>/dev/null ;;
     esac
 }
@@ -86,6 +88,15 @@ cat p256-neg.pem p256-int.pem > p256-neg-chain.pem
 SUBJECT=p256-root
 root p256-evil-root p256 sha256
 SUBJECT=
+
+# Keys that are too short, each in an otherwise good chain
+issue weak-leaf rsa1024 sha256 rsa-int leaf.ext localhost
+cat weak-leaf.pem rsa-int.pem > weak-leaf-chain.pem
+issue weak-int rsa1024 sha256 rsa-root ca.ext weak-int
+issue weak-under rsa2048 sha256 weak-int leaf.ext localhost
+cat weak-under.pem weak-int.pem > weak-int-chain.pem
+issue p224-leaf p224 sha256 p256-int leaf.ext localhost
+cat p224-leaf.pem p256-int.pem > p224-leaf-chain.pem
 
 # A new root that the old root has cross signed, the way a CA brings in a root.
 # x-chain: leaf, intermediate, cross certificate; x-rev: the last two exchanged

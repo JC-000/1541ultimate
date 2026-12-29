@@ -408,6 +408,22 @@ static void cross_signed_refusals(void)
     must_fail(&h, "no path leads to the trusted root");
 }
 
+// RSA below 2048 bits and curves below 256 bits. 'rsa-root' and RSA 2048 are
+// accepted in good_handshakes()
+static void short_keys(void)
+{
+#ifndef WOLF_GLUE_NO_RSA
+    hs_t h = { "RSA 1024 leaf", "rsa-root", "weak-leaf-chain", "weak-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+    must_fail(&h, "the key of the leaf has 1024 bits");
+    h.name = "RSA 1024 intermediate";
+    h.chain = "weak-int-chain";
+    h.key = "weak-under";
+    must_fail(&h, "the key of the intermediate has 1024 bits");
+#endif
+    hs_t e = { "P-224 leaf", "p256-root", "p224-leaf-chain", "p224-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+    must_fail(&e, "the key of the leaf has 224 bits");
+}
+
 // The device with a fault put in front of one of its operations
 static enum { STUCK_RESULT, BAD_STATUS } fault_kind;
 
@@ -516,6 +532,7 @@ int main(int argc, char **argv)
     bad_handshakes();
     cross_signed();
     cross_signed_refusals();
+    short_keys();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
     no_engine();
