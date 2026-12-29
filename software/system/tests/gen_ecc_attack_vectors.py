@@ -53,6 +53,108 @@ def find_point(C, p, b, c=1):
     raise RuntimeError("no point")
 
 
+def roots(f, q):
+    """The roots of the monic polynomial f (lowest coefficient first) in the field
+    of q elements."""
+    def rem(a, m):
+        a = [v % q for v in a]
+        while len(a) >= len(m):
+            top = a.pop()
+            for i in range(len(m) - 1):
+                a[len(a) - len(m) + 1 + i] = (a[len(a) - len(m) + 1 + i] - top * m[i]) % q
+        while a and not a[-1]:
+            a.pop()
+        return a
+
+    def power(base, e, m):
+        r = [1]
+        for bit in bin(e)[2:]:
+            for factor in (r, base)[:1 + int(bit)]:
+                product = [0] * (len(r) + len(factor) - 1) if r and factor else []
+                for i, u in enumerate(r):
+                    for j, v in enumerate(factor):
+                        product[i + j] += u * v
+                r = rem(product, m)
+        return r
+
+    def gcd(a, b):
+        while b:
+            lead = pow(b[-1], -1, q)
+            b = [v * lead % q for v in b]
+            a, b = b, rem(a, b)
+        return a
+
+    def minus(a, b):
+        r = [(u - v) % q for u, v in zip(a + [0] * len(b), b + [0] * len(a))]
+        while r and not r[-1]:
+            r.pop()
+        return r
+
+    def split(g, shift):
+        if len(g) < 2:
+            return []
+        if len(g) == 2:
+            return [-g[0] % q]
+        for a in range(shift, shift + 100):
+            part = gcd(g, minus(power([a, 1], (q - 1) // 2, g), [1]))
+            if 1 < len(part) < len(g):
+                quotient, left = [0] * (len(g) - len(part) + 1), g[:]
+                for k in range(len(quotient) - 1, -1, -1):
+                    quotient[k] = left[k + len(part) - 1]
+                    for i, v in enumerate(part):
+                        left[k + i] = (left[k + i] - quotient[k] * v) % q
+                return split(part, a + 1) + split(quotient, a + 1)
+        raise RuntimeError("cannot split")
+
+    return split(gcd(f, minus(power([0, 1], q, f), [0, 1])), 0)
+
+
+def factors(q):
+    """The distinct primes of q when all but one are below 1000 and none is double,
+    and the large one is 3 mod 4; else None."""
+    found = []
+    for f in range(3, 1000, 2):
+        if q % f == 0:
+            found.append(f)
+            q //= f
+            if q % f == 0:
+                return None
+    if q > 1 and (q % 4 != 3 or not is_prime(q)):
+        return None
+    return found + [q] * (q > 1)
+
+
+def point_on_both(C, q, c):
+    """(x, y) below C.P on y^2 = x^3 - 3x + b and on the curve of find_point(C, q,
+    C.B, c), both modulo q, so c x^3 + 3x - b = 0 there. None if not found."""
+    primes = factors(q)
+    if not primes:
+        return None
+    x, y, m = 0, 0, 1
+    for f in primes:
+        def rhs(u):
+            return (u * u * u - 3 * u + C.B) % f
+
+        def twisted(u, v):
+            return ((c * v) ** 2 - (c * u) ** 3 + 3 * c * u - c * C.B) % f == 0
+
+        if f < 1000:
+            solutions = ((u, v) for u in range(f) for v in range(f) if (v * v - rhs(u)) % f == 0 and twisted(u, v))
+        elif c % f:
+            inverse = pow(c, -1, f)
+            solutions = ((u, v) for u in roots([-C.B * inverse % f, 3 * inverse % f, 0, 1], f)
+                         for v in [pow(rhs(u), (f + 1) // 4, f)] if (v * v - rhs(u)) % f == 0 and twisted(u, v))
+        else:
+            return None
+        u, v = next(solutions, (None, None))
+        if u is None:
+            return None
+        lift = m * pow(m, -1, f)
+        x, y, m = x + (u - x) * lift, y + (v - y) * lift, m * f
+        x, y = x % m, y % m
+    return (x, y) if x < C.P and y < C.P and not C.on_curve((x, y)) else None
+
+
 def signatures(C):
     p, n, size = C.P, C.N, C.size
     R = 1 << (8 * size)
@@ -120,15 +222,22 @@ def points(C):
         # one flipped bit of the write of R^2: x, y and b are all scaled by c
         c = (R * R % p ^ (1 << bit)) * pow(R * R, -1, p) % p
         print("PT R2", bit, *map(C.h, find_point(C, p, C.B, c)))
-    # one flipped bit of the write of the modulus that leaves a prime: the same,
-    # modulo that prime (bits above the lowest word, so that m' stays right)
-    found = 0
+    # one flipped bit of the write of the modulus (bits above the lowest word, so
+    # that m' stays right): the same modulo the number that leaves, where it is a
+    # prime; and a point that also satisfies the equation with no factor there, for
+    # a check that would share the faulty modulus
+    primes = both = 0
     for bit in range(32, 8 * size):
         q = p ^ (1 << bit)
-        if found < 3 and is_prime(q):
-            c = R * R % p * pow(R * R, -1, q) % q
+        c = R * R % p * pow(R * R, -1, q) % q if pow(R, -1, q) else 0
+        if primes < 3 and is_prime(q):
             print("PT P", bit, *map(C.h, find_point(C, q, C.B, c)))
-            found += 1
+            primes += 1
+        if both < 3:
+            point = point_on_both(C, q, c)
+            if point:
+                print("PT P", bit, *map(C.h, point))
+                both += 1
 
 
 for curve in (P256, P384):
