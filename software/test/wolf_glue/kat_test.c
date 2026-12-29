@@ -11,6 +11,8 @@
 #include "trng_mbedtls.h"
 #include "ecc_fe.h"
 #include <wolfssl/wolfcrypt/memory.h>
+#include <wolfssl/wolfcrypt/aes.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #define TEST_RNG_DEVID 0x7E57
 
@@ -821,6 +823,141 @@ static void rsa_rule(void)
 #endif
 }
 
+// AES-GCM. The handshake tests only send a few bytes, so the lengths that make
+// the cipher work on many blocks at once are covered here and nowhere else.
+#define GCM_MAX 16385
+static byte gcm_plain[GCM_MAX], gcm_sealed[GCM_MAX], gcm_work[GCM_MAX];
+
+// Encrypt and decrypt, each to another buffer and in place, and what has to be
+// refused: a changed tag, ciphertext or additional data
+static void gcm_case(Aes *aes, const char *name, const byte *iv, const byte *plain, int length, const byte *aad,
+                     int aad_length, const byte *sealed, const byte *tag)
+{
+    byte got_tag[16];
+
+    CHECK(wc_AesGcmEncrypt(aes, gcm_work, plain, length, iv, 12, got_tag, 16, aad, aad_length) == 0, "%s", name);
+    CHECK(!memcmp(gcm_work, sealed, length) && !memcmp(got_tag, tag, 16), "%s: encrypt", name);
+    memcpy(gcm_work, plain, length);
+    CHECK(wc_AesGcmEncrypt(aes, gcm_work, gcm_work, length, iv, 12, got_tag, 16, aad, aad_length) == 0, "%s", name);
+    CHECK(!memcmp(gcm_work, sealed, length) && !memcmp(got_tag, tag, 16), "%s: encrypt in place", name);
+    CHECK(wc_AesGcmDecrypt(aes, gcm_work, sealed, length, iv, 12, tag, 16, aad, aad_length) == 0 &&
+              !memcmp(gcm_work, plain, length), "%s: decrypt", name);
+    memcpy(gcm_work, sealed, length);
+    CHECK(wc_AesGcmDecrypt(aes, gcm_work, gcm_work, length, iv, 12, tag, 16, aad, aad_length) == 0 &&
+              !memcmp(gcm_work, plain, length), "%s: decrypt in place", name);
+
+    memcpy(got_tag, tag, 16);
+    got_tag[15] ^= 1;
+    CHECK(wc_AesGcmDecrypt(aes, gcm_work, sealed, length, iv, 12, got_tag, 16, aad, aad_length) == AES_GCM_AUTH_E,
+          "%s: a changed tag", name);
+    if (length) {
+        byte *changed = malloc(length);
+        memcpy(changed, sealed, length);
+        changed[length - 1] ^= 0x80;
+        CHECK(wc_AesGcmDecrypt(aes, gcm_work, changed, length, iv, 12, tag, 16, aad, aad_length) == AES_GCM_AUTH_E,
+              "%s: a changed ciphertext", name);
+        free(changed);
+    }
+    if (aad_length) {
+        byte changed[32];
+        memcpy(changed, aad, aad_length);
+        changed[0] ^= 1;
+        CHECK(wc_AesGcmDecrypt(aes, gcm_work, sealed, length, iv, 12, tag, 16, changed, aad_length) == AES_GCM_AUTH_E,
+              "%s: changed additional data", name);
+    }
+}
+
+// Test cases 1-4 (AES-128) and 13-16 (AES-256) of McGrew and Viega, "The
+// Galois/Counter Mode of Operation", those with a 96 bit IV as TLS uses
+static void gcm_published(void)
+{
+#define K "feffe9928665731c6d6a8f9467308308"
+#define IV "cafebabefacedbaddecaf888"
+#define P60                                                                  \
+    "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c9" \
+    "5956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+#define C128                                                                 \
+    "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b" \
+    "25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091"
+#define C256                                                                 \
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e4" \
+    "8590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
+#define Z16 "00000000000000000000000000000000"
+#define Z12 "000000000000000000000000"
+#define AAD "feedfacedeadbeeffeedfacedeadbeefabaddad2"
+    static const struct { const char *name, *key, *iv, *plain, *aad, *sealed, *tag; } c[] = {
+        { "GCM case 1", Z16, Z12, "", "", "", "58e2fccefa7e3061367f1d57a4e7455a" },
+        { "GCM case 2", Z16, Z12, Z16, "", "0388dace60b6a392f328c2b971b2fe78", "ab6e47d42cec13bdf53a67b21257bddf" },
+        { "GCM case 3", K, IV, P60 "1aafd255", "", C128 "473f5985", "4d5c2af327cd64a62cf35abd2ba6fab4" },
+        { "GCM case 4", K, IV, P60, AAD, C128, "5bc94fbc3221a5db94fae95ae7121a47" },
+        { "GCM case 13", Z16 Z16, Z12, "", "", "", "530f8afbc74536b9a963b4f1c4cb738b" },
+        { "GCM case 14", Z16 Z16, Z12, Z16, "", "cea7403d4d606b6e074ec5d3baf39d18",
+          "d0d1c8a799996bf0265b98b5d48ab919" },
+        { "GCM case 15", K K, IV, P60 "1aafd255", "", C256 "898015ad", "b094dac5d93471bdec1a502270e3cc6c" },
+        { "GCM case 16", K K, IV, P60, AAD, C256, "76fc6ece0f4e1768cddf8853bb2d551b" },
+    };
+
+    for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        byte key[32], iv[12], plain[64], aad[20], sealed[64], tag[16];
+        int key_length = unhex(key, c[i].key), length = unhex(plain, c[i].plain);
+        int aad_length = unhex(aad, c[i].aad);
+        Aes aes;
+
+        unhex(iv, c[i].iv);
+        unhex(sealed, c[i].sealed);
+        unhex(tag, c[i].tag);
+        CHECK(wc_AesInit(&aes, NULL, INVALID_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, key_length) == 0, "%s: key",
+              c[i].name);
+        gcm_case(&aes, c[i].name, iv, plain, length, aad, aad_length, sealed, tag);
+        wc_AesFree(&aes);
+    }
+}
+
+// Lengths around 16 and 32 blocks and a full TLS record. The digest is over
+// every ciphertext and tag in order, computed with another implementation
+// (Python cryptography 50.0.2, on OpenSSL).
+static void gcm_lengths(void)
+{
+    static const int lengths[] = { 0,   1,   15,  16,  17,  31,  32,   33,   255,   256,
+                                   257, 271, 272, 511, 512, 513, 1024, 4095, 16384, 16385 };
+    static const byte want[2][32] = {
+        { 0xba, 0x5d, 0xec, 0x33, 0x72, 0xd7, 0x3a, 0xeb, 0xe9, 0xd4, 0x6e, 0xc4, 0xf0, 0x16, 0x06, 0xdf,
+          0x7b, 0x80, 0x24, 0xa4, 0xf9, 0x45, 0xd0, 0x64, 0x5d, 0xd4, 0x2a, 0xb2, 0x67, 0x6e, 0x3b, 0xcc },
+        { 0xbf, 0xaf, 0x16, 0x49, 0xef, 0x1b, 0xd7, 0xcb, 0xd5, 0xef, 0xb6, 0xed, 0x06, 0x5a, 0xba, 0xa7,
+          0x3c, 0xf1, 0x4f, 0xfd, 0x44, 0x85, 0x02, 0xa3, 0x25, 0xa0, 0xc9, 0xb4, 0xf2, 0x3f, 0xfd, 0x66 },
+    };
+    static const byte aad[5] = { 23, 3, 3, 0x40, 0x11 };
+    byte key[32], iv[12], tag[16], digest[32];
+
+    for (int i = 0; i < 32; i++) {
+        key[i] = (byte)(i * 7 + 1);
+    }
+    for (int i = 0; i < 12; i++) {
+        iv[i] = (byte)(0x30 + i);
+    }
+    for (int i = 0; i < GCM_MAX; i++) {
+        gcm_plain[i] = (byte)(i * 31 + (i >> 8));
+    }
+    for (int k = 0; k < 2; k++) {
+        Aes aes;
+        wc_Sha256 sha;
+        CHECK(wc_AesInit(&aes, NULL, INVALID_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, 16 + 16 * k) == 0, "key");
+        CHECK(wc_InitSha256(&sha) == 0, "sha");
+        for (unsigned i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+            char name[40];
+            snprintf(name, sizeof(name), "AES-%d-GCM, %d bytes", 128 + 128 * k, lengths[i]);
+            CHECK(wc_AesGcmEncrypt(&aes, gcm_sealed, gcm_plain, lengths[i], iv, 12, tag, 16, aad, 5) == 0, "%s", name);
+            wc_Sha256Update(&sha, gcm_sealed, lengths[i]);
+            wc_Sha256Update(&sha, tag, 16);
+            gcm_case(&aes, name, iv, gcm_plain, lengths[i], aad, 5, gcm_sealed, tag);
+        }
+        CHECK(wc_Sha256Final(&sha, digest) == 0 && !memcmp(digest, want[k], 32),
+              "AES-%d-GCM does not agree with the other implementation", 128 + 128 * k);
+        wc_Sha256Free(&sha);
+        wc_AesFree(&aes);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -855,6 +992,8 @@ int main(int argc, char **argv)
     CHECK(contexts_live == 0, "%d working contexts were not freed", contexts_live);
     seed_edges();
     rsa_rule();
+    gcm_published();
+    gcm_lengths();
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();
