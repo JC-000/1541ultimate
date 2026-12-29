@@ -104,6 +104,7 @@ typedef struct {
     int ecc_steps;        // client steps that used any ECC
     uint32_t flags;       // verification flags of the client
     counts_t client, server;
+    unsigned long faulted_first, faulted_last; // engine operations of the faulted step
     unsigned char step_used_ecc[64];
 } outcome_t;
 
@@ -251,6 +252,9 @@ static void run(const scenario_t *s, outcome_t *out)
         }
         ret = mbedtls_ssl_handshake_step(&client.ssl);
         if (out->steps == s->fault_step) {
+            out->faulted_first = counts_engine(&out->client) + 1;
+            counts_t in_step = counts_since(&before);
+            out->faulted_last = counts_engine(&out->client) + counts_engine(&in_step);
             fem_force_status(0);
             fem_repeat_commands(0, 1);
         }
@@ -380,6 +384,7 @@ static void engine_faults(void)
         run(&s, &clean);
         for (int kind = 0; kind < 2; kind++) {
             int failed = 0;
+            unsigned char reached[64] = { 0 };
             for (int step = 0; step < clean.steps; step++) {
                 outcome_t o;
                 engine_up(32, 4);
@@ -387,6 +392,9 @@ static void engine_faults(void)
                 s.fault_step = step;
                 s.fault_kind = kind;
                 run(&s, &o);
+                for (unsigned long op = o.faulted_first; op && op <= o.faulted_last && op < 64; op++) {
+                    reached[op] = 1;
+                }
                 CHECK(counts_software(&o.client) == 0, "%s fault %d step %d: software took over", sets[i],
                       kind, step);
                 if (step < (int)sizeof(clean.step_used_ecc) && clean.step_used_ecc[step]) {
@@ -407,6 +415,12 @@ static void engine_faults(void)
             printf("%s engine fault kind %d: %d of %d client steps end the handshake\n", sets[i], kind,
                    failed, clean.steps);
             CHECK(failed == clean.ecc_steps && failed >= 3, "%s: %d faulted steps", sets[i], failed);
+            unsigned long operations = counts_engine(&clean.client), tried = 0;
+            for (unsigned long op = 1; op < 64; op++) {
+                tried += reached[op];
+            }
+            CHECK(tried == operations, "%s fault %d: only %lu of %lu engine operations ran with a fault",
+                  sets[i], kind, tried, operations);
         }
     }
 }
