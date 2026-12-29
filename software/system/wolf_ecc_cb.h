@@ -83,8 +83,16 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 // wolfSSL_new() for this client: use it for every connection. It first forgets the
 // intermediates that earlier connections of the context brought, which would
 // otherwise stand in for certificates that a later server does not send, past
-// their expiry too, and stay on the heap. One handshake at a time per context.
-WOLFSSL *wolf_ecc_connection_new(WOLFSSL_CTX *ctx);
+// their expiry too, and stay on the heap.
+//
+// One connection object per context at a time. The library cannot forget them
+// while another one exists, whether it is in its handshake, established and idle,
+// or failed and not yet freed. wolfSSL_free() it first, or use a second context.
+//
+// Returns 0 with the object in *ssl, or an error with NULL there:
+//   BAD_STATE_E   another connection object of the context exists
+//   MEMORY_E      wolfSSL_new() failed; it gives no reason, memory is the usual one
+int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
 // To say why a handshake failed: wolfSSL reports any error in the check of a
 // certificate as -155 (ASN_SIG_CONFIRM_E), a forged signature and a faulty engine

@@ -555,12 +555,16 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
 
 // The library keeps every intermediate it has verified in the context, without its
 // dates, and then takes it from there
-WOLFSSL *wolf_ecc_connection_new(WOLFSSL_CTX *ctx)
+int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
 {
-    if (wolfSSL_CTX_UnloadIntermediateCerts(ctx) != WOLFSSL_SUCCESS) {
-        return NULL;
+    int ret = wolfSSL_CTX_UnloadIntermediateCerts(ctx);
+
+    *ssl = NULL;
+    if (ret != WOLFSSL_SUCCESS) {
+        return ret;
     }
-    return wolfSSL_new(ctx);
+    *ssl = wolfSSL_new(ctx);
+    return *ssl ? 0 : MEMORY_E;
 }
 
 const wolf_ecc_stats_t *wolf_ecc_stats(void)
