@@ -13,7 +13,7 @@
  *   WOLF_GLUE_NO_PQ     no ML-KEM-768 and no X25519MLKEM768
  *   WOLF_GLUE_NO_RSA    no RSA verification (most public chains need it)
  *   WOLF_GLUE_MLDSA     ML-DSA verification
- *   WOLF_GLUE_AES_FAST  AES table lookups without touching every cache line
+ *   WOLF_GLUE_AES_FAST  AES-GCM with table lookups that leak through the cache
  */
 #ifndef WOLF_GLUE_USER_SETTINGS_H
 #define WOLF_GLUE_USER_SETTINGS_H
@@ -128,7 +128,6 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 /* symmetric */
 #define HAVE_HASHDRBG
 #define HAVE_AESGCM
-#define GCM_TABLE_4BIT /* GHASH stays cache resistant, the default */
 #define HAVE_CHACHA
 #define HAVE_POLY1305
 #define HAVE_AEAD
@@ -145,12 +144,19 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
  * lookup then depends on the key. TOUCH_LINES reads every cache line of the table
  * for every lookup. The library turns it on for RiscV by itself; it is written
  * out here so that a change of that default does not change this build. The line
- * of the rvlite D-cache is 32 bytes (line_dcache.vhd). */
+ * of the rvlite D-cache is 32 bytes (line_dcache.vhd).
+ *
+ * The GHASH of AES-GCM has the same problem with a table indexed by the hash
+ * state. GCM_SMALL uses neither tables nor multiplications; it is what the
+ * library chooses by itself for RiscV without Zkt, written out so that the host
+ * tests run the same code. WOLF_GLUE_AES_FAST gives up both protections. */
 #define WC_CACHE_LINE_SZ 32
 #ifndef WOLF_GLUE_AES_FAST
   #define WOLFSSL_AES_TOUCH_LINES
+  #define GCM_SMALL
 #else
   #define WOLFSSL_AES_NO_TOUCH_LINES
+  #define GCM_TABLE_4BIT
 #endif
 
 /* not used */
