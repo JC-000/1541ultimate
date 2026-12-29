@@ -10,9 +10,11 @@
 #include "test_util.h"
 
 // Calls counted by -finstrument-functions on the software ECC of the library (SW_)
-// and on the engine's curve code (HW_)
+// and on the engine's curve code (HW_). SW_ECC_FUNCTION counts every function
+// entered in the library's elliptic curve sources, so that no path is missed; the
+// other SW_ counters name the main ones
 enum {
-    SW_ECP_MUL, SW_ECP_MULADD, SW_CHECK_PUBKEY, SW_GEN_PRIVKEY, SW_ECDSA_VERIFY, SW_ECDSA_SIGN,
+    SW_ECC_FUNCTION, SW_ECP_MUL, SW_ECP_MULADD, SW_CHECK_PUBKEY, SW_GEN_PRIVKEY, SW_ECDSA_VERIFY, SW_ECDSA_SIGN,
     HW_PUBLIC_KEY, HW_ECDH, HW_VERIFY, HW_VALIDATE, HW_X_PUBLIC, HW_X_SHARED, COUNTERS
 };
 typedef struct { unsigned long n[COUNTERS]; } counts_t;

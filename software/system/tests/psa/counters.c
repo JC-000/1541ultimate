@@ -8,7 +8,7 @@
 counts_t counted;
 
 const char *const counter_names[COUNTERS] = {
-    "sw ecp_mul", "sw ecp_muladd", "sw check_pubkey", "sw gen_privkey", "sw ecdsa_verify", "sw ecdsa_sign",
+    "sw any ecp/ecdsa/ecdh function", "sw ecp_mul", "sw ecp_muladd", "sw check_pubkey", "sw gen_privkey", "sw ecdsa_verify", "sw ecdsa_sign",
     "engine public_key", "engine ecdh", "engine verify", "engine validate", "engine x25519 public",
     "engine x25519 shared"
 };
@@ -57,6 +57,21 @@ void __cyg_profile_func_exit(void *function, void *caller)
     (void)caller;
 }
 
+// What run.sh renames the hooks of the library's elliptic curve sources to
+void u1541_sw_ecc_enter(void *function, void *caller) __attribute__((no_instrument_function));
+void u1541_sw_ecc_exit(void *function, void *caller) __attribute__((no_instrument_function));
+
+void u1541_sw_ecc_enter(void *function, void *caller)
+{
+    counted.n[SW_ECC_FUNCTION]++;
+    __cyg_profile_func_enter(function, caller);
+}
+
+void u1541_sw_ecc_exit(void *function, void *caller)
+{
+    __cyg_profile_func_exit(function, caller);
+}
+
 counts_t counts_since(const counts_t *before)
 {
     counts_t d;
@@ -76,7 +91,7 @@ void counts_add(counts_t *to, const counts_t *delta)
 unsigned long counts_software(const counts_t *c)
 {
     unsigned long sum = 0;
-    for (int i = SW_ECP_MUL; i < HW_PUBLIC_KEY; i++) {
+    for (int i = SW_ECC_FUNCTION; i < HW_PUBLIC_KEY; i++) {
         sum += c->n[i];
     }
     return sum;

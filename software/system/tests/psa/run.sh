@@ -39,14 +39,20 @@ build() { # name, extra flags
         [ -f "$source" ] || continue
         case $(basename "$source") in x509write*) continue ;; esac   # need PK writing, which is off
         case $(basename "$source") in
-        ecp.c|ecp_curves.c|ecp_curves_new.c|ecdsa.c|ecdh.c) count=-finstrument-functions ;;
-        *) count= ;;
+        ecp.c|ecp_curves.c|ecp_curves_new.c|ecdsa.c|ecdh.c) count=yes ;;
+        *) count=no ;;
         esac
         object=$d/obj/$(basename "$source" .c).o
         [ ! -e "$object" ] || { echo "two sources named $(basename "$source")"; exit 1; }
         : > "$object"
-        printf '%s\0%s\0%s\0' "$source" "$object" "${count:--DNOT_COUNTED}"
-    done | xargs -0 -n 3 -P "$JOBS" sh -c '$0 $3 -c "$1" -o "$2"' "$CC $FLAGS $2 $(echo $INCLUDES)"
+        printf '%s\0%s\0%s\0' "$source" "$object" "$count"
+    done | xargs -0 -n 3 -P "$JOBS" sh -c '
+        if [ "$3" = no ]; then exec $0 -c "$1" -o "$2"; fi
+        # every function entered is counted: the hooks of these sources get their own name
+        $0 -finstrument-functions -S "$1" -o "$2.s" &&
+        sed "s/__cyg_profile_func_enter/u1541_sw_ecc_enter/g; s/__cyg_profile_func_exit/u1541_sw_ecc_exit/g" \
+            "$2.s" > "$2.counted.s" &&
+        $0 -c "$2.counted.s" -o "$2"' "$CC $FLAGS $2 $(echo $INCLUDES)"
     ar rcs "$d/libmbed.a" "$d"/obj/*.o 2>/dev/null
 
     for source in ecc_fe.c x25519_fe.c; do
