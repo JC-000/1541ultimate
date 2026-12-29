@@ -378,6 +378,8 @@ static void engine_faults(void)
                     // may look like a bad signature or a bad key
                     CHECK(kind || ecc_psa_driver_engine_errors() > before, "%s step %d: not counted",
                           sets[i], step);
+                    printf("  %s fault kind %d, step %d: client result -0x%04x\n", sets[i], kind, step,
+                           -o.client_result);
                     failed++;
                 } else {
                     CHECK(o.client_result == 0, "%s fault %d step %d: -0x%04x without engine work", sets[i],

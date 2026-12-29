@@ -50,8 +50,10 @@ address is DRAM.
 
 An engine that fails afterwards gives `PSA_ERROR_HARDWARE_FAILURE`. A wrong
 status register leaves it failed for every operation until it is enabled again.
-In a certificate chain the library reports that as a certificate that is not
-trusted; `ecc_psa_driver_engine_errors()` tells the two apart.
+A TLS handshake fails with whatever error the library makes of it at that step,
+which in most steps does not name the engine (host test: only a fault at the key
+share arrived as `PSA_ERROR_HARDWARE_FAILURE`);
+`ecc_psa_driver_engine_errors()` tells whether the engine was the cause.
 
 ## Tests
 
