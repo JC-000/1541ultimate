@@ -2,16 +2,20 @@
 """Registers the field engine driver in a copy of TF-PSA-Crypto, before the driver
 wrappers are generated.
 
-    apply.py <tf-psa-crypto directory>
+    apply.py check <mbedtls directory>
+    apply.py insert <copy of its tf-psa-crypto directory>
 
-Nothing is located by line number. The generator's inputs must have the SHA-256
-of inputs.sha256, and each call is inserted before an anchor line that must stand
-exactly once inside the wrapper function named here. Anything else is an error and
-nothing is written. U1541_TFPSA_HASHES names another hash file, for the tests and
-for working out an update.
+"check": the release has the versions and every file the driver depends on the
+SHA-256 of inputs.sha256. U1541_TFPSA_HASHES names another such file, for the
+tests and for working out an update.
+
+"insert": nothing is located by line number, each call is inserted before an
+anchor line that must stand exactly once inside the wrapper function named here.
+Anything else is an error and nothing is written.
 """
 import hashlib
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,16 +42,26 @@ def read(path):
         return f.read()
 
 
-def check_inputs(root):
-    listed = os.environ.get('U1541_TFPSA_HASHES') or os.path.join(HERE, 'inputs.sha256')
+def check_inputs(mbedtls):
+    other = os.environ.get('U1541_TFPSA_HASHES')
+    listed = other or os.path.join(HERE, 'inputs.sha256')
+    if other:
+        print('apply.py: pins taken from U1541_TFPSA_HASHES=%s' % other, file=sys.stderr)
     wrong = []
     count = 0
     for line in read(listed).splitlines():
         if not line or line.startswith('#'):
             continue
-        expected, name = line.split()
+        fields = line.split()
+        if fields[0] == 'version':
+            expected, name = fields[1:]
+            found = re.findall(r'_VERSION_STRING\s+"([^"]*)"', read(os.path.join(mbedtls, name)))
+            if found != [expected]:
+                wrong.append('%s: version is %s, expected %s' % (name, ' '.join(found), expected))
+            continue
+        expected, name = fields
         count += 1
-        with open(os.path.join(root, name), 'rb') as f:
+        with open(os.path.join(mbedtls, name), 'rb') as f:
             got = hashlib.sha256(f.read()).hexdigest()
         if got != expected:
             wrong.append('%s: SHA-256 is %s, expected %s' % (name, got, expected))
@@ -75,9 +89,7 @@ def insert(lines, function, anchor, call):
     lines[at:at] = call
 
 
-def main(root):
-    check_inputs(root)
-
+def register(root):
     template = read(os.path.join(root, TEMPLATE)).splitlines(True)
     for function, anchor in INSERTIONS:
         call = read(os.path.join(HERE, function + '.h.jinja')).splitlines(True)
@@ -97,9 +109,10 @@ def main(root):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    steps = {'check': check_inputs, 'insert': register}
+    if len(sys.argv) != 3 or sys.argv[1] not in steps:
         sys.exit(__doc__)
     try:
-        main(sys.argv[1])
+        steps[sys.argv[1]](sys.argv[2])
     except (Refused, OSError, ValueError) as error:
         sys.exit('apply.py: %s' % error)

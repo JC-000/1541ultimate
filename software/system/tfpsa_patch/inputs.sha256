@@ -1,5 +1,28 @@
-# TF-PSA-Crypto 1.1.2 (Mbed TLS 4.1.2): what the generator reads and apply.py relies on
-a2157c832cc16c8be0d90e8f0f33a45b3d636b11dad88eab09880f3a9a3e892d  scripts/data_files/driver_jsons/driverlist.json
-13c681c4ecb4e39833cae035df323a7559bb5253acadc4faf71e8ac3000c6b39  scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
-765edd70ed9bed213e04cb0e5a5e6714d0a644d0a0bd2542819edce56a6a69e2  scripts/data_files/driver_templates/psa_crypto_driver_wrappers_no_static.c.jinja
-f3fe08bc4636da98d68be843ee4394f7522ee0e4269f9dd4c83457e3c831d430  scripts/data_files/driver_templates/OS-template-transparent.jinja
+# The release this was written for: Mbed TLS 4.1.2 with TF-PSA-Crypto 1.1.2.
+# apply.py refuses anything else. Paths are relative to the mbedtls directory.
+# Change a line only after the re-check described in README.md, "On a library
+# update".
+version 4.1.2 include/mbedtls/build_info.h
+version 1.1.2 tf-psa-crypto/include/tf-psa-crypto/build_info.h
+# What the generator reads, and apply.py inserts into
+a2157c832cc16c8be0d90e8f0f33a45b3d636b11dad88eab09880f3a9a3e892d  tf-psa-crypto/scripts/data_files/driver_jsons/driverlist.json
+13c681c4ecb4e39833cae035df323a7559bb5253acadc4faf71e8ac3000c6b39  tf-psa-crypto/scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
+765edd70ed9bed213e04cb0e5a5e6714d0a644d0a0bd2542819edce56a6a69e2  tf-psa-crypto/scripts/data_files/driver_templates/psa_crypto_driver_wrappers_no_static.c.jinja
+f3fe08bc4636da98d68be843ee4394f7522ee0e4269f9dd4c83457e3c831d430  tf-psa-crypto/scripts/data_files/driver_templates/OS-template-transparent.jinja
+# The generator itself
+529ce72d770a0a82df7ca9c70b2688d95a9c434b5594b4e950f9d72c55679967  tf-psa-crypto/scripts/generate_driver_wrappers.py
+# Calls the wrappers: what is checked before and after a driver call
+720889bea319dba134942dc341ee1bbb1357547be13df6404d3fd2c2aaed89f3  tf-psa-crypto/core/psa_crypto.c
+# ecc_psa_driver.c copies its status codes, order of checks and X25519 clamping
+0a383abe67e2e1d468b53ed40f2221e4f7f03d07401bd440908c2395a3905b50  tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c
+# The key and point checks the driver reproduces
+00817db6b92900dd29b3aa97754dcbd191cde933ee4e1eb64e9b438da25592f6  tf-psa-crypto/drivers/builtin/src/ecp.c
+# The order of the signature checks and the handling of the hash
+63c2f0206e9530e669a61938c1e0f6eb9889fd33a8d492567dbe56a7cd878196  tf-psa-crypto/drivers/builtin/src/ecdsa.c
+# The way from a certificate key to psa_verify_hash(), which ecc_psa_wiring.c takes
+efb039613b4cc356427cdb2a9445983f43b5b42cb42e8dcbd48b3a765da9b716  tf-psa-crypto/extras/pk.c
+871a6ff3d09d26bf4989e14e0efe70ddde5bced5a5dd4d172a2c5afc4bc55980  tf-psa-crypto/extras/pk_wrap.c
+# TLS takes that way for certificates and for the handshake signature
+e4f587954c245789f2659c6f87a50cff2ec00c30f6d3481e6fe4e9db37282fc7  library/x509_crt.c
+99f02f9fd9311ccfae61869c19686b77a6e1883a1f647748af833206f1d36823  library/ssl_tls13_generic.c
+12333367a022ecdfef1d56b29cebdea91372121e3c0494e87b7efcdbde8fed52  library/ssl_tls12_client.c

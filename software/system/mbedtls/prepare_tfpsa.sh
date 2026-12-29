@@ -16,7 +16,8 @@ cp -R "$MBED/tf-psa-crypto/." "$OUT"
 # a failure from here on leaves no output that looks usable
 trap 'status=$?; [ $status -eq 0 ] || rm -rf "$OUT"; exit $status' EXIT
 export PYTHONDONTWRITEBYTECODE=1
-python3 "$SYSTEM/tfpsa_patch/apply.py" "$OUT"
+python3 "$SYSTEM/tfpsa_patch/apply.py" check "$MBED"
+python3 "$SYSTEM/tfpsa_patch/apply.py" insert "$OUT"
 (cd "$OUT" && python3 scripts/generate_driver_wrappers.py)
 # the failure this guards against is silent: everything builds and runs in software
 python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/core"

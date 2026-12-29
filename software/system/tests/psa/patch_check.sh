@@ -78,9 +78,12 @@ done
 
 # With the hashes of the changed file accepted, the calls still find their functions
 rehash() {
-    sed 's/^#.*//' "$SYSTEM/tfpsa_patch/inputs.sha256" | while read -r _ name; do
-        [ -z "$name" ] || (cd "$OUT/lib/tf-psa-crypto" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; })
-    done > "$OUT/hashes"
+    {
+        grep '^version ' "$SYSTEM/tfpsa_patch/inputs.sha256"
+        sed 's/^#.*//; s/^version .*//' "$SYSTEM/tfpsa_patch/inputs.sha256" | while read -r _ name; do
+            [ -z "$name" ] || (cd "$OUT/lib" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; })
+        done
+    } > "$OUT/hashes"
 }
 template=$J/psa_crypto_driver_wrappers.h.jinja
 # edit the template inside one wrapper function with an awk action for its anchor
@@ -212,25 +215,25 @@ not_referenced "the core no longer calls the verify wrapper" verify_hash
 # A failure leaves the previous good output or nothing, never a half-made one
 half_made() { ls -d "$OUT"/atomic* 2>/dev/null; }
 fresh
-chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 status=0
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 && status=1
 [ -z "$(half_made)" ] || status=1
 result $status "a copy that fails: nothing left"
-chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 fresh
 status=0
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
 calls_in_place "$OUT/atomic/core" || status=1
 result $status "prepared twice into the same place"
-chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 status=0
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 && status=1
 calls_in_place "$OUT/atomic/core" || status=1
 [ -z "$(ls -d "$OUT"/atomic.partial.* 2>/dev/null)" ] || status=1
 result $status "a failure after a good run: the good output stays"
-chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 
 echo "patch_check: $checks checks, $failures failures"
 [ $failures -eq 0 ]
