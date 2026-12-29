@@ -64,11 +64,11 @@ static void bulk_exchange(WOLFSSL *ssl, result_t *result)
         sent[i] = (unsigned char)(i * 7 + (i >> 9));
     }
     aes_batches = 0;
-    result->ok = wolfSSL_write(ssl, sent, RECORD) == RECORD;
+    result->ok = wolf_ecc_write(ssl, sent, RECORD) == RECORD;
     result->write_batches = aes_batches;
     aes_batches = 0;
     while (result->ok && n > 0 && got < RECORD) {
-        n = wolfSSL_read(ssl, echoed + got, RECORD - got);
+        n = wolf_ecc_read(ssl, echoed + got, RECORD - got);
         got += n > 0 ? n : 0;
     }
     result->read_batches = aes_batches;
@@ -206,8 +206,8 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
         if (share != WOLFSSL_SUCCESS) {
             result.error = share;
         } else {
-            if (wolfSSL_connect(ssl) == WOLFSSL_SUCCESS) {
-                result.ok = wolfSSL_write(ssl, "ping", 4) == 4 && wolfSSL_read(ssl, answer, 4) == 4 &&
+            if (wolf_ecc_connect(ssl) == WOLFSSL_SUCCESS) {
+                result.ok = wolf_ecc_write(ssl, "ping", 4) == 4 && wolf_ecc_read(ssl, answer, 4) == 4 &&
                             !strcmp(answer, "pong");
             }
             if (result.ok && h->bulk) {
@@ -1187,8 +1187,8 @@ static void aes_records(void)
         h.bulk = 1;
         result_t r = handshake(&h);
         CHECK(r.ok, "%s: error %d", h.name, r.error);
-        batched("record through wolfSSL_write()", 128 + 128 * i, r.write_batches);
-        batched("record through wolfSSL_read()", 128 + 128 * i, r.read_batches);
+        batched("record through wolf_ecc_write()", 128 + 128 * i, r.write_batches);
+        batched("record through wolf_ecc_read()", 128 + 128 * i, r.read_batches);
     }
 }
 #endif

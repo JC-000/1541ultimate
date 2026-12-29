@@ -13,6 +13,7 @@
 #include <wolfssl/internal.h> // GetCA(), private to the library
 #include "ecc_engine.h"
 #include "x25519_fe.h"
+#include "wolf_gcm.h"
 #ifndef NO_RSA
 #include <wolfssl/wolfcrypt/rsa.h>
 #endif
@@ -334,8 +335,18 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
     (void)devId;
     (void)ctx;
+    // AES-GCM of a connection: in software, in batches (wolf_gcm.h)
+    if (info->algo_type == WC_ALGO_TYPE_CIPHER && info->cipher.type == WC_CIPHER_AES_GCM) {
+        int ret = wolf_gcm_cipher(info);
+        if (ret == 0 || ret == AES_GCM_AUTH_E) {
+            stats.aes_gcm++;
+        } else if (ret != CRYPTOCB_UNAVAILABLE) {
+            failed(ret);
+        }
+        return ret;
+    }
     if (info->algo_type != WC_ALGO_TYPE_PK) {
-        return CRYPTOCB_UNAVAILABLE; // hashes, ciphers and the RNG stay in software
+        return CRYPTOCB_UNAVAILABLE; // hashes, other ciphers and the RNG stay in software
     }
     switch (info->pk.type) {
     case WC_PK_TYPE_EC_KEYGEN:
@@ -567,23 +578,35 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     return *ssl ? 0 : MEMORY_E;
 }
 
-void wolf_ecc_scrub_stack(void)
+// The stack that the calls of a connection may have used below their caller: more
+// than the whole client was seen to need on the device (2.9 KB)
+#define SCRUB_BYTES 4096
+
+__attribute__((noinline)) void wolf_ecc_scrub_stack(void)
 {
+    byte below[SCRUB_BYTES];
+    wc_ForceZero(below, sizeof(below));
 }
 
 int wolf_ecc_connect(WOLFSSL *ssl)
 {
-    return wolfSSL_connect(ssl);
+    int ret = wolfSSL_connect(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
 }
 
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 {
-    return wolfSSL_read(ssl, data, size);
+    int ret = wolfSSL_read(ssl, data, size);
+    wolf_ecc_scrub_stack();
+    return ret;
 }
 
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
 {
-    return wolfSSL_write(ssl, data, size);
+    int ret = wolfSSL_write(ssl, data, size);
+    wolf_ecc_scrub_stack();
+    return ret;
 }
 
 const wolf_ecc_stats_t *wolf_ecc_stats(void)

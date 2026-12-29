@@ -23,7 +23,7 @@ WARN    = -Wall -Wextra -Werror
 CLIENT_INC = -DWOLFSSL_USER_SETTINGS -DRUNS_ON_PC -I$(GLUE)/wolfssl -I$(WOLFSSL_DIR) -I$(GLUE) -I$(ECCTEST) -I$(TEST)
 SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 
-OURS = wolf_ecc_cb wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
+OURS = wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
 .PHONY: all test clean fetch nosoftecc noaestables residue devidsites

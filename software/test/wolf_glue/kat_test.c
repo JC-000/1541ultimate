@@ -869,7 +869,7 @@ static void gcm_case(Aes *aes, const char *name, const byte *iv, const byte *pla
 
 // Test cases 1-4 (AES-128) and 13-16 (AES-256) of McGrew and Viega, "The
 // Galois/Counter Mode of Operation", those with a 96 bit IV as TLS uses
-static void gcm_published(void)
+static void gcm_published(int device)
 {
 #define K "feffe9928665731c6d6a8f9467308308"
 #define IV "cafebabefacedbaddecaf888"
@@ -906,7 +906,7 @@ static void gcm_published(void)
         unhex(iv, c[i].iv);
         unhex(sealed, c[i].sealed);
         unhex(tag, c[i].tag);
-        CHECK(wc_AesInit(&aes, NULL, INVALID_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, key_length) == 0, "%s: key",
+        CHECK(wc_AesInit(&aes, NULL, device) == 0 && wc_AesGcmSetKey(&aes, key, key_length) == 0, "%s: key",
               c[i].name);
         gcm_case(&aes, c[i].name, iv, plain, length, aad, aad_length, sealed, tag);
         wc_AesFree(&aes);
@@ -916,7 +916,7 @@ static void gcm_published(void)
 // Lengths around 16 and 32 blocks and a full TLS record. The digest is over
 // every ciphertext and tag in order, computed with another implementation
 // (Python cryptography 50.0.2, on OpenSSL).
-static void gcm_lengths(void)
+static void gcm_lengths(int device)
 {
     static const int lengths[] = { 0,   1,   15,  16,  17,  31,  32,   33,   255,   256,
                                    257, 271, 272, 511, 512, 513, 1024, 4095, 16384, 16385 };
@@ -941,7 +941,7 @@ static void gcm_lengths(void)
     for (int k = 0; k < 2; k++) {
         Aes aes;
         wc_Sha256 sha;
-        CHECK(wc_AesInit(&aes, NULL, INVALID_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, 16 + 16 * k) == 0, "key");
+        CHECK(wc_AesInit(&aes, NULL, device) == 0 && wc_AesGcmSetKey(&aes, key, 16 + 16 * k) == 0, "key");
         CHECK(wc_InitSha256(&sha) == 0, "sha");
         for (unsigned i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
             char name[40];
@@ -955,6 +955,43 @@ static void gcm_lengths(void)
               "AES-%d-GCM does not agree with the other implementation", 128 + 128 * k);
         wc_Sha256Free(&sha);
         wc_AesFree(&aes);
+    }
+}
+
+// The device against the library with buffers apart, which is its batched path
+static void gcm_every_length(void)
+{
+    enum { MOST = 600 };
+    static byte plain[MOST], library[MOST], space[MOST + 8];
+    static const byte key[32] = { 8 }, aad[32] = { 9 };
+    byte iv[12] = { 10 }, tag[16], got_tag[16];
+    Aes ours, theirs;
+
+    for (int bits = 128; bits <= 256; bits += 128) {
+        CHECK(wc_AesInit(&ours, NULL, WOLF_ECC_DEVID) == 0 && wc_AesGcmSetKey(&ours, key, bits / 8) == 0, "key");
+        CHECK(wc_AesInit(&theirs, NULL, INVALID_DEVID) == 0 && wc_AesGcmSetKey(&theirs, key, bits / 8) == 0, "key");
+        for (int n = 0; n <= MOST; n++) {
+            byte *data = space + n % 4;
+            int aad_length = (n * 7) % 33;
+            iv[11] = (byte)n;
+            iv[10] = (byte)(n >> 8);
+            for (int i = 0; i < n; i++) {
+                plain[i] = (byte)(i * 29 + n);
+            }
+            memcpy(data, plain, n);
+            int ret = wc_AesGcmEncrypt(&theirs, library, plain, n, iv, 12, tag, 16, aad, aad_length);
+            ret |= wc_AesGcmEncrypt(&ours, data, data, n, iv, 12, got_tag, 16, aad, aad_length);
+            CHECK(ret == 0 && !memcmp(data, library, n) && !memcmp(got_tag, tag, 16), "AES-%d: %d bytes", bits, n);
+            ret = wc_AesGcmDecrypt(&ours, data, data, n, iv, 12, tag, 16, aad, aad_length);
+            CHECK(ret == 0 && !memcmp(data, plain, n), "AES-%d: decrypt %d bytes", bits, n);
+            // A refused record is left as it was
+            memcpy(data, library, n);
+            tag[n % 16] ^= 1;
+            ret = wc_AesGcmDecrypt(&ours, data, data, n, iv, 12, tag, 16, aad, aad_length);
+            CHECK(ret == AES_GCM_AUTH_E && !memcmp(data, library, n), "AES-%d: wrong tag, %d bytes", bits, n);
+        }
+        wc_AesFree(&ours);
+        wc_AesFree(&theirs);
     }
 }
 
@@ -1033,9 +1070,19 @@ int main(int argc, char **argv)
     CHECK(contexts_live == 0, "%d working contexts were not freed", contexts_live);
     seed_edges();
     rsa_rule();
-    gcm_published();
-    gcm_lengths();
+    // In the library, and through the device as the connections do it
+    gcm_published(INVALID_DEVID);
+    gcm_lengths(INVALID_DEVID);
+    uint32_t gcm_before = wolf_ecc_stats()->aes_gcm;
+    gcm_published(WOLF_ECC_DEVID);
+    gcm_lengths(WOLF_ECC_DEVID);
+    gcm_every_length();
     gcm_overlap();
+#ifdef WC_AES_BITSLICED
+    CHECK(wolf_ecc_stats()->aes_gcm > gcm_before + 1000, "AES-GCM did not go through the device");
+#else
+    CHECK(wolf_ecc_stats()->aes_gcm == gcm_before, "the device took AES-GCM");
+#endif
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();

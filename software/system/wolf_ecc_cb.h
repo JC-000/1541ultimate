@@ -4,7 +4,7 @@
  * wolfCrypt crypto callback device for the field engine (ecc_fe.h, x25519_fe.h):
  * P-256 and P-384 key generation, ECDH and ECDSA verification, X25519 key
  * generation and shared secret. There is no ECDSA signing: the client has no
- * certificate of its own.
+ * certificate of its own. It also takes AES-GCM, in software (wolf_gcm.h).
  *
  * Every failure of the engine code is an error of the wolfCrypt call. The build
  * has no software ECC (user_settings.h), so there is nothing to fall back to: an
@@ -47,6 +47,8 @@ typedef struct {
     uint32_t failed; // operations taken by this device that returned an error
     int error;       // of the first of those, 0 when there was none
     uint32_t routed; // calls made without a device id that were sent here
+    uint32_t aes_gcm; // AES-GCM done here, in software (wolf_gcm.h): a tag that
+                      // did not match included
 } wolf_ecc_stats_t;
 
 // Enables the engine (known answer test) and registers the device. Call after
@@ -94,9 +96,12 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 //   MEMORY_E      wolfSSL_new() failed; it gives no reason, memory is the usual one
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
-// wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client. The AES
-// key setup inside them leaves the GHASH key and round keys on the stack; these
-// clear it on the way out, with wolf_ecc_scrub_stack().
+// wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client: use these.
+// The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
+// GHASH key and round keys on the stack; these clear it on the way out. The task
+// needs 4 KB of stack below the call for that. After another call that derives
+// keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
+// function.
 int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
