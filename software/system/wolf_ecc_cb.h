@@ -73,6 +73,11 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
 // Loads a trust anchor (one certificate, DER). Returns 0, or an error: one with an
 // RSA key that the rule above does not allow is refused here (RSA_KEY_SIZE_E).
 // Loaded by the library's own call, such an anchor is taken and verifies nothing.
+// It first forgets the intermediates that earlier connections of the context
+// brought: one of them with the key of this anchor would take its place and be
+// forgotten later. The library cannot do that while a connection object of the
+// context exists, under way or idle. Those connections are not touched: nothing
+// is loaded and BAD_STATE_E is returned. Free them first.
 int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 
 // wolfSSL_new() for this client: use it for every connection. It first forgets the

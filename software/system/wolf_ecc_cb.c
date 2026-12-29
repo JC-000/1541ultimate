@@ -476,6 +476,14 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
     }
     ret = check_rsa_key_of(cert);
     certificate_free(cert);
+    // A key that a server has sent is in the table already, and the library then
+    // adds nothing for it and reports success. It would be gone with that entry
+    if (ret == 0) {
+        ret = wolfSSL_CTX_UnloadIntermediateCerts(ctx);
+        if (ret == WOLFSSL_SUCCESS) {
+            ret = 0;
+        }
+    }
     if (ret == 0) {
         ret = wolfSSL_CTX_load_verify_buffer(ctx, der, size, WOLFSSL_FILETYPE_ASN1);
         if (ret == WOLFSSL_SUCCESS) {
