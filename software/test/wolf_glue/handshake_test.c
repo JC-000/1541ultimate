@@ -25,6 +25,7 @@ typedef struct {
     const char *host;         // name to check, default localhost
     long clock_ahead;         // seconds, from after the trust anchor is loaded
     int clock_unset;          // the clock says 0, from after the trust anchor is loaded
+    int device_error;         // what the device says stopped a refused handshake
 } hs_t;
 
 typedef struct {
@@ -218,6 +219,9 @@ static void must_fail(const hs_t *h, int error, const char *why)
            done_by_device(&r.hs), r.hs.failed);
     CHECK(!r.ok, "%s: succeeded although %s", h->name, why);
     CHECK(r.error == error, "%s: error %d, expected %d", h->name, r.error, error);
+    // A refusal of a certificate is told apart from a failure of the device
+    CHECK(r.hs.error == h->device_error, "%s: device error %d, expected %d", h->name, r.hs.error,
+          h->device_error);
 }
 
 static const hs_t case_a = { "x25519, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "any",
@@ -322,11 +326,13 @@ static void bad_handshakes(void)
 
     h = case_a;
     h.name = "leaf signature with a byte after it";
+    h.device_error = ASN_ECC_KEY_E;
     h.chain = "p256-trail-chain";
     must_fail(&h, ASN_SIG_CONFIRM_E, "the signature of the leaf is not DER");
 
     h = case_a;
     h.name = "leaf signature with a negative INTEGER";
+    h.device_error = ASN_ECC_KEY_E;
     h.chain = "p256-neg-chain";
     must_fail(&h, ASN_SIG_CONFIRM_E, "the signature of the leaf is not DER");
 
@@ -535,7 +541,11 @@ static void rsa_keys(void)
         snprintf(root, sizeof(root), "rsa-root");
         snprintf(chain, sizeof(chain), "%s-leaf-chain", k);
         snprintf(key, sizeof(key), "%s-leaf", k);
+        // A short modulus in the leaf is refused by the library before the device
+        // sees the key
+        h.device_error = i < 3 ? 0 : RSA_KEY_SIZE_E;
         must_fail(&h, RSA_KEY_SIZE_E, "the key of the leaf is not allowed");
+        h.device_error = RSA_KEY_SIZE_E;
         snprintf(name, sizeof(name), "%s intermediate", k);
         snprintf(chain, sizeof(chain), "%s-int-chain", k);
         snprintf(key, sizeof(key), "%s-under", k);
@@ -751,6 +761,9 @@ static void engine_faults(const hs_t *base, const char *label, int operations)
             printf("  %-34s refused: error %d, %u done, %u failed\n", name, r.error, done_by_device(&r.hs),
                    r.hs.failed);
             CHECK(!r.ok, "%s: succeeded", name);
+            // The TLS error may be that of a forged certificate (-155); this not
+            CHECK(fault_kind == STUCK_RESULT ? r.hs.error != 0 : r.hs.error == WC_HW_E, "%s: device error %d",
+                  name, r.hs.error);
             CHECK(r.hs.failed >= 1, "%s: no failed operation", name);
             CHECK(done_by_device(&r.hs) == (uint32_t)fault_at, "%s: %u operations before", name,
                   done_by_device(&r.hs));
@@ -775,6 +788,7 @@ static void recovery(void)
     result_t r = handshake(&h);
     printf("  %-34s refused: error %d, %u done\n", h.name, r.error, done_by_device(&r.hs));
     CHECK(!r.ok, "%s: the engine came back by itself", h.name);
+    CHECK(r.hs.error == WC_HW_E, "%s: device error %d", h.name, r.hs.error);
     CHECK(wolf_ecc_recover() == 0, "recover");
     h.name = "after wolf_ecc_recover()";
     must_succeed(&h, &ops_a);

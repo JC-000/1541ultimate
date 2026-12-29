@@ -754,6 +754,23 @@ static void memory_edges(void)
           "verify without memory");
     const wolf_ecc_stats_t *s = wolf_ecc_stats();
     CHECK(s->failed == 3 && !s->ec_keygen[0] && !s->ecdh[0] && !s->verify[0], "%u failed", s->failed);
+    CHECK(s->error == MEMORY_E, "error %d", s->error);
+    // The first error stays: a signature that is not DER, then no memory
+    wolf_ecc_stats_clear();
+    CHECK(s->error == 0, "error %d after a clear", s->error);
+    no_context = 0;
+    CHECK(wc_ecc_verify_hash(sig, siglen - 1, hash, sizeof(hash), &res, &a) != 0, "a signature cut short");
+    int first = s->error;
+    no_context = 1;
+    CHECK(first != 0 && first != MEMORY_E, "error %d for a signature cut short", first);
+    CHECK(wc_ecc_verify_hash(sig, siglen, hash, sizeof(hash), &res, &a) == MEMORY_E && s->error == first,
+          "error %d, was %d", s->error, first);
+    // Each operation on its own says what stopped it
+    wolf_ecc_stats_clear();
+    CHECK(wc_ecc_shared_secret(&a, &a, out, &length) == MEMORY_E && s->error == MEMORY_E, "ECDH: %d", s->error);
+    wolf_ecc_stats_clear();
+    CHECK(wc_ecc_verify_hash(sig, siglen, hash, sizeof(hash), &res, &a) == MEMORY_E && s->error == MEMORY_E,
+          "verify: %d", s->error);
     CHECK(wolf_ecc_register(1) == MEMORY_E, "register without memory");
     CHECK(wc_ecc_verify_hash(sig, siglen, hash, sizeof(hash), &res, &a) == NO_VALID_DEVID, "still registered");
     no_context = 0;
