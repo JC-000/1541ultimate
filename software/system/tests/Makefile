@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 
-.PHONY: all test cosim ct clean psa-test
+.PHONY: all test cosim ct clean psa-test psa-lib-test
 all: test
 
 output/heap_track_test: heap_track_test.c heap_track_test_rtos.h ../heap_track.c
@@ -68,6 +68,15 @@ output/ecc_psa_driver_test: ecc_psa_driver_test.c field_engine_model.c field_eng
 
 psa-test: output/ecc_psa_driver_test
 	./output/ecc_psa_driver_test ecc_fe_vectors.txt
+
+# The driver inside the built library (PSA known answers and TLS 1.3 handshakes on
+# the engine model); see psa/run.sh. MBEDTLS is an unpacked mbedtls-4.1.2 release
+# (../mbedtls/fetch_mbedtls.sh).
+#   make psa-lib-test MBEDTLS=/path/to/mbedtls-4.1.2
+MBEDTLS ?=
+psa-lib-test:
+	@test -n "$(MBEDTLS)" || { echo "set MBEDTLS"; exit 1; }
+	sh psa/run.sh $(MBEDTLS)
 
 # Model of the field engine against its VHDL; needs GHDL
 cosim:
