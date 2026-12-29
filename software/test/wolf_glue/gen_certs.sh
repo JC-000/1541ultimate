@@ -187,6 +187,59 @@ for c in p256 p384; do
     cat x-leaf.pem x-int.pem xcross-claim-$c.pem > x-claim-$c-chain.pem
 done
 
+# Chains that must stay refused when a forged cross certificate is passed over.
+# x-fr: the real name, key identifier and key, a signature that is wrong
+cp xcross-bad.pem x-fr.pem
+# x-fa: the name and key identifier, another key, a signature that is wrong
+key p256 atk.key
+$O req -new -key atk.key -subj "/CN=xnew-root" -out atk.csr
+$O x509 -req -in atk.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 3650 \
+    -set_serial "0x$($O rand -hex 8)" -extfile claimed.ext -out atk-unspoilt.pem 2>/dev/null
+spoil atk-unspoilt.pem x-fa.pem
+# The attacker's own certificate of that name and key identifier, to issue with
+$O req -x509 -new -key atk.key -sha256 -days 3650 -subj /CN=xnew-root \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+    -addext "subjectKeyIdentifier=$skid" -out atk-ca.pem
+cp atk.key atk-ca.key
+# The same certificates without key identifiers
+sed 's/^\(.*KeyIdentifier\)=.*/\1=none/' ca.ext > ca-noid.ext
+sed 's/^\(.*KeyIdentifier\)=.*/\1=none/' leaf.ext > leaf-noid.ext
+issue atk-int p256 sha256 atk-ca ca.ext atk-int
+issue atk-leaf p256 sha256 atk-int leaf.ext localhost
+issue atk-noid-int p256 sha256 atk-ca ca-noid.ext atk-noid-int
+issue atk-noid-leaf p256 sha256 atk-noid-int leaf-noid.ext localhost
+cat atk-leaf.pem atk-int.pem x-fr.pem > atk-fr-chain.pem
+cat atk-leaf.pem atk-int.pem x-fa.pem > atk-key-chain.pem
+cat atk-noid-leaf.pem atk-noid-int.pem x-fr.pem > atk-na-fr-chain.pem
+
+# A constraint of a trusted root that the forged cross certificate of that root
+# does not have. 'forged' is also a trust anchor in the controls
+forged() { # name of the root
+    $O req -new -key "$1.key" -subj "/CN=$1" -out forged.csr
+    $O x509 -req -in forged.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 3650 \
+        -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out forged.pem 2>/dev/null
+    spoil forged.pem "$1-forged.pem"
+    $O x509 -in "$1-forged.pem" -outform der -out "$1-forged.der"
+}
+under() { # tag root extfile-of-the-intermediate extfile-of-the-leaf
+    issue "$1-int" p256 sha256 "$2" "$3" "$1-int"
+    issue "$1-leaf" p256 sha256 "$1-int" "$4" localhost
+    cat "$1-leaf.pem" "$1-int.pem" "$2-forged.pem" > "$1-f-chain.pem"
+    cat "$1-leaf.pem" "$1-int.pem" > "$1-chain.pem"
+}
+# permitted: example.com, the leaf is for localhost
+forged ncold-root
+under ncr ncold-root ca.ext leaf.ext
+under ncr-na ncold-root ca-noid.ext leaf-noid.ext
+# pathLen 0, with an intermediate under it
+key p256 p0-root.key
+$O req -x509 -new -key p0-root.key -sha256 -days 3650 -subj /CN=p0-root \
+    -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign \
+    -out p0-root.pem
+$O x509 -in p0-root.pem -outform der -out p0-root.der
+forged p0-root
+under p0r p0-root ca.ext leaf.ext
+
 # A cross certificate that is not valid yet; "ca" is the way to a start date that
 # every OpenSSL has
 printf '[ca]\ndefault_ca=d\n[d]\ndatabase=ca.db\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\nrand_serial=yes\nunique_subject=no\n[p]\ncommonName=supplied\n' > ca.cnf
@@ -213,6 +266,15 @@ cat x-shortleaf.pem x-int.pem xcross.pem > x-shortleaf-chain.pem
 days_issue x-shortint xnew-root ca.ext x-shortint 1
 days_issue x-undershort x-shortint leaf.ext localhost 3650
 cat x-undershort.pem x-shortint.pem xcross.pem > x-shortint-chain.pem
+# Bad children below a cross certificate that is passed over: x-int or x-leaf
+# with a wrong signature, or expired, under a badly signed or expired cross
+for c in bad short; do
+    cat x-leaf.pem x-badint.pem xcross-$c.pem > x-$c-badint-chain.pem
+    cat x-badleaf.pem x-int.pem xcross-$c.pem > x-$c-badleaf-chain.pem
+    cat x-shortleaf.pem x-int.pem xcross-$c.pem > x-$c-shortleaf-chain.pem
+    cat x-undershort.pem x-shortint.pem xcross-$c.pem > x-$c-shortint-chain.pem
+done
+
 # An intermediate that no trusted root signed, offered next to the real one
 root rogue-root p256 sha256
 issue rogue-int p256 sha256 rogue-root ca.ext x-int

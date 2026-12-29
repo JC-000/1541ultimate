@@ -520,6 +520,62 @@ static void cross_signed_both(void)
     must_fail(&h, ASN_AFTER_DATE_E, "the certificate of the server has expired");
 }
 
+// What lies below a passed-over certificate is checked as if it had not been
+// sent: with the trusted copy's key and under its constraints. That rests on the
+// library finding the trusted copy first, and these rows are its check
+static void below_passed_over(void)
+{
+    static const char *const both[] = { "xold-root,xnew-root", "xnew-root,xold-root" };
+    static const struct { const char *label, *chain, *key; long ahead; int error; } rows[] = {
+        // Another's intermediate under the trusted name
+        { "forged cross, foreign int", "atk-fr-chain", "atk-leaf", 0, ASN_SIG_CONFIRM_E },
+        { "forged key, foreign int", "atk-key-chain", "atk-leaf", 0, ASN_SIG_CONFIRM_E },
+        { "forged cross, foreign, no key ids", "atk-na-fr-chain", "atk-noid-leaf", 0, ASN_SIG_CONFIRM_E },
+        // Bad children of the right CAs
+        { "bad cross, bad int", "x-bad-badint-chain", "x-leaf", 0, ASN_SIG_CONFIRM_E },
+        { "bad cross, bad leaf", "x-bad-badleaf-chain", "x-leaf", 0, ASN_SIG_CONFIRM_E },
+        { "bad cross, expired int", "x-bad-shortint-chain", "x-undershort", 30L * 86400, ASN_AFTER_DATE_E },
+        { "bad cross, expired leaf", "x-bad-shortleaf-chain", "x-shortleaf", 30L * 86400, ASN_AFTER_DATE_E },
+        { "bad cross, wrong key", "x-badcross-chain", "p256-other", 0, VERIFY_SIGN_ERROR },
+        { "expired cross, bad int", "x-short-badint-chain", "x-leaf", 30L * 86400, ASN_SIG_CONFIRM_E },
+        { "expired cross, bad leaf", "x-short-badleaf-chain", "x-leaf", 30L * 86400, ASN_SIG_CONFIRM_E },
+        { "expired cross, expired int", "x-short-shortint-chain", "x-undershort", 30L * 86400, ASN_AFTER_DATE_E },
+        { "expired cross, expired leaf", "x-short-shortleaf-chain", "x-shortleaf", 30L * 86400,
+          ASN_AFTER_DATE_E },
+    };
+    for (int i = 0; i < 2; i++) {
+        for (unsigned j = 0; j < sizeof(rows) / sizeof(rows[0]); j++) {
+            char name[80];
+            snprintf(name, sizeof(name), "%s, %s", rows[j].label, both[i]);
+            hs_t h = { name, both[i], rows[j].chain, rows[j].key, "any", WOLFSSL_ECC_X25519, NULL };
+            h.clock_ahead = rows[j].ahead;
+            must_fail(&h, rows[j].error, "a certificate below the passed-over one is bad");
+        }
+    }
+    // A constraint of the trusted root that the forged copy of it does not have.
+    // Control: with the forged copy as the anchor instead the chain is taken
+    static const struct { const char *tag, *root; int error; } limits[] = {
+        { "ncr", "ncold-root", ASN_NAME_INVALID_E },
+        { "ncr-na", "ncold-root", ASN_NAME_INVALID_E },
+        { "p0r", "p0-root", ASN_PATHLEN_INV_E },
+    };
+    for (unsigned i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+        char name[80], trusted[80], chain[40], leaf[40];
+        snprintf(name, sizeof(name), "%s, forged copy without it", limits[i].tag);
+        snprintf(trusted, sizeof(trusted), "%s,xold-root", limits[i].root);
+        snprintf(chain, sizeof(chain), "%s-f-chain", limits[i].tag);
+        snprintf(leaf, sizeof(leaf), "%s-leaf", limits[i].tag);
+        hs_t h = { name, trusted, chain, leaf, "any", WOLFSSL_ECC_X25519, NULL };
+        must_fail(&h, limits[i].error, "the trusted root forbids this chain");
+        snprintf(name, sizeof(name), "%s, control", limits[i].tag);
+        snprintf(trusted, sizeof(trusted), "%s-forged", limits[i].root);
+        snprintf(chain, sizeof(chain), "%s-chain", limits[i].tag);
+        result_t r = handshake(&h);
+        printf("  %-34s %s: error %d\n", name, r.ok ? "ok" : "refused", r.error);
+        CHECK(r.ok, "%s: error %d with the forged copy trusted", name, r.error);
+    }
+}
+
 static void cross_signed_refusals(void)
 {
     cross_signed_bad("xnew-root");
@@ -954,6 +1010,7 @@ int main(int argc, char **argv)
     cross_signed();
     cross_signed_refusals();
     cross_signed_both();
+    below_passed_over();
     short_keys();
     rsa_keys();
     root_loading();
