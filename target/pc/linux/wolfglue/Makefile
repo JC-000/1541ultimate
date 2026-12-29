@@ -26,7 +26,7 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc residue
+.PHONY: all test clean fetch nosoftecc residue devidsites
 .SECONDARY:
 
 all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
@@ -35,10 +35,12 @@ fetch:
 	sh ./fetch_wolfssl.sh $(WOLFSSL_DIR)
 
 # The library: every source file, the configuration decides what is in it
+LIB_SOURCES = $(addprefix $(WOLFSSL_DIR)/src/,ssl.c internal.c tls.c tls13.c keys.c wolfio.c) \
+    $$(ls $(WOLFSSL_DIR)/wolfcrypt/src/*.c | grep -vE '/(misc|evp|evp_pk|sp_x86_64|sp_arm[^/]*|sp_riscv64|sp_cortexm|sp_dsp32|sp_sm2[^/]*|sp_c64)\.c$$')
+
 define BUILD_LIB
 	mkdir -p $(OUTPUT)/$(1)
-	for f in $(addprefix $(WOLFSSL_DIR)/src/,ssl.c internal.c tls.c tls13.c keys.c wolfio.c) \
-	    $$(ls $(WOLFSSL_DIR)/wolfcrypt/src/*.c | grep -vE '/(misc|evp|evp_pk|sp_x86_64|sp_arm[^/]*|sp_riscv64|sp_cortexm|sp_dsp32|sp_sm2[^/]*|sp_c64)\.c$$'); do \
+	for f in $(LIB_SOURCES); do \
 	    $(CC) $(CFLAGS) -w $(2) -c $$f -o $(OUTPUT)/$(1)/$$(basename $$f .c).o || exit 1; \
 	done
 	ar rcs $@ $(OUTPUT)/$(1)/*.o
@@ -83,7 +85,13 @@ residue:
 
 $(RESULT)/residue_test: LDLIBS = -pthread
 
-test: all nosoftecc residue
+# Calls in the library that carry no device id: a new one fails the test
+devidsites: | fetch
+	@mkdir -p $(OUTPUT)
+	sh $(TEST)/devid_sites.sh $(WOLFSSL_DIR) $(CC) $(CLIENT_INC) -- $(LIB_SOURCES) > $(OUTPUT)/devid_sites.txt
+	diff $(TEST)/devid_sites.txt $(OUTPUT)/devid_sites.txt
+
+test: all nosoftecc residue devidsites
 	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
 	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
 
