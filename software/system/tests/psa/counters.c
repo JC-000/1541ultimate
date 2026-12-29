@@ -24,6 +24,28 @@ extern void mbedtls_ecp_mul(void), mbedtls_ecp_mul_restartable(void), mbedtls_ec
 void __cyg_profile_func_enter(void *function, void *caller) __attribute__((no_instrument_function));
 void __cyg_profile_func_exit(void *function, void *caller) __attribute__((no_instrument_function));
 
+static unsigned long fault_after; // operations still to go, 0: none
+static int fault_kind, fault_open, fault_happened;
+static void *faulted;             // the operation running with the fault
+
+void fault_arm(unsigned long n, int kind)
+{
+    fault_after = n;
+    fault_kind = kind;
+    fault_happened = 0;
+    faulted = NULL;
+}
+
+void fault_window(int open)
+{
+    fault_open = open;
+}
+
+int fault_fired(void)
+{
+    return fault_happened;
+}
+
 void __cyg_profile_func_enter(void *function, void *caller)
 {
     static const struct {
@@ -47,14 +69,27 @@ void __cyg_profile_func_enter(void *function, void *caller)
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
         if ((void *)table[i].function == function) {
             counted.n[table[i].counter]++;
+            if (table[i].counter >= HW_PUBLIC_KEY && fault_open && fault_after && !--fault_after) {
+                faulted = function;
+                fault_happened = 1;
+                if (fault_kind) {
+                    fem_repeat_commands(65536, 1);
+                } else {
+                    fem_force_status(0xFFFFFFFFu);
+                }
+            }
         }
     }
 }
 
 void __cyg_profile_func_exit(void *function, void *caller)
 {
-    (void)function;
     (void)caller;
+    if (function == faulted) {
+        fem_force_status(0);
+        fem_repeat_commands(0, 1);
+        faulted = NULL;
+    }
 }
 
 // What run.sh renames the hooks of the library's elliptic curve sources to

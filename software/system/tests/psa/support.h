@@ -27,6 +27,12 @@ unsigned long counts_software(const counts_t *c);
 unsigned long counts_engine(const counts_t *c);
 void counts_print(const char *label, const counts_t *c);
 
+// Faults exactly one engine operation: the n-th one entered while the window is
+// open. Kind 0: a wrong status register; 1: every command runs twice. n = 0: none.
+void fault_arm(unsigned long n, int kind);
+void fault_window(int open);
+int fault_fired(void); // since fault_arm()
+
 // Threading, clock and lock functions of the integration, then psa_crypto_init()
 void platform_setup(void);
 // A fresh engine of this width, enabled and given to the driver

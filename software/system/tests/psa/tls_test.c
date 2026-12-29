@@ -94,18 +94,15 @@ typedef struct {
     const char *key;      // the server's signing key
     int corrupt;          // flip a byte of the leaf's signature
     int corrupt_inter;    // of the intermediate's
-    int fault_step;       // client step with a faulty engine, -1: none
-    int fault_kind;       // 0: status register, 1: every command runs twice
+    unsigned long fault_op; // engine operation of the client that runs faulty, 0: none
+    int fault_kind;         // see fault_arm()
 } scenario_t;
 
 typedef struct {
     int client_result;    // 0: handshake and data went through
     int steps;
-    int ecc_steps;        // client steps that used any ECC
     uint32_t flags;       // verification flags of the client
     counts_t client, server;
-    unsigned long faulted_first, faulted_last; // engine operations of the faulted step
-    unsigned char step_used_ecc[64];
 } outcome_t;
 
 typedef struct {
@@ -241,31 +238,14 @@ static void run(const scenario_t *s, outcome_t *out)
     ret = client_setup(&client, s, &client_bio);
     CHECK(ret == 0, "client setup %d", ret);
 
+    fault_arm(s->fault_op, s->fault_kind);
     for (int i = 0; i < 200 && !mbedtls_ssl_is_handshake_over(&client.ssl); i++) {
         before = counted;
-        if (out->steps == s->fault_step) {
-            if (s->fault_kind) {
-                fem_repeat_commands(65536, 1);
-            } else {
-                fem_force_status(0xFFFFFFFFu);
-            }
-        }
+        fault_window(1); // the server, which runs in between, is left alone
         ret = mbedtls_ssl_handshake_step(&client.ssl);
-        if (out->steps == s->fault_step) {
-            out->faulted_first = counts_engine(&out->client) + 1;
-            counts_t in_step = counts_since(&before);
-            out->faulted_last = counts_engine(&out->client) + counts_engine(&in_step);
-            fem_force_status(0);
-            fem_repeat_commands(0, 1);
-        }
+        fault_window(0);
         delta = counts_since(&before);
         counts_add(&out->client, &delta);
-        if (counts_engine(&delta) + counts_software(&delta)) {
-            out->ecc_steps++;
-            if (out->steps < (int)sizeof(out->step_used_ecc)) {
-                out->step_used_ecc[out->steps] = 1;
-            }
-        }
         out->steps++;
         if (ret && !want(ret)) {
             break;
@@ -299,7 +279,7 @@ static void run(const scenario_t *s, outcome_t *out)
 
 static scenario_t scenario(const char *set, uint16_t group)
 {
-    scenario_t s = { set, group, "root", "leaf-key", 0, 0, -1, 0 };
+    scenario_t s = { set, group, "root", "leaf-key", 0, 0, 0, 0 };
     return s;
 }
 
@@ -371,7 +351,7 @@ static void negative(void)
     }
 }
 
-// A fault in each client step in turn: a step with engine work must end the handshake
+// A fault in each engine operation of the client in turn must end the handshake
 static void engine_faults(void)
 {
     static const uint16_t groups[2] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1 };
@@ -382,47 +362,34 @@ static void engine_faults(void)
         outcome_t clean;
         engine_up(32, 4);
         run(&s, &clean);
+        unsigned long operations = counts_engine(&clean.client);
+        // key share, shared secret, two keys, three verifications and their keys
+        CHECK(clean.client_result == 0 && operations == 12, "%s: %lu engine operations", sets[i], operations);
         for (int kind = 0; kind < 2; kind++) {
-            int failed = 0;
-            unsigned char reached[64] = { 0 };
-            for (int step = 0; step < clean.steps; step++) {
+            unsigned long failed = 0;
+            for (unsigned long op = 1; op <= operations; op++) {
                 outcome_t o;
                 engine_up(32, 4);
                 unsigned before = ecc_psa_driver_engine_errors();
-                s.fault_step = step;
+                s.fault_op = op;
                 s.fault_kind = kind;
                 run(&s, &o);
-                for (unsigned long op = o.faulted_first; op && op <= o.faulted_last && op < 64; op++) {
-                    reached[op] = 1;
-                }
-                CHECK(counts_software(&o.client) == 0, "%s fault %d step %d: software took over", sets[i],
-                      kind, step);
-                if (step < (int)sizeof(clean.step_used_ecc) && clean.step_used_ecc[step]) {
-                    CHECK(o.client_result != 0 && !want(o.client_result),
-                          "%s fault %d step %d: handshake succeeded", sets[i], kind, step);
-                    // a wrong status register is told apart; wrong arithmetic
-                    // may look like a bad signature or a bad key
-                    CHECK(kind || ecc_psa_driver_engine_errors() > before, "%s step %d: not counted",
-                          sets[i], step);
-                    printf("  %s fault kind %d, step %d: client result -0x%04x\n", sets[i], kind, step,
-                           -o.client_result);
-                    failed++;
-                } else {
-                    CHECK(o.client_result == 0, "%s fault %d step %d: -0x%04x without engine work", sets[i],
-                          kind, step, -o.client_result);
-                }
+                CHECK(fault_fired(), "%s fault %d: operation %lu not reached", sets[i], kind, op);
+                CHECK(counts_software(&o.client) == 0, "%s fault %d operation %lu: software took over",
+                      sets[i], kind, op);
+                CHECK(o.client_result != 0 && !want(o.client_result),
+                      "%s fault %d operation %lu: handshake succeeded", sets[i], kind, op);
+                // a wrong status register is told apart; wrong arithmetic may look
+                // like a bad signature or a bad key
+                CHECK(kind || ecc_psa_driver_engine_errors() > before, "%s operation %lu: not counted",
+                      sets[i], op);
+                failed += o.client_result != 0;
             }
-            printf("%s engine fault kind %d: %d of %d client steps end the handshake\n", sets[i], kind,
-                   failed, clean.steps);
-            CHECK(failed == clean.ecc_steps && failed >= 3, "%s: %d faulted steps", sets[i], failed);
-            unsigned long operations = counts_engine(&clean.client), tried = 0;
-            for (unsigned long op = 1; op < 64; op++) {
-                tried += reached[op];
-            }
-            CHECK(tried == operations, "%s fault %d: only %lu of %lu engine operations ran with a fault",
-                  sets[i], kind, tried, operations);
+            printf("%s engine fault kind %d: %lu of %lu faulted operations end the handshake\n", sets[i],
+                   kind, failed, operations);
         }
     }
+    fault_arm(0, 0);
 }
 
 // An FPGA without the engine: the built-in code, and the same outcome
