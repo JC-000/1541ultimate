@@ -21,8 +21,12 @@ int wolf_gcm_cipher(wc_CryptoInfo *info)
 #define NONCE_BYTES 12
 // What the bitsliced AES encrypts in one run
 #define BATCH BS_BLOCK_SIZE
-// More than the AES below gcm() reaches: residue_test looks for the keystream
-#define SCRUB_BYTES (BATCH + 1792)
+// More than the AES below gcm() reaches. How much more is a matter of rv32 -Os
+// frames: test/wolf_glue/rv32/run.sh pins it, with a shorter scrub
+#ifndef WOLF_GCM_SCRUB_MARGIN
+#define WOLF_GCM_SCRUB_MARGIN 0 // for that test only
+#endif
+#define SCRUB_BYTES (BATCH + 1792 - WOLF_GCM_SCRUB_MARGIN)
 
 // The keystream of the next BS_WORD_SIZE counter blocks. Always a whole batch: in
 // a shorter one the library fills the rest with zero blocks, which encrypt to H
