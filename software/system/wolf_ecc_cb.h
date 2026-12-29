@@ -94,6 +94,14 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 //   MEMORY_E      wolfSSL_new() failed; it gives no reason, memory is the usual one
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
+// wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client. The AES
+// key setup inside them leaves the GHASH key and round keys on the stack; these
+// clear it on the way out, with wolf_ecc_scrub_stack().
+int wolf_ecc_connect(WOLFSSL *ssl);
+int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
+int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
+void wolf_ecc_scrub_stack(void);
+
 // To say why a handshake failed: wolfSSL reports any error in the check of a
 // certificate as -155 (ASN_SIG_CONFIRM_E), a forged signature and a faulty engine
 // alike. Clear before the handshake and read 'error' after it:

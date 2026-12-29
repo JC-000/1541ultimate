@@ -105,9 +105,9 @@ else
 endif
 
 # What the glue leaves on the stack, seen only without the sanitizers
-residue:
+residue: $(RESULT)/test_server $(OUTPUT)/certs/done
 	$(MAKE) OUTPUT=$(OUTPUT)/plain RESULT=$(RESULT)/plain SAN= EXTRA="-Os $(EXTRA)" $(RESULT)/plain/residue_test
-	./$(RESULT)/plain/residue_test
+	./$(RESULT)/plain/residue_test $(RESULT)/test_server $(OUTPUT)/certs
 
 $(RESULT)/residue_test: LDLIBS = -pthread
 

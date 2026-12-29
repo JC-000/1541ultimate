@@ -1,14 +1,24 @@
 /*
  * The private scalars and shared secrets that wolf_ecc_cb.c holds in local
  * buffers must be gone when it returns. Each operation runs on a thread whose
- * stack is an array of this test, which is searched afterwards.
+ * stack is an array of this test, which is searched afterwards. The same for
+ * what AES-GCM makes of its key: the GHASH key H and the round keys, after a key
+ * setup, after a record, and after the calls of a connection to test_server.
  *
  * Built without the sanitizers, which move and poison locals (Makefile, plain/).
  *
- *   residue_test
+ *   residue_test <test_server> <certificate directory>
  */
 #include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include "glue_test.h"
+// internal.h has a 'handshake' of its own
+#define handshake wolfssl_handshake
+#include <wolfssl/internal.h>      // the keys and Aes objects of a connection
+#undef handshake
 
 #define TEST_RNG_DEVID 0x7E57
 #define STACK_BYTES (256 * 1024)
@@ -115,7 +125,239 @@ static void fill(byte *out, int n, unsigned seed)
     out[0] &= 0x7F; // below the group order
 }
 
-int main(void)
+#ifdef WC_AES_BITSLICED
+// The round keys of FIPS-197, to know what to look for
+static byte sbox(byte x)
+{
+    byte inverse = 0, out = 0;
+
+    for (int i = 1; i < 256 && !inverse; i++) {
+        byte a = x, b = (byte)i, p = 0;
+        for (int k = 0; k < 8; k++, b >>= 1) {
+            p ^= (b & 1) ? a : 0;
+            a = (byte)((a << 1) ^ ((a & 0x80) ? 0x1B : 0));
+        }
+        inverse = (p == 1) ? (byte)i : 0;
+    }
+    for (int k = 0; k < 5; k++) {
+        out ^= (byte)((inverse << k) | (inverse >> (8 - k)));
+    }
+    return out ^ 0x63;
+}
+
+static int expand(const byte *key, int key_length, byte *out)
+{
+    int total = (key_length == 16 ? 11 : 15) * 16;
+    byte rcon = 1;
+
+    memcpy(out, key, (size_t)key_length);
+    for (int i = key_length; i < total; i += 4) {
+        byte t[4];
+        memcpy(t, out + i - 4, 4);
+        if (i % key_length == 0) {
+            byte first = t[0];
+            t[0] = sbox(t[1]) ^ rcon;
+            t[1] = sbox(t[2]);
+            t[2] = sbox(t[3]);
+            t[3] = sbox(first);
+            rcon = (byte)((rcon << 1) ^ ((rcon & 0x80) ? 0x1B : 0));
+        } else if (key_length == 32 && i % key_length == 16) {
+            for (int k = 0; k < 4; k++) {
+                t[k] = sbox(t[k]);
+            }
+        }
+        for (int k = 0; k < 4; k++) {
+            out[i + k] = out[i + k - key_length] ^ t[k];
+        }
+    }
+    return total;
+}
+
+// How many places of the stack hold 8 bytes in a row of the secret
+static int traces_of(const byte *secret, int n)
+{
+    int found = 0;
+
+    for (size_t at = 0; at + 8 <= sizeof(stack); at++) {
+        for (int from = 0; from + 8 <= n; from++) {
+            if (!memcmp(stack + at, secret + from, 8)) {
+                found++;
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+// What AES-GCM derives from the key, kept here off the scanned stack
+typedef struct {
+    byte schedule[240], h[16], m0[sizeof(((Aes *)0)->gcm.M0)];
+    int schedule_length;
+} aes_secrets_t;
+
+static void secrets_of(aes_secrets_t *s, const Aes *aes, const byte *key, int key_length)
+{
+    s->schedule_length = expand(key, key_length, s->schedule);
+    memcpy(s->h, aes->gcm.H, sizeof(s->h));
+    memcpy(s->m0, &aes->gcm.M0, sizeof(s->m0));
+}
+
+static void no_aes_secrets(const aes_secrets_t *s, int bits, const char *after)
+{
+    int h = traces_of(s->h, sizeof(s->h)), m0 = traces_of(s->m0, sizeof(s->m0));
+    int keys = traces_of(s->schedule, s->schedule_length);
+
+    CHECK(!h && !m0 && !keys, "AES-%d after %s: on the stack H %d, H as GHASH keeps it %d, round keys %d", bits,
+          after, h, m0, keys);
+}
+
+static Aes gcm;
+static aes_secrets_t expected;
+static byte gcm_key[32], record[802], record_tag[16];
+static const byte gcm_nonce[12] = { 9 };
+static int gcm_bits, gcm_result;
+
+static void gcm_set_key(void)
+{
+    gcm_result = wc_AesGcmSetKey(&gcm, gcm_key, (word32)gcm_bits / 8);
+    wolf_ecc_scrub_stack();
+}
+
+static void gcm_encrypt(void)
+{
+    gcm_result = wc_AesGcmEncrypt(&gcm, record, record, sizeof(record), gcm_nonce, 12, record_tag, 16, NULL, 0);
+}
+
+static void gcm_decrypt(void)
+{
+    gcm_result = wc_AesGcmDecrypt(&gcm, record, record, sizeof(record), gcm_nonce, 12, record_tag, 16, NULL, 0);
+}
+
+static void aes_on_the_device(void)
+{
+    for (gcm_bits = 128; gcm_bits <= 256; gcm_bits += 128) {
+        fill(gcm_key, 32, 555u + (unsigned)gcm_bits);
+        CHECK(wc_AesInit(&gcm, NULL, WOLF_ECC_DEVID) == 0, "init");
+        on_own_stack(gcm_set_key);
+        CHECK(gcm_result == 0, "set key: %d", gcm_result);
+        secrets_of(&expected, &gcm, gcm_key, gcm_bits / 8);
+        no_aes_secrets(&expected, gcm_bits, "key setup");
+        on_own_stack(gcm_encrypt);
+        CHECK(gcm_result == 0, "encrypt: %d", gcm_result);
+        no_aes_secrets(&expected, gcm_bits, "a record encrypted");
+        on_own_stack(gcm_decrypt);
+        CHECK(gcm_result == 0, "decrypt: %d", gcm_result);
+        no_aes_secrets(&expected, gcm_bits, "a record decrypted");
+        wc_AesFree(&gcm);
+    }
+}
+
+// A connection, each call on a stack of its own
+static const char *server_path, *certs;
+static int sock;
+static WOLFSSL *connection;
+static int call_result;
+static char answer[4];
+
+static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
+{
+    ssize_t n = recv(sock, buffer, (size_t)size, 0);
+    (void)ssl;
+    (void)ctx;
+    return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
+{
+    ssize_t n = send(sock, buffer, (size_t)size, 0);
+    (void)ssl;
+    (void)ctx;
+    return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+static void call_connect(void)
+{
+    call_result = wolf_ecc_connect(connection);
+}
+
+static void call_write(void)
+{
+    call_result = wolf_ecc_write(connection, "ping", 4);
+}
+
+static void call_read(void)
+{
+    call_result = wolf_ecc_read(connection, answer, 4);
+}
+
+static const char *in_certs(const char *name, const char *suffix)
+{
+    static char path[4][600];
+    static int next;
+    next = (next + 1) % 4;
+    snprintf(path[next], sizeof(path[next]), "%s/%s%s", certs, name, suffix);
+    return path[next];
+}
+
+static void both_directions(const char *after)
+{
+    static aes_secrets_t client, server;
+    int bits = connection->specs.key_size * 8;
+
+    secrets_of(&client, connection->encrypt.aes, connection->keys.client_write_key, bits / 8);
+    secrets_of(&server, connection->decrypt.aes, connection->keys.server_write_key, bits / 8);
+    no_aes_secrets(&client, bits, after);
+    no_aes_secrets(&server, bits, after);
+}
+
+static void aes_in_a_connection(const char *suite)
+{
+    static unsigned char root[8192];
+    int pair[2], status;
+    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0 && wolf_ecc_load_root(ctx, root, size) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+        abort();
+    }
+    pid_t child = fork();
+    if (child == 0) {
+        close(pair[0]);
+        dup2(pair[1], 0);
+        setenv("ASAN_OPTIONS", "detect_leaks=0", 1);
+        execl(server_path, server_path, in_certs("p256-chain", ".pem"), in_certs("p256-leaf", ".key"), "any",
+              (char *)NULL);
+        _exit(2);
+    }
+    close(pair[1]);
+    sock = pair[0];
+    CHECK(wolf_ecc_connection_new(ctx, &connection) == 0, "connection");
+    CHECK(wolfSSL_set_cipher_list(connection, suite) == WOLFSSL_SUCCESS, "cipher list");
+
+    on_own_stack(call_connect);
+    CHECK(call_result == WOLFSSL_SUCCESS, "%s: connect %d", suite, wolfSSL_get_error(connection, 0));
+    both_directions("wolf_ecc_connect()");
+    on_own_stack(call_write);
+    CHECK(call_result == 4, "%s: write %d", suite, call_result);
+    both_directions("wolf_ecc_write()");
+    on_own_stack(call_read);
+    CHECK(call_result == 4 && !memcmp(answer, "pong", 4), "%s: read %d", suite, call_result);
+    both_directions("wolf_ecc_read()");
+
+    wolfSSL_free(connection);
+    wolfSSL_CTX_free(ctx);
+    close(pair[0]);
+    waitpid(child, &status, 0);
+}
+#endif
+
+int main(int argc, char **argv)
 {
     static const struct { int id, bytes; const char *name; } curves[] = {
         { ECC_SECP256R1, 32, "P-256" }, { ECC_SECP384R1, 48, "P-384" }
@@ -128,6 +370,18 @@ int main(void)
     static wc_CryptoInfo info;
     char name[64];
 
+#ifdef WC_AES_BITSLICED
+    if (argc != 3) {
+        fprintf(stderr, "usage: residue_test test_server certificate_directory\n");
+        return 2;
+    }
+    server_path = argv[1];
+    certs = argv[2];
+    signal(SIGPIPE, SIG_IGN);
+#else
+    (void)argc;
+    (void)argv;
+#endif
     fem_init(32, 4);
     CHECK(wolfCrypt_Init() == 0, "init");
     CHECK(wolf_ecc_register(1) == 0, "register");
@@ -209,6 +463,13 @@ int main(void)
     run(&info, "X25519 shared secret");
     nothing_left(k, 32, "X25519 shared secret: the private key");
     nothing_left(shared, 32, "X25519: the shared secret");
+
+#ifdef WC_AES_BITSLICED
+    aes_on_the_device();
+    CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
+    aes_in_a_connection("TLS13-AES128-GCM-SHA256");
+    aes_in_a_connection("TLS13-AES256-GCM-SHA384");
+#endif
 
     wc_curve25519_free(&x1);
     wc_curve25519_free(&x2);

@@ -567,6 +567,25 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     return *ssl ? 0 : MEMORY_E;
 }
 
+void wolf_ecc_scrub_stack(void)
+{
+}
+
+int wolf_ecc_connect(WOLFSSL *ssl)
+{
+    return wolfSSL_connect(ssl);
+}
+
+int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
+{
+    return wolfSSL_read(ssl, data, size);
+}
+
+int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
+{
+    return wolfSSL_write(ssl, data, size);
+}
+
 const wolf_ecc_stats_t *wolf_ecc_stats(void)
 {
     return &stats;
