@@ -291,13 +291,16 @@ static scenario_t scenario(const char *set, uint16_t group)
 }
 
 #ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
-static void refused(const scenario_t *s, const char *what)
+static void refused(const scenario_t *s, const char *what, unsigned long verifies)
 {
     outcome_t o;
     run(s, &o);
     printf("%s: client result -0x%04x, verify flags 0x%08x\n", what, -o.client_result, (unsigned)o.flags);
     CHECK(o.client_result != 0 && !want(o.client_result), "%s: accepted", what);
     CHECK(counts_software(&o.client) == 0, "%s: software ECC in the client", what);
+    // refused by a signature, not before one was looked at
+    CHECK(!verifies || o.client.n[HW_VERIFY] == verifies, "%s: %lu verifications, expected %lu", what,
+          o.client.n[HW_VERIFY], verifies);
 }
 
 // The two suites of the brief: who computed, and how often
@@ -339,13 +342,13 @@ static void negative(void)
         engine_up(32, 4);
         scenario_t s = scenario(sets[i], groups[i]);
         s.root = "wrongroot";
-        refused(&s, "wrong root");
+        refused(&s, "wrong root", 2);
         s = scenario(sets[i], groups[i]);
         s.corrupt = 1;
-        refused(&s, "bad signature on the leaf certificate");
+        refused(&s, "bad signature on the leaf certificate", 0);
         s = scenario(sets[i], groups[i]);
         s.key = "other-key";
-        refused(&s, "CertificateVerify with another key");
+        refused(&s, "CertificateVerify with another key", 0);
     }
 }
 
