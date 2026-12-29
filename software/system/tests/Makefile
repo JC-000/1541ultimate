@@ -61,13 +61,16 @@ output/x25519_fe_test: x25519_fe_test.c field_engine_model.c field_engine_model.
 TF_PSA_CRYPTO ?=
 PSA_INCLUDES = -isystem $(TF_PSA_CRYPTO)/include -isystem $(TF_PSA_CRYPTO)/drivers/builtin/include
 
-output/ecc_psa_driver_test: ecc_psa_driver_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_psa_driver.c ../ecc_psa_driver.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+PSA_DRIVER_SOURCES = ../ecc_psa_driver.c ../ecc_engine.c ../ecc_fe.c ../x25519_fe.c ../field_engine.c
+
+output/ecc_psa_driver_test: ecc_psa_driver_test.c field_engine_model.c field_engine_model.h test_util.h $(PSA_DRIVER_SOURCES) ../ecc_psa_driver.h ../ecc_engine.h ../ecc_fe.h ../x25519_fe.h ../field_engine.h ../field_engine_io.h
 	@test -n "$(TF_PSA_CRYPTO)" || { echo "set TF_PSA_CRYPTO"; exit 1; }
 	mkdir -p output
-	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) ecc_psa_driver_test.c field_engine_model.c ../ecc_psa_driver.c ../ecc_fe.c ../field_engine.c -o $@
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) -Dfield_engine_io_read=model_io_read -Dfield_engine_io_write=model_io_write -c field_engine_model.c -o output/field_engine_model_psa.o
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) ecc_psa_driver_test.c output/field_engine_model_psa.o $(PSA_DRIVER_SOURCES) -o $@
 
 psa-test: output/ecc_psa_driver_test
-	./output/ecc_psa_driver_test ecc_fe_vectors.txt
+	./output/ecc_psa_driver_test ecc_fe_vectors.txt ecc_fe_p384_vectors.txt x25519_fe_vectors.txt
 
 # The driver inside the built library (PSA known answers and TLS 1.3 handshakes on
 # the engine model); see psa/run.sh. MBEDTLS is an unpacked mbedtls-4.1.2 release

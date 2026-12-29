@@ -212,6 +212,7 @@ static int exchange(end_t *client, end_t *server)
     return (ret == 4 && !memcmp(got, "pong", 4)) ? 0 : -1;
 }
 
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
 static void run(const scenario_t *s, outcome_t *out)
 {
     static pipe_t to_server, to_client;
@@ -281,12 +282,15 @@ static void run(const scenario_t *s, outcome_t *out)
     teardown(&server);
 }
 
+#endif
+
 static scenario_t scenario(const char *set, uint16_t group)
 {
     scenario_t s = { set, group, "root", "leaf-key", 0, -1, 0 };
     return s;
 }
 
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
 static void refused(const scenario_t *s, const char *what)
 {
     outcome_t o;
@@ -296,7 +300,6 @@ static void refused(const scenario_t *s, const char *what)
     CHECK(counts_software(&o.client) == 0, "%s: software ECC in the client", what);
 }
 
-#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
 // The two suites of the brief: who computed, and how often
 static void positive(void)
 {
@@ -371,7 +374,10 @@ static void engine_faults(void)
                 if (step < (int)sizeof(clean.step_used_ecc) && clean.step_used_ecc[step]) {
                     CHECK(o.client_result != 0 && !want(o.client_result),
                           "%s fault %d step %d: handshake succeeded", sets[i], kind, step);
-                    CHECK(ecc_psa_driver_engine_errors() > before, "%s step %d: not counted", sets[i], step);
+                    // a wrong status register is told apart; wrong arithmetic
+                    // may look like a bad signature or a bad key
+                    CHECK(kind || ecc_psa_driver_engine_errors() > before, "%s step %d: not counted",
+                          sets[i], step);
                     failed++;
                 } else {
                     CHECK(o.client_result == 0, "%s fault %d step %d: -0x%04x without engine work", sets[i],
