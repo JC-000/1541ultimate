@@ -494,6 +494,39 @@ static void rsa_keys(void)
 #endif
 }
 
+// wolf_ecc_load_root() refuses a trust anchor that could not verify anything,
+// when it is loaded rather than at the first connection
+static void root_loading(void)
+{
+    static const struct { const char *name; int result; } roots[] = {
+#ifndef WOLF_GLUE_NO_RSA
+        { "rsa-root", 0 },                      { "rsa2048e3-root", 0 },
+        { "rsa2048e32-root", 0 },               { "rsa3072-root", 0 },
+        { "rsa4096-root", 0 },                  { "rsa1024e-root", RSA_KEY_SIZE_E },
+        { "rsa1952-root", RSA_KEY_SIZE_E },     { "rsa2040-root", RSA_KEY_SIZE_E },
+        { "rsa2048e33-root", RSA_KEY_SIZE_E },
+#endif
+        { "p256-root", 0 },                     { "p384-root", 0 },
+        { "noakid-root", 0 },
+    };
+    static unsigned char root[8192];
+
+    for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+        FILE *f = fopen(in_certs(roots[i].name, ".der"), "rb");
+        long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+        if (f) {
+            fclose(f);
+        }
+        WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+        CHECK(size > 0 && ctx && wolf_ecc_ctx_configure(ctx) == 0, "context for %s", roots[i].name);
+        int ret = wolf_ecc_load_root(ctx, root, size);
+        CHECK(ret == roots[i].result, "load %s: %d, expected %d", roots[i].name, ret, roots[i].result);
+        // Not a certificate, and a certificate cut short
+        CHECK(wolf_ecc_load_root(ctx, root, size / 2) < 0, "half of %s loaded", roots[i].name);
+        wolfSSL_CTX_free(ctx);
+    }
+}
+
 // A clock that was never set says 0. Dates are checked all the same: no trust
 // anchor loads, and one that was loaded in time verifies nothing
 static void clock_unset(void)
@@ -664,6 +697,7 @@ int main(int argc, char **argv)
     cross_signed_refusals();
     short_keys();
     rsa_keys();
+    root_loading();
     clock_unset();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
