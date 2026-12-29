@@ -188,6 +188,17 @@ for c in p256 p384; do
     cat x-leaf.pem x-int.pem xcross-claim-$c.pem > x-claim-$c-chain.pem
 done
 
+# Cross certificates with the name and key identifier of the new root and a key
+# that is its key in one half of the SubjectPublicKeyInfo only: y is all in the
+# second half of the 91 bytes, the altered byte of x in the first. The signature
+# was made over the real key
+python3 -I "$T/alter_sig.py" negate-y xcross.pem xcross-half1.pem
+python3 -I "$T/alter_sig.py" flip-x xcross.pem xcross-half2.pem
+for h in half1 half2; do
+    cat x-leaf.pem x-int.pem xcross-$h.pem > x-$h-chain.pem
+    cat x-leaf.pem x-badint.pem xcross-$h.pem > x-$h-badint-chain.pem
+done
+
 # Chains that must stay refused when a forged cross certificate is passed over.
 # x-fr: the real name, key identifier and key, a signature that is wrong
 cp xcross-bad.pem x-fr.pem

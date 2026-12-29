@@ -10,6 +10,11 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "glue_test.h"
+#include <wolfssl/wolfcrypt/asn.h> // sizeof(DecodedCert)
+// internal.h has a 'handshake' of its own
+#define handshake wolfssl_handshake
+#include <wolfssl/internal.h>      // the verify callback of a context
+#undef handshake
 
 // The cases leave the last members of hs_t at zero
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -76,6 +81,10 @@ static WOLFSSL **keep_open;
 
 // The library has no memory while this is set
 static int heap_empty;
+
+// One allocation of this many bytes fails, after 'fail_skip' more of them
+static size_t fail_size;
+static int fail_skip;
 
 // wolf_ecc_load_root() of <certs>/<name>.der
 static int load_root(WOLFSSL_CTX *ctx, const char *name)
@@ -577,6 +586,99 @@ static void below_passed_over(void)
     }
 }
 
+// Only the whole key counts. The passed-over certificate has the trusted name and
+// key identifier, a key that agrees with the trusted one in one half, and a
+// signature that does not verify. It is refused itself, so neither the chain below
+// it that is good without it nor the one with a bad intermediate gets further,
+// whatever the library would find first
+static void half_the_key(void)
+{
+    static const char *const both[] = { "xold-root,xnew-root", "xnew-root,xold-root" };
+    static const struct { const char *label, *chain; } rows[] = {
+        { "first half of the key, good int", "x-half1-chain" },
+        { "first half of the key, bad int", "x-half1-badint-chain" },
+        { "second half of the key, good int", "x-half2-chain" },
+        { "second half of the key, bad int", "x-half2-badint-chain" },
+    };
+    for (int i = 0; i < 2; i++) {
+        for (unsigned j = 0; j < sizeof(rows) / sizeof(rows[0]); j++) {
+            char name[80];
+            snprintf(name, sizeof(name), "%s, %s", rows[j].label, both[i]);
+            hs_t h = { name, both[i], rows[j].chain, "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+            must_fail(&h, ASN_SIG_CONFIRM_E, "the passed-over certificate has another key");
+        }
+    }
+}
+
+// The callback without the memory to look at a certificate does not pass it over.
+// Each allocation of a DecodedCert of one handshake fails in turn, the callback's
+// among them
+static void no_memory_to_look(void)
+{
+    hs_t h = { "", "xold-root,xnew-root", "x-badcross-chain", "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+    int n = 0, fired = 1, bad_signature = 0;
+
+    for (; fired && n < 20; n++) {
+        char name[80];
+        snprintf(name, sizeof(name), "no DecodedCert number %d", n);
+        h.name = name;
+        WOLFSSL_CTX *ctx = context_new();
+        load_roots(ctx, &h);
+        fail_skip = n;
+        fail_size = sizeof(DecodedCert);
+        result_t r = connection(ctx, &h);
+        fail_size = 0;
+        fired = fail_skip < 0;
+        printf("  %-34s %s: error %d\n", name, r.ok ? "ok" : "refused", r.error);
+        CHECK(r.ok == !fired, "%s: %s, error %d", name, r.ok ? "accepted" : "refused", r.error);
+        bad_signature += r.error == ASN_SIG_CONFIRM_E;
+        wolfSSL_CTX_free(ctx);
+    }
+    // Without the callback's the library's own error stands, without one of the
+    // library's there is a memory error
+    CHECK(!fired && bad_signature == 1, "%d allocations, the callback's %d times", n - 1, bad_signature);
+}
+
+// What no handshake of this build gives the callback: a certificate that the
+// library accepts (no WOLFSSL_VERIFY_CB_ALL_CERTS) and a depth outside the chain
+static void callback_bounds(void)
+{
+    static unsigned char root[8192];
+    FILE *f = fopen(in_certs("xnew-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    WOLFSSL_CTX *ctx = context_new();
+    CHECK(size > 0 && load_root(ctx, "xnew-root") == 0, "root");
+
+    // Every entry is the trusted certificate itself: only the numbers decide
+    WOLFSSL_BUFFER_INFO chain[3];
+    for (int i = 0; i < 3; i++) {
+        chain[i].buffer = root;
+        chain[i].length = (word32)size;
+    }
+    static const struct { const char *label; int preverify, error, depth, total, result; } rows[] = {
+        { "accepted by the library", 1, 0, 0, 1, 1 },
+        { "below the end of the chain", 0, ASN_SIG_CONFIRM_E, 1, 2, 1 },
+        { "at the end of the chain", 0, ASN_SIG_CONFIRM_E, 1, 1, 0 },
+        { "past the end of the chain", 0, ASN_SIG_CONFIRM_E, 2, 1, 0 },
+        { "the server's certificate", 0, ASN_SIG_CONFIRM_E, 0, 2, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        WOLFSSL_X509_STORE_CTX store;
+        memset(&store, 0, sizeof(store));
+        store.error = rows[i].error;
+        store.error_depth = rows[i].depth;
+        store.totalCerts = rows[i].total;
+        store.certs = chain;
+        store.userCtx = wolfSSL_CTX_GetCertManager(ctx);
+        int ret = ctx->verifyCallback(rows[i].preverify, &store);
+        CHECK(ret == rows[i].result, "callback, %s: %d", rows[i].label, ret);
+    }
+    wolfSSL_CTX_free(ctx);
+}
+
 static void cross_signed_refusals(void)
 {
     cross_signed_bad("xnew-root");
@@ -694,7 +796,11 @@ static void root_loading(void)
 static long heap_live;
 static void *heap_take(size_t n)
 {
-    size_t *p = heap_empty ? NULL : malloc(n + 16);
+    int fail = heap_empty;
+    if (fail_size && n == fail_size && fail_skip-- == 0) {
+        fail = 1;
+    }
+    size_t *p = fail ? NULL : malloc(n + 16);
     if (!p) {
         return NULL;
     }
@@ -1020,6 +1126,9 @@ int main(int argc, char **argv)
     cross_signed_refusals();
     cross_signed_both();
     below_passed_over();
+    half_the_key();
+    no_memory_to_look();
+    callback_bounds();
     short_keys();
     rsa_keys();
     root_loading();

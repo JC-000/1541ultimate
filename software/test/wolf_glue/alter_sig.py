@@ -2,6 +2,9 @@
 # signed part and the numbers r and s stay as they are.
 #   alter_sig.py trailing|negative <in.pem> <out.pem>
 # 'negative' exits with 3 when neither INTEGER has a leading 00 to drop.
+# It also alters the P-256 public key of a certificate, which the signature covers:
+#   alter_sig.py negate-y|flip-x <in.pem> <out.pem>
+# 'negate-y' gives the other point with the same x, 'flip-x' changes one bit of x.
 import base64
 import sys
 
@@ -32,7 +35,19 @@ def main(mode, source, target):
     _, _, after_algorithm = element(certificate, after_tbs)
     _, bits, _ = element(certificate, after_algorithm)
     signature = bits[1:]  # after the count of unused bits
-    if mode == "trailing":
+    if mode in ("negate-y", "flip-x"):
+        # BIT STRING of 66 bytes, no unused bits, an uncompressed point
+        head = b"\x03\x42\x00\x04"
+        assert certificate.count(head) == 1
+        at = certificate.index(head) + len(head)
+        x, y = certificate[at:at + 32], certificate[at + 32:at + 64]
+        if mode == "negate-y":
+            p = 2**256 - 2**224 + 2**192 + 2**96 - 1
+            y = (p - int.from_bytes(y, "big")).to_bytes(32, "big")
+        else:
+            x = x[:3] + bytes([x[3] ^ 1]) + x[4:]
+        certificate = certificate[:at] + x + y + certificate[at + 64:]
+    elif mode == "trailing":
         signature += b"\x00"
     else:
         _, pair, _ = element(signature, 0)
