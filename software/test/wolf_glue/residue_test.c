@@ -216,6 +216,9 @@ static aes_secrets_t expected;
 static byte gcm_key[32], record[802], record_tag[16];
 static const byte gcm_nonce[12] = { 9 };
 static int gcm_bits, gcm_result;
+// The record before, and the keystream of the last batch that covers it: the one
+// after 15 blocks and two batches of 16
+static byte record_plain[802], last_stream[802 - 752];
 
 static void gcm_set_key(void)
 {
@@ -242,11 +245,18 @@ static void aes_on_the_device(void)
         CHECK(gcm_result == 0, "set key: %d", gcm_result);
         secrets_of(&expected, &gcm, gcm_key, gcm_bits / 8);
         no_aes_secrets(&expected, gcm_bits, "key setup");
+        fill(record_plain, sizeof(record_plain), 77u + (unsigned)gcm_bits);
+        memcpy(record, record_plain, sizeof(record));
         on_own_stack(gcm_encrypt);
         CHECK(gcm_result == 0, "encrypt: %d", gcm_result);
+        for (size_t i = 0; i < sizeof(last_stream); i++) {
+            last_stream[i] = record[752 + i] ^ record_plain[752 + i];
+        }
+        CHECK(!traces_of(last_stream, sizeof(last_stream)), "AES-%d: keystream left by encrypt", gcm_bits);
         no_aes_secrets(&expected, gcm_bits, "a record encrypted");
         on_own_stack(gcm_decrypt);
         CHECK(gcm_result == 0, "decrypt: %d", gcm_result);
+        CHECK(!traces_of(last_stream, sizeof(last_stream)), "AES-%d: keystream left by decrypt", gcm_bits);
         no_aes_secrets(&expected, gcm_bits, "a record decrypted");
         wc_AesFree(&gcm);
     }
