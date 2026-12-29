@@ -152,8 +152,11 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 
 /* A table looked up with a secret index takes a time that depends on the secret
  * behind a data cache. AES is therefore bitsliced: no S-box, no table. A word of
- * 16 bits does 16 blocks at a time and makes an Aes of about 8 KB, one for each
- * direction of a connection; the library's default of 32 makes it 31 KB.
+ * 16 bits does 16 blocks in one run and makes an Aes of about 8 KB, one for each
+ * direction of a connection; the library's default of 32 makes it 31 KB, and 8
+ * makes it 2.4 KB but long records a third more work. The library runs one batch
+ * per block when it works in place, as TLS 1.3 does, so wolf_gcm.c does GCM for
+ * the connections.
  *
  * GHASH uses no table either. GCM_INT_MUL multiplies (32x32 to 64 bits, mul and
  * mulhu on rv32), so it is constant time only if the multiplier of the CPU is:
@@ -167,6 +170,12 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
   #define WC_AES_BITSLICED
   #define HAVE_AES_ECB /* the bitsliced code needs it */
   #define WC_AES_BS_WORD_SIZE 16
+  /* Whether another CPU's multiplier is constant time, or there at all, is not
+   * something to assume */
+  #if !defined(__riscv) && !defined(RUNS_ON_PC) && !defined(WOLF_GLUE_SERVER_SETTINGS_H) && \
+      !defined(WOLF_GLUE_NO_MUL)
+    #error "not rvlite: decide on the multiplier (WOLF_GLUE_NO_MUL for GCM_SMALL)"
+  #endif
   #if defined(WOLF_GLUE_NO_MUL) || (defined(__riscv) && !defined(__riscv_mul))
     #define GCM_SMALL
   #else

@@ -99,7 +99,7 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 // wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client: use these.
 // The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
 // GHASH key and round keys on the stack; these clear it on the way out. The task
-// needs 4 KB of stack below the call for that. After another call that derives
+// needs 4.5 KB of stack below the call. After another call that derives
 // keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
 // function.
 int wolf_ecc_connect(WOLFSSL *ssl);

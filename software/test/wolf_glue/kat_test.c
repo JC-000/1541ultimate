@@ -823,8 +823,8 @@ static void rsa_rule(void)
 #endif
 }
 
-// AES-GCM. The handshake tests only send a few bytes, so the lengths that make
-// the cipher work on many blocks at once are covered here and nowhere else.
+// AES-GCM: known answers, every length, long records, tags and overlapping
+// buffers. handshake_test counts the batches and sends one full record each way.
 #define GCM_MAX 16385
 static byte gcm_plain[GCM_MAX], gcm_sealed[GCM_MAX], gcm_work[GCM_MAX];
 

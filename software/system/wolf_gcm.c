@@ -21,7 +21,7 @@ int wolf_gcm_cipher(wc_CryptoInfo *info)
 #define NONCE_BYTES 12
 // What the bitsliced AES encrypts in one run
 #define BATCH BS_BLOCK_SIZE
-// More than gcm() and everything it calls has on the stack: residue_test
+// More than the AES below gcm() reaches: residue_test looks for the keystream
 #define SCRUB_BYTES (BATCH + 1792)
 
 // The keystream of the next BS_WORD_SIZE counter blocks. Always a whole batch: in

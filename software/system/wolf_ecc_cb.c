@@ -578,8 +578,9 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     return *ssl ? 0 : MEMORY_E;
 }
 
-// The stack that the calls of a connection may have used below their caller: more
-// than the whole client was seen to need on the device (2.9 KB)
+// Cleared below the caller of a connection call. The AES key setup ends about
+// 2 KB down (rv32 -Os frames); the deepest path, a record inside the handshake,
+// about 4.1 KB
 #define SCRUB_BYTES 4096
 
 __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
