@@ -7,7 +7,8 @@
  * cost of each operation.
  *
  * With ATTACK_PEERS=<file of gen_x25519_vectors.py --attack> it runs the faults with
- * peer values chosen to fit them instead.
+ * peer values chosen to fit them instead; with SHARDS and SHARD also set, the full
+ * campaign with those peers (slow).
  */
 #include "ecc_engine.h"
 #include "x25519_fe.h"
@@ -564,6 +565,98 @@ static void test_a24_faults(void)
     }
 }
 
+// u = 0, 1, p - 1, p, p + 1 and the two points of order 8: small order on the curve
+// itself and its twist
+static const char *const small_order[] = {
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+    "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+};
+
+// Every fault of the model at every index, for the peers of the attack vectors and
+// those above, each with the three keys. Every bit of the writes before the ladder
+// (modulus, m', word count, the number 1, R^2, u, the constants), which also
+// covers a wrong value of each of those. SHARD=i with SHARDS=n splits the peers.
+static void peer_campaign(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const char *const names[] = { "", "repeat", "lose", "result", "read", "write" };
+    const int shard = atoi(getenv("SHARD")), shards = atoi(getenv("SHARDS"));
+    const int small = (int)(sizeof(small_order) / sizeof(small_order[0]));
+    uint8_t keys[3][32], good[32], out[32], u[32];
+    unsigned long total = 0, total_wrong = 0;
+
+    keys_by_residue(keys);
+    for (int c = 0; c < 2; c++) {
+        const uint32_t w = (uint32_t)configs[c][0];
+        setup(configs[c][0], configs[c][1]);
+        CHECK(x25519_fe_public_key(&x25519, keys[0], out) == ECC_FE_OK, "key");
+        fem_save();
+        for (int p = shard; p < num_attack_peers + small; p += shards) {
+            if (p < num_attack_peers) {
+                memcpy(u, attack_peers[p].u, 32);
+            } else {
+                bytes_of(small_order[p - num_attack_peers], u);
+            }
+            for (int i = 0; i < 3; i++) {
+                for (int first_use = 0; first_use < 2; first_use++) {
+                    fem_restore();
+                    fe.fault = 0;
+                    x25519.have_p = !first_use;
+                    const fem_stats_t before = *fem_stats();
+                    const ecc_fe_result_t clean = x25519_fe_shared_secret(&x25519, keys[i], u, good);
+                    const fem_stats_t after = *fem_stats();
+                    uint64_t commands = 0;
+                    for (int op = 0; op < FEM_OPS; op++) {
+                        commands += after.commands[op] - before.commands[op];
+                    }
+                    const uint64_t counts[] = { 0, after.own_source - before.own_source, commands, commands,
+                                                after.data_reads - before.data_reads,
+                                                after.data_writes - before.data_writes };
+                    for (int kind = FEM_FAULT_REPEAT; kind <= FEM_FAULT_WRITE; kind++) {
+                        uint64_t count = counts[kind];
+                        if (first_use && count > 600) {
+                            count = 600;
+                        }
+                        for (uint64_t n = 0; n < count; n++) {
+                            const uint32_t moving = (uint32_t)(7 * n + 3) % w;
+                            const int every = kind == FEM_FAULT_WRITE && n < 8 * (256 / w) + 8 && !first_use;
+                            const uint32_t passes = every ? w : kind == FEM_FAULT_READ ? 2 : 1;
+                            for (uint32_t pass = 0; pass < passes; pass++) {
+                                const uint32_t bit = every ? pass : kind == FEM_FAULT_READ ? pass * (w - 3) : moving;
+                                fem_restore();
+                                fe.fault = 0;
+                                x25519.have_p = !first_use;
+                                fem_fault((fem_fault_t)kind, n, bit);
+                                const ecc_fe_result_t result = x25519_fe_shared_secret(&x25519, keys[i], u, out);
+                                fem_fault(FEM_FAULT_NONE, 0, 0);
+                                total++;
+                                if (result == ECC_FE_OK ? clean != ECC_FE_OK || memcmp(out, good, 32) != 0
+                                                        : !all_zero(out, 32)) {
+                                    if (total_wrong++ < 40) {
+                                        printf("  WRONG: w%u peer %d key %d first use %d: %s at %llu bit %u\n",
+                                               (unsigned)w, p, i, first_use, names[kind], (unsigned long long)n,
+                                               (unsigned)bit);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            printf("w%u peer %d done: %lu faults so far, %lu wrong\n", (unsigned)w, p, total, total_wrong);
+            fflush(stdout);
+        }
+    }
+    printf("shard %d of %d: %lu single faults with a chosen peer, %lu wrong with OK or output\n", shard, shards,
+           total, total_wrong);
+    CHECK(!total_wrong, "%lu wrong", total_wrong);
+}
+
 static uint8_t campaign_d[32], campaign_peer[32];
 
 static int campaign_public_key(uint8_t *out, int first_use)
@@ -603,6 +696,10 @@ int main(int argc, char **argv)
 
     if (getenv("ATTACK_PEERS")) {
         load_attack_peers(getenv("ATTACK_PEERS"));
+        if (getenv("SHARDS")) {
+            peer_campaign();
+            return test_report("x25519_fe_test");
+        }
         test_a24_faults();
         test_a24_fault_and_flag();
         return test_report("x25519_fe_test");
