@@ -88,6 +88,7 @@ typedef struct {
     const char *root;     // name of the trusted certificate
     const char *key;      // the server's signing key
     int corrupt;          // flip a byte of the leaf's signature
+    int corrupt_inter;    // of the intermediate's
     int fault_step;       // client step with a faulty engine, -1: none
     int fault_kind;       // 0: status register, 1: every command runs twice
 } scenario_t;
@@ -161,6 +162,9 @@ static void server_setup(end_t *server, const scenario_t *s, bio_t *bio)
     }
     CHECK(mbedtls_x509_crt_parse_der(&server->chain, der, n) == 0, "leaf");
     n = load(s->set, "inter", der, sizeof(der));
+    if (s->corrupt_inter) {
+        der[n - 5] ^= 1;
+    }
     CHECK(mbedtls_x509_crt_parse_der(&server->chain, der, n) == 0, "intermediate");
     n = load(s->set, s->key, der, sizeof(der));
     CHECK(mbedtls_pk_parse_key(&server->key, der, n, NULL, 0) == 0, "server key");
@@ -286,7 +290,7 @@ static void run(const scenario_t *s, outcome_t *out)
 
 static scenario_t scenario(const char *set, uint16_t group)
 {
-    scenario_t s = { set, group, "root", "leaf-key", 0, -1, 0 };
+    scenario_t s = { set, group, "root", "leaf-key", 0, 0, -1, 0 };
     return s;
 }
 
@@ -342,13 +346,19 @@ static void negative(void)
         engine_up(32, 4);
         scenario_t s = scenario(sets[i], groups[i]);
         s.root = "wrongroot";
-        refused(&s, "wrong root", 2);
+        refused(&s, "root of another name", 0);
+        s = scenario(sets[i], groups[i]);
+        s.root = "samenameroot";
+        refused(&s, "root of the same name, another key", 2);
+        s = scenario(sets[i], groups[i]);
+        s.corrupt_inter = 1;
+        refused(&s, "bad signature on the intermediate", 2);
         s = scenario(sets[i], groups[i]);
         s.corrupt = 1;
-        refused(&s, "bad signature on the leaf certificate", 0);
+        refused(&s, "bad signature on the leaf certificate", 2);
         s = scenario(sets[i], groups[i]);
         s.key = "other-key";
-        refused(&s, "CertificateVerify with another key", 0);
+        refused(&s, "CertificateVerify with another key", 3);
     }
 }
 
