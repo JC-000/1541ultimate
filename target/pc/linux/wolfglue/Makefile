@@ -27,6 +27,7 @@ OURS = wolf_ecc_cb wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x2
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
 .PHONY: all test clean fetch nosoftecc
+.SECONDARY:
 
 all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
 

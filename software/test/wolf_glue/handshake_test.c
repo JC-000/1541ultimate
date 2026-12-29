@@ -56,6 +56,10 @@ static const char *in_certs(const char *name, const char *suffix)
     return path[next];
 }
 
+// The fault cases: the operation before which the fault is put in, and the count of
+// those seen since the trust anchor was loaded
+static int fault_at = -1, operation;
+
 static result_t handshake(const hs_t *h)
 {
     static unsigned char root[8192];
@@ -96,6 +100,7 @@ static result_t handshake(const hs_t *h)
     result.load = *wolf_ecc_stats();
     wolf_ecc_stats_clear();
     test_time_offset = h->clock_ahead;
+    operation = 0;
 
     ssl = wolfSSL_new(ctx);
     if (ssl) {
@@ -158,6 +163,8 @@ static void must_succeed(const hs_t *h, const ops_t *want)
     CHECK(s->verify[0] == want->verify256 && s->verify[1] == want->verify384, "%s: verify", h->name);
     CHECK(s->x25519_keygen == want->x_keygen && s->x25519_shared == want->x_shared, "%s: X25519", h->name);
     CHECK(s->failed == 0, "%s: %u failed operations", h->name, s->failed);
+    // A root that names its own key is not checked against itself
+    CHECK(r.load.routed == 0 && done_by_device(&r.load) == 0, "%s: operations while loading the root", h->name);
     // A call without a device id during a handshake is a path past the context
     CHECK(s->routed == 0, "%s: %u calls without a device id", h->name, s->routed);
 }
@@ -270,12 +277,16 @@ static void bad_handshakes(void)
 }
 
 // The device with a fault put in front of one of its operations
-static int fault_at = -1, operation;
 static enum { STUCK_RESULT, BAD_STATUS } fault_kind;
 
 static int faulty_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
-    if (info->algo_type == WC_ALGO_TYPE_PK && operation++ == fault_at) {
+    // Only the operations the device takes are counted
+    int ours = info->algo_type == WC_ALGO_TYPE_PK &&
+               (info->pk.type == WC_PK_TYPE_EC_KEYGEN || info->pk.type == WC_PK_TYPE_ECDH ||
+                info->pk.type == WC_PK_TYPE_ECDSA_VERIFY || info->pk.type == WC_PK_TYPE_CURVE25519_KEYGEN ||
+                info->pk.type == WC_PK_TYPE_CURVE25519);
+    if (ours && operation++ == fault_at) {
         if (fault_kind == STUCK_RESULT) {
             fem_stick_bit(0, 0, 1);
         } else {
@@ -302,7 +313,6 @@ static void engine_faults(const hs_t *base, const char *label, int operations)
             engine_healthy_again();
             wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
             CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, faulty_cb, NULL) == 0, "faulty device");
-            operation = 0;
             hs_t h = *base;
             snprintf(name, sizeof(name), "%s, %s at %d", label,
                      fault_kind == STUCK_RESULT ? "stuck bit" : "status", fault_at);

@@ -16,11 +16,14 @@ key() {
 printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n' > ca.ext
 printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\nauthorityKeyIdentifier=keyid\n' > leaf.ext
 
-root() { # name alg digest [extra req options]
-    N=$1; A=$2; H=$3; shift 3
+# A root that names its own key (authority key id) is not checked against itself
+# when it is loaded; one without the extension is
+root() { # name alg digest [authority key id: keyid or none]
+    N=$1; A=$2; H=$3; K=${4:-keyid}
     key "$A" "$N.key"
     $O req -x509 -new -key "$N.key" -"$H" -days 3650 -subj "/CN=${SUBJECT:-$N}" \
-        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign "$@" -out "$N.pem"
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+        -addext subjectKeyIdentifier=hash -addext "authorityKeyIdentifier=$K" -out "$N.pem"
     $O x509 -in "$N.pem" -outform der -out "$N.der"
 }
 
@@ -66,7 +69,7 @@ root p256-evil-root p256 sha256
 SUBJECT=
 
 # A root without an authority key id
-root noakid-root p256 sha256 -addext authorityKeyIdentifier=none
+root noakid-root p256 sha256 none
 issue noakid-int p256 sha256 noakid-root ca.ext noakid-int
 issue noakid-leaf p256 sha256 noakid-int leaf.ext localhost
 cat noakid-leaf.pem noakid-int.pem > noakid-chain.pem
