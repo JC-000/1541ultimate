@@ -148,6 +148,8 @@ cat x-leaf.pem x-badint.pem xcross.pem > x-badint-chain.pem
 cat x-badleaf.pem x-int.pem xcross.pem > x-badleaf-chain.pem
 cat x-leaf.pem x-int.pem xcross-bad.pem > x-badcross-chain.pem
 cat x-leaf.pem x-int.pem xcross-short.pem > x-shortcross-chain.pem
+# What a server under the new root sends once the cross certificate is gone
+cat x-leaf.pem x-int.pem > x-newonly-chain.pem
 # Ends in the self signed new root instead of the cross certificate
 cat x-leaf.pem x-int.pem xnew-root.pem > x-selfsigned-chain.pem
 

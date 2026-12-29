@@ -71,6 +71,20 @@ static const char *in_certs(const char *name, const char *suffix)
 // those seen since the trust anchor was loaded
 static int fault_at = -1, operation;
 
+// wolf_ecc_load_root() of <certs>/<name>.der
+static int load_root(WOLFSSL_CTX *ctx, const char *name)
+{
+    static unsigned char root[8192];
+    FILE *f = fopen(in_certs(name, ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+
+    if (f) {
+        fclose(f);
+    }
+    CHECK(size > 0, "no root %s", name);
+    return wolf_ecc_load_root(ctx, root, size);
+}
+
 static void load_roots(WOLFSSL_CTX *ctx, const hs_t *h)
 {
     static unsigned char root[8192];
@@ -677,6 +691,30 @@ static void reused_context(void)
     r = connection(ctx, &e);
     printf("  %-34s %s: error %d\n", e.name, r.ok ? "ACCEPTED" : "refused", r.error);
     CHECK(!r.ok && r.error == ASN_NO_SIGNER_E, "%s: error %d", e.name, r.error);
+    wolfSSL_CTX_free(ctx);
+
+    // A server sends the cross certificate of a root that is loaded afterwards.
+    // The context then has that key already, as something a server brought
+    hs_t o = { "cross certificate before its root", "xold-root", "x-chain", "x-leaf", "any", WOLFSSL_ECC_X25519,
+               NULL };
+    ctx = context_new();
+    load_roots(ctx, &o);
+    r = connection(ctx, &o);
+    CHECK(r.ok, "%s: error %d", o.name, r.error);
+    // Refused, and not silently without effect, while a connection object exists
+    WOLFSSL *held = wolfSSL_new(ctx);
+    int ret = load_root(ctx, "xnew-root");
+    CHECK(held && ret == BAD_STATE_E, "root load with a connection object: %d", ret);
+    wolfSSL_free(held);
+    ret = load_root(ctx, "xnew-root");
+    CHECK(ret == 0, "root load after a connection: %d", ret);
+    o.name = "root loaded after a connection";
+    o.chain = "x-newonly-chain";
+    for (int i = 0; i < 3; i++) {
+        r = connection(ctx, &o);
+        printf("  %-34s %s: error %d\n", o.name, r.ok ? "ok" : "refused", r.error);
+        CHECK(r.ok, "%s, connection %d: error %d", o.name, i + 1, r.error);
+    }
     wolfSSL_CTX_free(ctx);
 
     // Fifty servers with an intermediate each
