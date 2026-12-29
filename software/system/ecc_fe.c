@@ -530,6 +530,26 @@ ecc_fe_result_t ecc_fe_ecdh(ecc_fe_t *ecc, const uint8_t *private_key, const uin
     return result;
 }
 
+// Whether Q, as the multiplication left it, is on the curve: Y^2 Z = X (X^2 - 3 Z^2)
+// + b Z^3. One command lost in the last addition, the copy of Z for one, leaves a
+// point which is not, and whoever chooses the hash could make its x equal to r.
+static int q_on_curve(ecc_fe_t *ecc)
+{
+    field_engine_mul(T2, QZ, QZ);
+    field_engine_mul(T1, QX, QX);
+    field_engine_sub(T1, T1, T2);
+    field_engine_sub(T1, T1, T2);
+    field_engine_sub(T1, T1, T2);
+    field_engine_mul(T1, T1, QX);
+    field_engine_mul(T2, T2, QZ);
+    field_engine_mul(T2, T2, CB);
+    field_engine_add(T1, T1, T2);
+    field_engine_mul(T0, QY, QY);
+    field_engine_mul(T0, T0, QZ);
+    field_engine_sub(T0, T0, T1);
+    return field_engine_is_zero(ecc->fe, T0);
+}
+
 // Whether x(Q) equals candidate modulo p, without inverting Z, for Q not at
 // infinity: ECC_FE_OK, ECC_FE_BAD_SIGNATURE, or ECC_FE_ENGINE_ERROR. It accepts on
 // two differences computed apart, which must both be zero, and a zero test of Z,
@@ -646,6 +666,9 @@ static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, c
 
     if (field_engine_is_zero(ecc->fe, QZ)) {
         return ECC_FE_BAD_SIGNATURE;
+    }
+    if (!q_on_curve(ecc)) {
+        return ECC_FE_ENGINE_ERROR;
     }
     // x(Q) mod n == r: x(Q) is r or, when that is still below p, r + n
     result = x_equals(ecc, r);
