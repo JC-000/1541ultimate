@@ -38,7 +38,8 @@ ecc_fe_result_t x25519_fe_public_key(x25519_fe_t *x25519, const uint8_t *private
 
 // shared = X25519(private_key, peer_public_key). A peer value of small order gives
 // an all zero secret, which RFC 8446 section 7.4.2 requires to be refused: the
-// result is ECC_FE_BAD_PUBLIC_KEY. Cleared when the result is not ECC_FE_OK.
+// result is ECC_FE_BAD_PUBLIC_KEY, decided before the engine is used. Cleared when
+// the result is not ECC_FE_OK.
 ecc_fe_result_t x25519_fe_shared_secret(x25519_fe_t *x25519, const uint8_t *private_key,
                                         const uint8_t *peer_public_key, uint8_t *shared);
 
