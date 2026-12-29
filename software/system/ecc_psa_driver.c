@@ -9,15 +9,20 @@
 #include "psa/crypto.h"
 #include "ecc_psa_driver.h"
 #include "ecc_fe.h"
+#include "x25519_fe.h"
 
 /*
- * DECISION POINT: the status of an operation during which the engine reported an
- * error. NOT_SUPPORTED makes the library redo it in software, so a connection
- * survives a bad engine (the fault flag of the driver is sticky, so failing
- * instead would end all elliptic curve work until restart). The other choice is
- * PSA_ERROR_HARDWARE_FAILURE.
+ * The status of an operation that the engine could not do right: its status
+ * register was wrong, or a check of a result failed. It is an error to the
+ * caller, never handed to the built-in code, so that a bad engine is seen. A
+ * wrong status register also leaves the fault flag set, and every operation on
+ * our curves then answers this until ecc_engine_enable() has passed again.
  */
-#define ECC_PSA_ENGINE_ERROR_STATUS PSA_ERROR_NOT_SUPPORTED
+#define ENGINE_ERROR_STATUS PSA_ERROR_HARDWARE_FAILURE
+
+// Draws of a private key that may fall outside 1 .. n-1. One in 2^32 does, for
+// P-256, so this many in a row mean that the generator is broken.
+#define KEY_DRAWS 8
 
 #define MAX_BYTES  ECC_FE_MAX_BYTES
 #define MAX_PUBLIC (2 * MAX_BYTES)
@@ -78,12 +83,35 @@ static const curve_ops_t weierstrass_ops = {
     weierstrass_verify
 };
 
-static ecc_fe_t work_p256;
+static void montgomery_attach(const curve_t *c, field_engine_t *fe)
+{
+    x25519_fe_init((x25519_fe_t *)c->work, fe);
+}
 
-// P-384 is a row of weierstrass_ops; X25519 a row with its own ops (no ECDSA)
+static ecc_fe_result_t montgomery_public_key(const curve_t *c, const uint8_t *priv, uint8_t *pub)
+{
+    return x25519_fe_public_key((x25519_fe_t *)c->work, priv, pub);
+}
+
+static ecc_fe_result_t montgomery_ecdh(const curve_t *c, const uint8_t *priv, const uint8_t *peer,
+                                       uint8_t *shared)
+{
+    return x25519_fe_shared_secret((x25519_fe_t *)c->work, priv, peer, shared);
+}
+
+static const curve_ops_t montgomery_ops = {
+    montgomery_attach, montgomery_public_key, montgomery_ecdh, NULL, NULL
+};
+
+static ecc_fe_t work_p256, work_p384;
+static x25519_fe_t work_x25519;
+
 static const curve_t curves[] = {
     { PSA_ECC_FAMILY_SECP_R1, 256, 32, 1, &weierstrass_ops, &ecc_fe_p256, &work_p256 },
+    { PSA_ECC_FAMILY_SECP_R1, 384, 48, 1, &weierstrass_ops, &ecc_fe_p384, &work_p384 },
+    { PSA_ECC_FAMILY_MONTGOMERY, 255, 32, 0, &montgomery_ops, NULL, &work_x25519 },
 };
+#define CURVES (sizeof(curves) / sizeof(curves[0]))
 
 static field_engine_t *engine;
 static unsigned engine_errors;
@@ -92,7 +120,7 @@ void ecc_psa_driver_attach(field_engine_t *fe)
 {
     engine = fe;
     if (fe) {
-        for (size_t i = 0; i < sizeof(curves) / sizeof(curves[0]); i++) {
+        for (size_t i = 0; i < CURVES; i++) {
             curves[i].ops->attach(&curves[i], fe);
         }
     }
@@ -103,21 +131,27 @@ unsigned ecc_psa_driver_engine_errors(void)
     return engine_errors;
 }
 
-// The curve of a key this driver can work with now, or NULL. No engine access.
-static const curve_t *our_curve(const psa_key_attributes_t *attributes)
+/*
+ * Whether an operation on a key of this type and size is ours. NOT_SUPPORTED:
+ * not our curve, or there is no enabled engine. HARDWARE_FAILURE: the engine has
+ * failed since it was enabled. No engine access.
+ */
+static psa_status_t route(psa_key_type_t type, size_t bits, const curve_t **curve)
 {
-    psa_key_type_t type = psa_get_key_type(attributes);
-
-    if (!engine || !engine->available || engine->fault || !PSA_KEY_TYPE_IS_ECC(type)) {
-        return NULL;
+    if (!PSA_KEY_TYPE_IS_ECC(type) || !engine || !engine->available) {
+        return PSA_ERROR_NOT_SUPPORTED;
     }
-    for (size_t i = 0; i < sizeof(curves) / sizeof(curves[0]); i++) {
-        if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family &&
-            psa_get_key_bits(attributes) == curves[i].bits) {
-            return &curves[i];
+    for (size_t i = 0; i < CURVES; i++) {
+        if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family && bits == curves[i].bits) {
+            *curve = &curves[i];
+            if (engine->fault) {
+                engine_errors++;
+                return ENGINE_ERROR_STATUS;
+            }
+            return engine->tested ? PSA_SUCCESS : PSA_ERROR_NOT_SUPPORTED;
         }
     }
-    return NULL;
+    return PSA_ERROR_NOT_SUPPORTED;
 }
 
 static psa_status_t status_of(ecc_fe_result_t result)
@@ -134,7 +168,7 @@ static psa_status_t status_of(ecc_fe_result_t result)
         return PSA_ERROR_INVALID_SIGNATURE;
     case ECC_FE_ENGINE_ERROR:
         engine_errors++; // called with the lock held
-        return ECC_PSA_ENGINE_ERROR_STATUS;
+        return ENGINE_ERROR_STATUS;
     default:
         return PSA_ERROR_CORRUPTION_DETECTED;
     }
@@ -157,20 +191,144 @@ static const uint8_t *public_body(const curve_t *c, const uint8_t *key, size_t l
     return (key[0] == 0x04) ? key + 1 : NULL;
 }
 
+// 1 <= d < n, in the same time for every d
+static int private_in_range(const curve_t *c, const uint8_t *d)
+{
+    const uint8_t *n = c->weierstrass->n;
+    unsigned borrow = 0, any = 0;
+
+    for (int i = c->bytes - 1; i >= 0; i--) {
+        borrow = ((unsigned)d[i] - n[i] - borrow) >> (8 * sizeof(unsigned) - 1);
+        any |= d[i];
+    }
+    return (int)(borrow & ((0u - any) >> (8 * sizeof(unsigned) - 1)));
+}
+
+// What RFC 7748 does to a private key, and the built-in code on import
+static void clamp(uint8_t *d)
+{
+    d[0] &= 0xF8;
+    d[31] = (uint8_t)((d[31] & 0x7F) | 0x40);
+}
+
 // NOT_SUPPORTED leaves the outputs alone; every other error gives length 0
+
+psa_status_t u1541_ecc_transparent_import_key(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *data, size_t data_length,
+    uint8_t *key_buffer, size_t key_buffer_size,
+    size_t *key_buffer_length, size_t *bits)
+{
+    psa_key_type_t type = psa_get_key_type(attributes);
+    int key_pair = PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type);
+    size_t size = psa_get_key_bits(attributes);
+    const curve_t *c;
+    psa_status_t status;
+
+    // the size may be left out, then the length of the data tells it
+    if (!size && PSA_KEY_TYPE_IS_ECC(type)) {
+        for (size_t i = 0; i < CURVES; i++) {
+            if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family &&
+                data_length == (key_pair ? curves[i].bytes : public_length(&curves[i]))) {
+                size = curves[i].bits;
+            }
+        }
+    }
+    status = route(type, size, &c);
+    if (status == PSA_SUCCESS && !key_pair && !c->ops->validate) {
+        // an X25519 public key is for another side to use; the built-in code
+        // takes it, and a low order point is refused by the agreement
+        return PSA_ERROR_NOT_SUPPORTED;
+    }
+    if (status != PSA_SUCCESS) {
+        if (status != PSA_ERROR_NOT_SUPPORTED) {
+            *key_buffer_length = 0;
+        }
+        return status;
+    }
+
+    if (data_length != (key_pair ? c->bytes : public_length(c))) {
+        status = PSA_ERROR_INVALID_ARGUMENT;
+    } else if (key_buffer_size < data_length) {
+        status = PSA_ERROR_BUFFER_TOO_SMALL;
+    } else if (key_pair) {
+        if (c->ops->validate && !private_in_range(c, data)) {
+            status = PSA_ERROR_INVALID_ARGUMENT;
+        }
+    } else if (data[0] != 0x04) {
+        status = PSA_ERROR_INVALID_ARGUMENT;
+    } else {
+        ecc_psa_driver_lock();
+        status = status_of(c->ops->validate(c, data + 1));
+        ecc_psa_driver_unlock();
+    }
+
+    if (status == PSA_SUCCESS) {
+        memcpy(key_buffer, data, data_length);
+        if (key_pair && !c->ops->validate) {
+            clamp(key_buffer);
+        }
+        *bits = c->bits;
+    }
+    if (status != PSA_ERROR_NOT_SUPPORTED) {
+        *key_buffer_length = (status == PSA_SUCCESS) ? data_length : 0;
+    }
+    return status;
+}
+
+// Random bytes only: no arithmetic on the curve, so no engine access
+psa_status_t u1541_ecc_transparent_generate_key(
+    const psa_key_attributes_t *attributes,
+    uint8_t *key_buffer, size_t key_buffer_size, size_t *key_buffer_length)
+{
+    psa_key_type_t type = psa_get_key_type(attributes);
+    const curve_t *c;
+    psa_status_t status = route(type, psa_get_key_bits(attributes), &c);
+
+    if (status == PSA_SUCCESS && !PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type)) {
+        status = PSA_ERROR_INVALID_ARGUMENT;
+    }
+    if (status == PSA_SUCCESS && key_buffer_size < c->bytes) {
+        status = PSA_ERROR_BUFFER_TOO_SMALL;
+    }
+    if (status == PSA_SUCCESS) {
+        int draws = 0;
+        do {
+            status = (draws++ < KEY_DRAWS) ? psa_generate_random(key_buffer, c->bytes)
+                                           : PSA_ERROR_INSUFFICIENT_ENTROPY;
+        } while (status == PSA_SUCCESS && c->ops->validate && !private_in_range(c, key_buffer));
+        if (status != PSA_SUCCESS) {
+            field_engine_cleanse(key_buffer, key_buffer_size);
+        } else if (!c->ops->validate) {
+            clamp(key_buffer);
+        }
+    }
+    if (status != PSA_ERROR_NOT_SUPPORTED) {
+        *key_buffer_length = (status == PSA_SUCCESS) ? c->bytes : 0;
+    }
+    return status;
+}
 
 psa_status_t u1541_ecc_transparent_export_public_key(
     const psa_key_attributes_t *attributes,
     const uint8_t *key_buffer, size_t key_buffer_size,
     uint8_t *data, size_t data_size, size_t *data_length)
 {
-    const curve_t *c = our_curve(attributes);
+    psa_key_type_t type = psa_get_key_type(attributes);
+    const curve_t *c;
     uint8_t public_key[MAX_PUBLIC];
     psa_status_t status;
 
     // of a public key the library only copies the bytes
-    if (!c || !PSA_KEY_TYPE_IS_ECC_KEY_PAIR(psa_get_key_type(attributes))) {
+    if (!PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type)) {
         return PSA_ERROR_NOT_SUPPORTED;
+    }
+    status = route(type, psa_get_key_bits(attributes), &c);
+    if (status != PSA_SUCCESS) {
+        if (status != PSA_ERROR_NOT_SUPPORTED) {
+            *data_length = 0;
+        }
+        return status;
     }
     if (key_buffer_size != c->bytes) {
         *data_length = 0;
@@ -205,13 +363,22 @@ psa_status_t u1541_ecc_transparent_key_agreement(
     const uint8_t *peer_key, size_t peer_key_length,
     uint8_t *shared_secret, size_t shared_secret_size, size_t *shared_secret_length)
 {
-    const curve_t *c = our_curve(attributes);
+    psa_key_type_t type = psa_get_key_type(attributes);
+    const curve_t *c;
     uint8_t secret[MAX_BYTES];
     const uint8_t *peer;
     psa_status_t status;
 
-    if (!c || !PSA_KEY_TYPE_IS_ECC_KEY_PAIR(psa_get_key_type(attributes)) || alg != PSA_ALG_ECDH) {
+    if (!PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type) || alg != PSA_ALG_ECDH) {
         return PSA_ERROR_NOT_SUPPORTED;
+    }
+    status = route(type, psa_get_key_bits(attributes), &c);
+    if (status != PSA_SUCCESS) {
+        if (status != PSA_ERROR_NOT_SUPPORTED) {
+            field_engine_cleanse(shared_secret, shared_secret_size);
+            *shared_secret_length = 0;
+        }
+        return status;
     }
 
     peer = public_body(c, peer_key, peer_key_length);
@@ -281,13 +448,20 @@ psa_status_t u1541_ecc_transparent_verify_hash(
     const uint8_t *hash, size_t hash_length,
     const uint8_t *signature, size_t signature_length)
 {
-    const curve_t *c = our_curve(attributes);
+    const curve_t *c;
     psa_key_type_t type = psa_get_key_type(attributes);
     int key_pair = PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type);
     const uint8_t *key = key_buffer;
     psa_status_t status;
 
-    if (!c || !c->ops->verify || !PSA_ALG_IS_ECDSA(alg)) {
+    if (!PSA_ALG_IS_ECDSA(alg)) {
+        return PSA_ERROR_NOT_SUPPORTED;
+    }
+    status = route(type, psa_get_key_bits(attributes), &c);
+    if (status != PSA_SUCCESS) {
+        return status;
+    }
+    if (!c->ops->verify) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
     // psa_verify_message() gets here with the message usage only

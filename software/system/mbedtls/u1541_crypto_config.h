@@ -55,7 +55,10 @@
  * MD is the hash layer PK/X.509 use; ASN1 write converts ECDSA signature formats. */
 #define MBEDTLS_PK_C
 #define MBEDTLS_PK_PARSE_C
+/* Compressed points in certificates need the software curve arithmetic */
+#if !defined(U1541_ECC_NO_SOFTWARE_FALLBACK)
 #define MBEDTLS_PK_PARSE_EC_COMPRESSED
+#endif
 #define MBEDTLS_MD_C
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C

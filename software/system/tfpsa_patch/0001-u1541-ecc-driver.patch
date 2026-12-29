@@ -1,13 +1,8 @@
-diff --git a/scripts/data_files/driver_jsons/driverlist.json b/scripts/data_files/driver_jsons/driverlist.json
-index 42c186a..b0f4a99 100644
 --- a/scripts/data_files/driver_jsons/driverlist.json
 +++ b/scripts/data_files/driver_jsons/driverlist.json
 @@ -1 +1 @@
 -["mbedtls_test_opaque_driver.json","mbedtls_test_transparent_driver.json","p256_transparent_driver.json"]
 +["mbedtls_test_opaque_driver.json","mbedtls_test_transparent_driver.json","p256_transparent_driver.json","u1541_ecc_transparent_driver.json"]
-diff --git a/scripts/data_files/driver_jsons/u1541_ecc_transparent_driver.json b/scripts/data_files/driver_jsons/u1541_ecc_transparent_driver.json
-new file mode 100644
-index 0000000..355f466
 --- /dev/null
 +++ b/scripts/data_files/driver_jsons/u1541_ecc_transparent_driver.json
 @@ -0,0 +1,14 @@
@@ -18,18 +13,16 @@ index 0000000..355f466
 +    "headers":      ["ecc_psa_driver.h"],
 +    "capabilities": [
 +        {
-+            "_comment": "key_agreement and verify_hash are not generated from JSON; they are in the template",
++            "_comment": "generate_key, key_agreement and verify_hash are not generated from JSON; they are in the template",
 +            "mbedtls/c_condition": "defined(U1541_ECC_DRIVER_ENABLED)",
-+            "entry_points": ["export_public_key"],
++            "entry_points": ["import_key", "export_public_key"],
 +            "fallback": true
 +        }
 +    ]
 +}
-diff --git a/scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja b/scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
-index d892b67..e25aea2 100644
 --- a/scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
 +++ b/scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
-@@ -348,4 +348,17 @@ static inline psa_status_t psa_driver_wrapper_verify_hash(
+@@ -348,4 +348,17 @@
                  return( status );
  #endif /* PSA_CRYPTO_DRIVER_TEST */
 +#if defined(U1541_ECC_DRIVER_ENABLED)
@@ -47,7 +40,19 @@ index d892b67..e25aea2 100644
 +#endif /* U1541_ECC_DRIVER_ENABLED */
  #if defined (MBEDTLS_PSA_P256M_DRIVER_ENABLED)
              if( PSA_KEY_TYPE_IS_ECC( psa_get_key_type(attributes) ) &&
-@@ -2666,4 +2679,18 @@ static inline psa_status_t psa_driver_wrapper_key_agreement(
+@@ -710,4 +723,11 @@
+                     break;
+ #endif /* PSA_CRYPTO_DRIVER_TEST */
++#if defined(U1541_ECC_DRIVER_ENABLED)
++                status = u1541_ecc_transparent_generate_key(
++                    attributes, key_buffer, key_buffer_size,
++                    key_buffer_length );
++                if( status != PSA_ERROR_NOT_SUPPORTED )
++                    break;
++#endif /* U1541_ECC_DRIVER_ENABLED */
+ #if defined(MBEDTLS_PSA_P256M_DRIVER_ENABLED)
+                 if( PSA_KEY_TYPE_IS_ECC( psa_get_key_type(attributes) ) &&
+@@ -2666,4 +2686,18 @@
                  return( status );
  #endif /* PSA_CRYPTO_DRIVER_TEST */
 +#if defined(U1541_ECC_DRIVER_ENABLED)

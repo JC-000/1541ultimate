@@ -13,5 +13,9 @@ cp -R "$1/tf-psa-crypto/." "$2"
 # library lies inside another repository
 (cd "$2" && patch -p1 -s < "$HERE/../tfpsa_patch/0001-u1541-ecc-driver.patch")
 (cd "$2" && PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_driver_wrappers.py)
-grep -c u1541_ecc_transparent "$2/core/psa_crypto_driver_wrappers.h" \
-    "$2/core/psa_crypto_driver_wrappers_no_static.c"
+# the failure this guards against is silent: everything builds and runs in software
+for entry in import_key generate_key export_public_key key_agreement verify_hash; do
+    grep -q "= u1541_ecc_transparent_$entry(\\|u1541_ecc_transparent_$entry\$" \
+        "$2"/core/psa_crypto_driver_wrappers*.[ch] ||
+        { echo "the wrappers do not call u1541_ecc_transparent_$entry" >&2; exit 1; }
+done

@@ -2,14 +2,20 @@
  * ecc_psa_driver.h
  *
  * PSA transparent driver for elliptic curve operations on the field engine
- * (ecc_fe.h), for TF-PSA-Crypto 1.1. The library calls these entry points from
- * its generated driver wrappers (see tfpsa_patch/README.md) and falls back to
- * its built-in code when one returns PSA_ERROR_NOT_SUPPORTED.
+ * (ecc_fe.h, x25519_fe.h), for TF-PSA-Crypto 1.1: P-256 and P-384 key
+ * generation, import, public key, ECDH and ECDSA verification; X25519 key
+ * generation, import of a private key, public key and shared secret. There is no
+ * ECDSA signing: a TLS client without a client certificate does not sign. The
+ * library calls these entry points from its generated driver wrappers (see
+ * tfpsa_patch/README.md) and goes on to its built-in code when one returns
+ * PSA_ERROR_NOT_SUPPORTED.
  *
- * NOT_SUPPORTED, with no output touched, is returned when there is no engine,
- * when the curve, key type or algorithm is not one of ours, and when the engine
- * reports an error. The built-in software ECC must therefore stay compiled in
- * (define no MBEDTLS_PSA_ACCEL_* macro).
+ * NOT_SUPPORTED, with no output touched, is returned when there is no enabled
+ * engine and when the curve, key type or algorithm is not one of ours. Whether
+ * software then does the work is a build option of the crypto configuration
+ * (U1541_ECC_NO_SOFTWARE_FALLBACK): without the built-in code the caller gets
+ * the NOT_SUPPORTED. An engine that fails is an error,
+ * PSA_ERROR_HARDWARE_FAILURE, never handed to software.
  *
  * Keys are in PSA export format: a private key is the big endian scalar, a
  * public key 0x04 || X || Y, a signature r || s, the shared secret X.
@@ -47,8 +53,18 @@ void ecc_psa_driver_unlock(void);
  */
 void ecc_psa_driver_attach(field_engine_t *fe);
 
-/* How many operations were handed back to software because of an engine error */
+/* How many operations were failed because of an engine error */
 unsigned ecc_psa_driver_engine_errors(void);
+
+psa_status_t u1541_ecc_transparent_import_key(
+    const psa_key_attributes_t *attributes,
+    const uint8_t *data, size_t data_length,
+    uint8_t *key_buffer, size_t key_buffer_size,
+    size_t *key_buffer_length, size_t *bits);
+
+psa_status_t u1541_ecc_transparent_generate_key(
+    const psa_key_attributes_t *attributes,
+    uint8_t *key_buffer, size_t key_buffer_size, size_t *key_buffer_length);
 
 psa_status_t u1541_ecc_transparent_export_public_key(
     const psa_key_attributes_t *attributes,
