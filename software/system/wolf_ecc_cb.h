@@ -43,6 +43,7 @@ typedef struct {
     uint32_t x25519_keygen;
     uint32_t x25519_shared;
     uint32_t failed; // operations taken by this device that returned an error
+    int error;       // of the first of those, 0 when there was none
     uint32_t routed; // calls made without a device id that were sent here
 } wolf_ecc_stats_t;
 
@@ -78,6 +79,17 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 // their expiry too, and stay on the heap. One handshake at a time per context.
 WOLFSSL *wolf_ecc_connection_new(WOLFSSL_CTX *ctx);
 
+// To say why a handshake failed: wolfSSL reports any error in the check of a
+// certificate as -155 (ASN_SIG_CONFIRM_E), a forged signature and a faulty engine
+// alike. Clear before the handshake and read 'error' after it:
+//   WC_HW_E          the engine: wolf_ecc_recover(). It gives this for every
+//                    operation from then on
+//   MEMORY_E         no memory for an operation
+//   RSA_KEY_SIZE_E   an RSA key that the rule above does not allow
+//   other            the device refused what the server sent
+//   0                the device completed all it was given: the refusal is about
+//                    what the server sent. A fault of the engine that no check of
+//                    the driver sees also ends here
 const wolf_ecc_stats_t *wolf_ecc_stats(void);
 void wolf_ecc_stats_clear(void);
 

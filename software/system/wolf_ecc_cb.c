@@ -26,6 +26,16 @@ static wolf_ecc_stats_t stats;
 static int registering;   // wolf_ecc_register() has been called
 static int engine_there;  // its argument
 
+// An operation this device took and did not complete. The first one is kept
+static int failed(int ret)
+{
+    stats.failed++;
+    if (!stats.error) {
+        stats.error = ret;
+    }
+    return ret;
+}
+
 // CRYPTOCB_UNAVAILABLE is only for what this device does not implement. An engine
 // that is missing or disabled is a failure like any other.
 static int result_of(ecc_fe_result_t r)
@@ -99,8 +109,7 @@ static int ec_keygen(WC_RNG *rng, ecc_key *key, int size, int curve_id)
     }
     ecc = context_new(curve);
     if (!ecc) {
-        stats.failed++;
-        return MEMORY_E;
+        return failed(MEMORY_E);
     }
     // A scalar outside 1 .. n-1 is drawn again
     for (int tries = 0; tries < 8 && r == ECC_FE_BAD_PRIVATE_KEY && ret == 0; tries++) {
@@ -120,7 +129,7 @@ static int ec_keygen(WC_RNG *rng, ecc_key *key, int size, int curve_id)
     if (ret == 0) {
         stats.ec_keygen[index]++;
     } else {
-        stats.failed++;
+        failed(ret);
     }
     return ret;
 }
@@ -166,7 +175,7 @@ static int ec_ecdh(ecc_key *private_key, ecc_key *public_key, byte *out, word32 
         *outlen = n;
         stats.ecdh[index]++;
     } else {
-        stats.failed++;
+        failed(ret);
     }
     return ret;
 }
@@ -236,8 +245,7 @@ static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 ha
     }
     context_free(ecc);
     if (ret != 0) {
-        stats.failed++;
-        return ret;
+        return failed(ret);
     }
     if (v == ECC_FE_OK) {
         *res = 1;
@@ -269,7 +277,7 @@ static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
     if (ret == 0) {
         stats.x25519_keygen++;
     } else {
-        stats.failed++;
+        failed(ret);
     }
     return ret;
 }
@@ -306,7 +314,7 @@ static int x_shared(curve25519_key *private_key, curve25519_key *public_key, byt
     if (ret == 0) {
         stats.x25519_shared++;
     } else {
-        stats.failed++;
+        failed(ret);
     }
     return ret;
 }
@@ -348,8 +356,7 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         // Every RSA operation of the library comes by here before the software
         // does it. A key that is not allowed gets no further
         if (!rsa_key_allowed(info->pk.rsa.key)) {
-            stats.failed++;
-            return RSA_KEY_SIZE_E;
+            return failed(RSA_KEY_SIZE_E);
         }
         return CRYPTOCB_UNAVAILABLE;
 #endif
