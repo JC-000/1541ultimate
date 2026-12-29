@@ -581,6 +581,50 @@ static const char *const small_order[] = {
     "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
 };
 
+// A peer of small order, also with bit 255 set, is refused without a use of the
+// engine, so that no fault in the ladder or in the quotient can turn the all zero
+// secret into another one. And the faults that did: one wrong result among the last
+// commands of an operation.
+static void test_small_order_peers(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t keys[3][32], peer[32], u[32], out[32];
+
+    keys_by_residue(keys);
+    memset(peer, 9, sizeof(peer));
+    for (int c = 0; c < 2; c++) {
+        unsigned long wrong = 0, faults = 0;
+        uint64_t commands = 0;
+
+        setup(configs[c][0], configs[c][1]);
+        CHECK(x25519_fe_public_key(&x25519, keys[0], out) == ECC_FE_OK, "key"); // prepares p
+        fem_stats_clear();
+        CHECK(x25519_fe_shared_secret(&x25519, keys[0], peer, out) == ECC_FE_OK, "shared");
+        for (int i = 0; i < FEM_OPS; i++) {
+            commands += fem_stats()->commands[i];
+        }
+        fem_save();
+        for (int p = 0; p < 2 * (int)(sizeof(small_order) / sizeof(small_order[0])); p++) {
+            bytes_of(small_order[p / 2], u);
+            u[31] |= (uint8_t)((p & 1) << 7);
+            fem_stats_clear();
+            memset(out, 0xAA, sizeof(out));
+            CHECK(x25519_fe_shared_secret(&x25519, keys[0], u, out) == ECC_FE_BAD_PUBLIC_KEY && all_zero(out, 32),
+                  "small order peer %d not refused", p);
+            CHECK(fem_stats()->trace_length == 0, "small order peer %d reached the engine", p);
+            for (int i = 0; i < 3; i++) {
+                for (uint64_t n = commands - 100; n < commands; n++) {
+                    const ecc_fe_result_t result = faulted(keys[i], u, FEM_FAULT_RESULT, n, 11, out);
+                    wrong += result == ECC_FE_OK || !all_zero(out, 32);
+                    faults++;
+                }
+            }
+        }
+        printf("%d bit words: %lu faults with a small order peer, %lu wrong\n", configs[c][0], faults, wrong);
+        CHECK(!wrong, "w%d: small order peer and one fault: OK or output %lu times", configs[c][0], wrong);
+    }
+}
+
 // Every fault of the model at every index, for the peers of the attack vectors and
 // those above, each with the three keys. Every bit of the writes before the ladder
 // (modulus, m', word count, the number 1, R^2, u, the constants), which also
@@ -642,9 +686,11 @@ static void peer_campaign(void)
                                 if (result == ECC_FE_OK ? clean != ECC_FE_OK || memcmp(out, good, 32) != 0
                                                         : !all_zero(out, 32)) {
                                     if (total_wrong++ < 40) {
-                                        printf("  WRONG: w%u peer %d key %d first use %d: %s at %llu bit %u\n",
-                                               (unsigned)w, p, i, first_use, names[kind], (unsigned long long)n,
-                                               (unsigned)bit);
+                                        printf("  WRONG: w%u peer %d key %d first use %d: %s at %llu of %llu, bit %u, "
+                                               "hit 0x%08x, result %d, without the fault %d\n", (unsigned)w, p, i,
+                                               first_use, names[kind], (unsigned long long)n,
+                                               (unsigned long long)count, (unsigned)bit, (unsigned)fem_hit(),
+                                               (int)result, (int)clean);
                                     }
                                 }
                             }
@@ -706,6 +752,7 @@ int main(int argc, char **argv)
         }
         test_a24_faults();
         test_a24_fault_and_flag();
+        test_small_order_peers();
         return test_report("x25519_fe_test");
     }
     if (argc < 2) {
