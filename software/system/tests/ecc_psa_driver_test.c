@@ -544,6 +544,11 @@ static void test_import(void)
     CHECK(import(&pub, s.pub, 65, out, 64, &bits, "small") == TOO_SMALL, "public key, small slot");
     CHECK(import(&pair, s.d, 31, out, 128, &bits, "short") == BAD_ARGUMENT, "private key, 31 bytes");
     CHECK(import(&pub, s.pub, 64, out, 128, &bits, "short") == BAD_ARGUMENT, "public key, 64 bytes");
+    memset(key, 0, sizeof(key));
+    memcpy(key, s.d, 32);
+    CHECK(import(&pair, key, 33, out, 128, &bits, "long") == BAD_ARGUMENT, "private key, 33 bytes");
+    memcpy(key, s.pub, 65);
+    CHECK(import(&pub, key, 66, out, 128, &bits, "long") == BAD_ARGUMENT, "public key, 66 bytes");
     memcpy(key, s.pub, 65);
     key[0] = 2;
     CHECK(import(&pub, key, 65, out, 128, &bits, "prefix") == BAD_ARGUMENT, "public key, prefix");
@@ -590,6 +595,10 @@ static void test_import(void)
         CHECK(out[0] == (ones ? 0xF8 : 0) && out[31] == (ones ? 0x7F : 0x40), "X25519 clamp");
     }
     CHECK(import(&mont_pub, d, 32, out, 128, &bits, "x public") == NOT_SUPPORTED, "X25519 public key");
+    // X25519 has no signatures
+    psa_key_attributes_t mont_signer = attributes(PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_MONTGOMERY),
+                                                  255, PSA_KEY_USAGE_VERIFY_HASH, ECDSA);
+    CHECK(verify(&mont_signer, d, 32, ECDSA, d, 32, out, 64) == NOT_SUPPORTED, "X25519 verify");
 }
 
 static void test_generate(void)
@@ -661,7 +670,9 @@ static void test_engine_error(void)
         CHECK(ecc_psa_driver_engine_errors() == before + 1, "fault %d: not counted", which);
         fem_force_status(0);
         fem_stats_clear();
+        before = ecc_psa_driver_engine_errors();
         all_three(&pair, &pub, HARDWARE, "after a fault");
+        CHECK(ecc_psa_driver_engine_errors() == before + 3, "fault %d: refusals not counted", which);
         CHECK(import(&pub, s.pub, 65, out, 128, &bits, "after") == HARDWARE, "import after a fault");
         CHECK(import(&pair, s.d, 32, out, 128, &bits, "after") == HARDWARE, "import after a fault");
         CHECK(generate(&pair, out, 32, "after") == HARDWARE, "generate after a fault");
