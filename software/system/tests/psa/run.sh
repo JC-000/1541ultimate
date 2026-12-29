@@ -90,6 +90,20 @@ if [ "$PART" != nosw ]; then
     $CC $FLAGS $INCLUDES -Wall -Wextra -Werror "$HERE/tls_test.c" "$d/psa_crypto.o" "$OUT"/fallback/*.o \
         "$OUT/fallback/libmbed.a" -lpthread -o "$d/tls_test"
     "$d/tls_test" "$OUT/pki" miswired || status=1
+
+    # the path TLS takes (mbedtls_pk_verify) verifying beside psa_verify_hash(),
+    # in software, with the wrappers as they should be
+    echo "building the library with another verify path"
+    d=$OUT/otherpath
+    rm -rf "$d"
+    mkdir -p "$d"
+    sh -c '$0 -Dpsa_verify_hash=u1541_test_other_verify -c "$1" -o "$2"' "$CC $FLAGS $(echo $INCLUDES)" \
+        "$T/extras/pk_wrap.c" "$d/pk_wrap.o"
+    nm "$d/pk_wrap.o" | grep -q u1541_test_other_verify
+    sh -c '$0 -Wall -Werror -c "$1" -o "$2"' "$CC $FLAGS $(echo $INCLUDES)" "$HERE/other_verify.c" "$d/other_verify.o"
+    $CC $FLAGS $INCLUDES -Wall -Wextra -Werror "$HERE/tls_test.c" "$d"/*.o "$OUT"/fallback/*.o \
+        "$OUT/fallback/libmbed.a" -lpthread -o "$d/tls_test"
+    "$d/tls_test" "$OUT/pki" otherpath || status=1
 fi
 if [ "$PART" != fallback ]; then
     [ -x "$OUT/fallback/tls_test" ] || build fallback ""

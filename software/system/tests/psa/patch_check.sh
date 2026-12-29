@@ -26,7 +26,7 @@ result() { # condition status, text
 fresh() {
     rm -rf "$OUT/lib"
     mkdir -p "$OUT/lib"
-    cp -R "$MBED/tf-psa-crypto" "$MBED/include" "$OUT/lib"
+    cp -R "$MBED/tf-psa-crypto" "$MBED/include" "$MBED/library" "$OUT/lib"
 }
 
 # Every entry point is called, and only inside its own wrapper function
@@ -160,6 +160,77 @@ miswired "verify call behind the built-in code" '
     { print }
     gone && /psa_verify_hash_builtin\(/ { print "status = u1541_ecc_transparent_verify_hash();"
         print "if( status != PSA_ERROR_NOT_SUPPORTED )"; gone = 0 }'
+
+# A new release: any file the driver depends on, or only the version. The list is
+# written out here, so that dropping a file from inputs.sha256 is noticed
+for file in tf-psa-crypto/core/psa_crypto.c tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c \
+        tf-psa-crypto/drivers/builtin/src/ecp.c tf-psa-crypto/drivers/builtin/src/ecdsa.c \
+        tf-psa-crypto/extras/pk.c tf-psa-crypto/extras/pk_wrap.c library/x509_crt.c \
+        library/ssl_tls13_generic.c library/ssl_tls12_client.c tf-psa-crypto/scripts/generate_driver_wrappers.py; do
+    fresh
+    case $file in *.py) comment='# a later release' ;; *) comment='/* a later release */' ;; esac
+    echo "$comment" >> "$OUT/lib/$file"
+    refused "changed $file"
+done
+for version in "include/mbedtls/build_info.h 4.1.2" "tf-psa-crypto/include/tf-psa-crypto/build_info.h 1.1.2"; do
+    fresh
+    file=${version% *}
+    sed "s/\"${version#* }\"/\"9.9.9\"/" "$MBED/$file" > "$OUT/lib/$file"
+    refused "another version in $file"
+    status=0
+    grep -q "version" "$OUT/log" || status=1
+    result $status "another version in $file: named as such"
+done
+
+# A driver call that the compiler does not see passes every check of the text
+inactive() { # wrapper function
+    awk -v header="^static inline psa_status_t psa_driver_wrapper_$1\\\\(" '
+        $0 ~ header { inside = 1 } /^}/ { inside = 0 }
+        inside && /^#if defined ?\(MBEDTLS_PSA_P256M_DRIVER_ENABLED\)/ {
+            print "#if defined(U1541_NOT_SET)"; print; open = 1; next }
+        open && /^#endif/ { print; print "#endif"; open = 0; next }
+        { print }' "$MBED/tf-psa-crypto/$template" > "$OUT/lib/tf-psa-crypto/$template"
+}
+not_referenced() { # what, entry point
+    status=0
+    U1541_TFPSA_HASHES="$OUT/hashes" $PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 && status=1
+    grep -q "check_wrappers.py: u1541_ecc_transparent_$2 is not referenced" "$OUT/log" || status=1
+    result $status "$1, hashes accepted: refused by the object check"
+}
+for function in verify_hash generate_key key_agreement; do
+    fresh
+    inactive $function
+    rehash
+    not_referenced "$function call inside an inactive #if" $function
+done
+fresh
+sed 's/psa_driver_wrapper_verify_hash(/psa_verify_hash_builtin(/' "$MBED/tf-psa-crypto/core/psa_crypto.c" \
+    > "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+rehash
+not_referenced "the core no longer calls the verify wrapper" verify_hash
+
+# A failure leaves the previous good output or nothing, never a half-made one
+half_made() { ls -d "$OUT"/atomic* 2>/dev/null; }
+fresh
+chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+status=0
+$PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 && status=1
+[ -z "$(half_made)" ] || status=1
+result $status "a copy that fails: nothing left"
+chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+fresh
+status=0
+$PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
+$PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
+calls_in_place "$OUT/atomic/core" || status=1
+result $status "prepared twice into the same place"
+chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
+status=0
+$PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 && status=1
+calls_in_place "$OUT/atomic/core" || status=1
+[ -z "$(ls -d "$OUT"/atomic.partial.* 2>/dev/null)" ] || status=1
+result $status "a failure after a good run: the good output stays"
+chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto.c"
 
 echo "patch_check: $checks checks, $failures failures"
 [ $failures -eq 0 ]

@@ -38,6 +38,8 @@ void platform_setup(void);
 // A fresh engine of this width, enabled and given to the driver
 void engine_up(int word_bits, int stride_bits);
 void engine_absent(void);
+// No engine yet, and an enable that fails
+void engine_enable_fails(void);
 // Makes the stubbed TRNG dead, or alive again
 void trng_dead(int dead);
 

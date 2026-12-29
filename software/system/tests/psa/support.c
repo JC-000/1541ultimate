@@ -99,3 +99,9 @@ void engine_absent(void)
 {
     ecc_psa_driver_test_reset();
 }
+
+void engine_enable_fails(void)
+{
+    ecc_psa_driver_test_reset();
+    CHECK(ecc_psa_driver_enable(&fe, 0) != ECC_FE_OK, "enable without an engine");
+}

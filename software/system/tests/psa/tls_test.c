@@ -405,6 +405,60 @@ static void no_engine(void)
 }
 #endif
 
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+// After a start-up check that failed there is no TLS, with or without an engine:
+// a client does not get as far as sending its ClientHello. No server is needed,
+// which would be refused by the same driver
+static void tls_refused(const char *what)
+{
+    static const uint16_t groups[2] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
+                                        MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1 };
+    for (int i = 0; i < 2; i++) {
+        static pipe_t to_server, to_client;
+        static end_t client;
+        bio_t bio = { &to_client, &to_server, -1 };
+        scenario_t s = scenario("p256", groups[i]);
+        to_server.head = to_server.tail = to_client.head = to_client.tail = 0;
+        counts_t before = counted;
+        int ret = client_setup(&client, &s, &bio);
+        if (!ret) {
+            ret = mbedtls_ssl_handshake(&client.ssl);
+        }
+        counts_t delta = counts_since(&before);
+        CHECK(ret != 0 && !want(ret), "%s: TLS served, group 0x%04x", what, groups[i]);
+        CHECK(to_server.head == 0, "%s: a ClientHello was sent", what);
+        CHECK(counts_software(&delta) == 0, "%s: software ECC in the client", what);
+        teardown(&client);
+    }
+}
+
+// The start-up check succeeds only with an engine that the driver can use
+static void wiring_without_engine(void)
+{
+    engine_absent();
+    CHECK(ecc_psa_driver_check_wiring() != PSA_SUCCESS, "wiring check, never enabled");
+    tls_refused("never enabled");
+    engine_enable_fails();
+    CHECK(ecc_psa_driver_check_wiring() != PSA_SUCCESS, "wiring check, enable failed");
+    tls_refused("enable failed");
+    engine_up(32, 4);
+    ecc_psa_driver_attach(NULL);
+    CHECK(ecc_psa_driver_check_wiring() != PSA_SUCCESS, "wiring check, engine taken away");
+    tls_refused("engine taken away");
+
+    // a later enable and check succeed, and TLS runs again
+    engine_up(32, 4);
+    counts_t before = counted;
+    CHECK(ecc_psa_driver_check_wiring() == PSA_SUCCESS, "wiring check after an enable");
+    counts_t delta = counts_since(&before);
+    CHECK(counts_software(&delta) == 0, "software ECC in the wiring check");
+    scenario_t s = scenario("p384", MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1);
+    outcome_t o;
+    run(&s, &o);
+    CHECK(o.client_result == 0, "after a good check: -0x%04x", -o.client_result);
+}
+#endif
+
 // A compressed point needs a square root, which the engine does not do and the
 // driver API has no entry point for. With software ECC in the build the counter
 // must show it; without, the certificate is refused.
@@ -539,13 +593,17 @@ int main(int argc, char **argv)
         engine_absent();
         return serve(argv[3]);
     }
-    if (argc == 3 && !strcmp(argv[2], "miswired")) {
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+    // a library in which the verification does not reach the driver: see run.sh
+    if (argc == 3 && (!strcmp(argv[2], "miswired") || !strcmp(argv[2], "otherpath"))) {
         engine_up(32, 4);
         psa_status_t status = ecc_psa_driver_check_wiring();
-        printf("wiring check of the mis-wired library: %d\n", (int)status);
+        printf("wiring check of the %s library: %d\n", argv[2], (int)status);
         CHECK(status == PSA_ERROR_GENERIC_ERROR, "the missing verify call was not noticed");
-        return test_report("tls_miswired");
+        tls_refused(argv[2]);
+        return test_report(!strcmp(argv[2], "miswired") ? "tls_miswired" : "tls_otherpath");
     }
+#endif
     if (argc == 4 && !strcmp(argv[2], "peer")) {
         engine_up(32, 4);
         CHECK(ecc_psa_driver_check_wiring() == PSA_SUCCESS, "wiring check");
@@ -567,6 +625,7 @@ int main(int argc, char **argv)
     negative();
     engine_faults();
     no_engine();
+    wiring_without_engine();
 #endif
     compressed_keys();
 #ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
