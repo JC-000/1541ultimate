@@ -90,6 +90,9 @@ devidsites: | fetch
 	@mkdir -p $(OUTPUT)
 	sh $(TEST)/devid_sites.sh $(WOLFSSL_DIR) $(CC) $(CLIENT_INC) -- $(LIB_SOURCES) > $(OUTPUT)/devid_sites.txt
 	diff $(TEST)/devid_sites.txt $(OUTPUT)/devid_sites.txt
+	@# the script itself, with the comments kept (-C) as gcc keeps them
+	sh $(TEST)/devid_sites.sh $(TEST)/devid_fixture $(CC) -C -- $(TEST)/devid_fixture/fixture.c > $(OUTPUT)/devid_fixture.txt
+	diff $(TEST)/devid_fixture/expected.txt $(OUTPUT)/devid_fixture.txt
 
 test: all nosoftecc residue devidsites
 	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
