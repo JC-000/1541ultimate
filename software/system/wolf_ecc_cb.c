@@ -499,6 +499,16 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
     return ret;
 }
 
+// The library keeps every intermediate it has verified in the context, without its
+// dates, and then takes it from there
+WOLFSSL *wolf_ecc_connection_new(WOLFSSL_CTX *ctx)
+{
+    if (wolfSSL_CTX_UnloadIntermediateCerts(ctx) != WOLFSSL_SUCCESS) {
+        return NULL;
+    }
+    return wolfSSL_new(ctx);
+}
+
 const wolf_ecc_stats_t *wolf_ecc_stats(void)
 {
     return &stats;

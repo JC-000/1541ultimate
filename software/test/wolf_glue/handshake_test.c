@@ -125,7 +125,7 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     test_time_unset = h->clock_unset;
     operation = 0;
 
-    ssl = wolfSSL_new(ctx);
+    ssl = wolf_ecc_connection_new(ctx);
     if (ssl) {
         const char *host = h->host ? h->host : "localhost";
         wolfSSL_SetIOReadCtx(ssl, &pair[0]);

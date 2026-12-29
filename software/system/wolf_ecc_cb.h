@@ -68,6 +68,12 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
 // Loaded by the library's own call, such an anchor is taken and verifies nothing.
 int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 
+// wolfSSL_new() for this client: use it for every connection. It first forgets the
+// intermediates that earlier connections of the context brought, which would
+// otherwise stand in for certificates that a later server does not send, past
+// their expiry too, and stay on the heap. One handshake at a time per context.
+WOLFSSL *wolf_ecc_connection_new(WOLFSSL_CTX *ctx);
+
 const wolf_ecc_stats_t *wolf_ecc_stats(void);
 void wolf_ecc_stats_clear(void);
 
