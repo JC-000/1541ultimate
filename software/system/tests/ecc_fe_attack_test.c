@@ -1,0 +1,341 @@
+/*
+ * ecc_fe_attack_test.c
+ *
+ * Single engine faults against inputs that were chosen to fit them
+ * (gen_ecc_attack_vectors.py): forged signatures and points off the curve. None of
+ * them may give OK, with any fault. The other fault campaigns use fixed inputs,
+ * which a damaged engine refuses by chance.
+ *
+ * Without ATTACK_CAMPAIGN only the fault each input was built for is injected; with
+ * ATTACK_CAMPAIGN=P-256 or P-384, every fault of the model at every place.
+ */
+#include "ecc_engine.h"
+#include "field_engine_model.h"
+#include "test_util.h"
+
+#define MAX_FORGES 16
+#define MAX_POINTS 800
+
+typedef struct {
+    char kind[8];
+    int bit;
+    uint8_t point[96], hash[48], r[48], s[48];
+} input_t;
+
+static ecc_fe_t ecc;
+static field_engine_t fe;
+static const ecc_fe_curve_t *curve;
+#define BYTES ((size_t)curve->bytes)
+
+static input_t valid, forges[MAX_FORGES], points[MAX_POINTS];
+static int num_forges, num_points;
+static uint8_t private_key[48];
+
+static void load(const char *file, const ecc_fe_curve_t *c)
+{
+    static char line[2048];
+    FILE *f = open_vectors(file);
+    int ours = 0;
+
+    curve = c;
+    num_forges = num_points = 0;
+    memset(&valid, 0, sizeof(valid));
+    while (fgets(line, sizeof(line), f)) {
+        char tag[8], kind[8], a[5][200];
+        int bit;
+        input_t in;
+        memset(&in, 0, sizeof(in));
+        if (!strncmp(line, "CURVE ", 6)) {
+            ours = strncmp(line + 6, "P-384", 5) ? c == &ecc_fe_p256 : c == &ecc_fe_p384;
+        } else if (!ours) {
+            continue;
+        } else if (sscanf(line, "VALID %199s %199s %199s %199s %199s", a[0], a[1], a[2], a[3], a[4]) == 5) {
+            hex_to_bytes(a[0], valid.point, BYTES);
+            hex_to_bytes(a[1], valid.point + BYTES, BYTES);
+            hex_to_bytes(a[2], valid.hash, BYTES);
+            hex_to_bytes(a[3], valid.r, BYTES);
+            hex_to_bytes(a[4], valid.s, BYTES);
+        } else if (sscanf(line, "FORGE %7s %d %199s %199s %199s %199s %199s", kind, &bit, a[0], a[1], a[2], a[3],
+                          a[4]) == 7 && num_forges < MAX_FORGES) {
+            strcpy(in.kind, kind);
+            in.bit = bit;
+            hex_to_bytes(a[0], in.point, BYTES);
+            hex_to_bytes(a[1], in.point + BYTES, BYTES);
+            hex_to_bytes(a[2], in.hash, BYTES);
+            hex_to_bytes(a[3], in.r, BYTES);
+            hex_to_bytes(a[4], in.s, BYTES);
+            forges[num_forges++] = in;
+        } else if (sscanf(line, "%7s %7s %d %199s %199s", tag, kind, &bit, a[0], a[1]) == 5 && !strcmp(tag, "PT") &&
+                   num_points < MAX_POINTS) {
+            strcpy(in.kind, kind);
+            in.bit = bit;
+            hex_to_bytes(a[0], in.point, BYTES);
+            hex_to_bytes(a[1], in.point + BYTES, BYTES);
+            points[num_points++] = in;
+        }
+    }
+    fclose(f);
+    CHECK(num_forges >= 2, "%s: inputs missing", file);
+    for (size_t i = 0; i < BYTES; i++) {
+        private_key[i] = (uint8_t)(7 * i + 3);
+    }
+    private_key[0] &= 0x7F;
+}
+
+// An operation on an attacker's input. OK is what must not happen.
+enum { VERIFY, VALIDATE, ECDH };
+static const char *const op_names[] = { "verify", "validate", "ECDH" };
+
+static int left_output; // an ECDH that was not OK left bytes in its output
+
+static ecc_fe_result_t run(int op, const input_t *in)
+{
+    uint8_t out[48];
+
+    if (op == VERIFY) {
+        return ecc_fe_ecdsa_verify(&ecc, in->point, in->hash, BYTES, in->r, in->s);
+    }
+    if (op == VALIDATE) {
+        return ecc_fe_validate_public_key(&ecc, in->point);
+    }
+    memset(out, 0x5a, sizeof(out));
+    ecc_fe_result_t result = ecc_fe_ecdh(&ecc, private_key, in->point, out);
+    for (size_t i = 0; result != ECC_FE_OK && i < BYTES; i++) {
+        left_output |= out[i] != 0;
+    }
+    return result;
+}
+
+static void start(int word_bits, int stride_bits)
+{
+    fem_init(word_bits, stride_bits);
+    CHECK(ecc_engine_enable(&fe, 1, &ecc) == ECC_FE_OK, "enable");
+    ecc_fe_init(&ecc, &fe, curve);
+}
+
+// The engine as a verification of the good signature left it (stale registers then
+// hold what leads to "valid"), or as a private key operation left it (wiped)
+static void prepare(int wiped)
+{
+    uint8_t own[96];
+
+    fe.fault = 0;
+    CHECK(run(VERIFY, &valid) == ECC_FE_OK, "good signature");
+    if (wiped) {
+        CHECK(ecc_fe_public_key(&ecc, private_key, own) == ECC_FE_OK, "own key");
+    }
+    fem_save();
+}
+
+typedef struct {
+    uint64_t commands, own_source, reads, writes;
+} counts_t;
+
+// Without a fault the input is refused. Returns the number of events in that run.
+static counts_t refused(int op, const input_t *in, const char *what)
+{
+    fem_restore();
+    fe.fault = 0;
+    ecc.have_p = ecc.have_n = 1;
+    fem_stats_clear();
+    const ecc_fe_result_t result = run(op, in);
+    CHECK(result == (op == VERIFY ? ECC_FE_BAD_SIGNATURE : ECC_FE_BAD_PUBLIC_KEY),
+          "P-%d %s %s %d, %s: without a fault: %d", 8 * (int)BYTES, what, in->kind, in->bit, op_names[op], (int)result);
+    const fem_stats_t *stats = fem_stats();
+    counts_t counts = { 0, stats->own_source, stats->data_reads, stats->data_writes };
+    for (int i = 0; i < FEM_OPS; i++) {
+        counts.commands += stats->commands[i];
+    }
+    return counts;
+}
+
+// 1 when the operation reported OK with this fault
+static int inject(int op, const input_t *in, fem_fault_t kind, uint64_t n, uint32_t bit)
+{
+    fem_restore();
+    fe.fault = 0;
+    ecc.have_p = ecc.have_n = 1; // a refusal drops them, which would move the indices
+    fem_fault(kind, n, bit);
+    const ecc_fe_result_t result = run(op, in);
+    fem_fault(FEM_FAULT_NONE, 0, 0);
+    return result == ECC_FE_OK;
+}
+
+typedef struct {
+    unsigned long injections, accepted;
+} tally_t;
+
+// The fault the input was built for, at every place where it can happen
+static void fitted(int op, const input_t *in, int word_bits, tally_t *tally)
+{
+    const counts_t counts = refused(op, in, "input");
+    // the lost commands: the MUL of u1 or u2 (within the first 1000 commands), or
+    // the conversion of b at the start of a key check. The writes of a verification
+    // that matter all come before the point tables, within the first 1500.
+    const int lose = !strcmp(in->kind, "F1") || !strcmp(in->kind, "F2") || !strcmp(in->kind, "Z");
+    const uint64_t all = lose ? counts.commands : counts.writes;
+    const uint64_t limit = !lose ? 1500 : op == VERIFY ? 1000 : 200;
+    const uint64_t places = all < limit ? all : limit;
+
+    for (uint64_t n = 0; n < places; n++) {
+        tally->accepted += inject(op, in, lose ? FEM_FAULT_LOSE : FEM_FAULT_WRITE, n,
+                                  (uint32_t)(in->bit % word_bits));
+        tally->injections++;
+    }
+}
+
+static void report(const char *what, int word_bits, const tally_t *tally)
+{
+    printf("P-%d, %d bit words, %s: %lu faults, %lu accepted\n", 8 * (int)BYTES, word_bits, what,
+           tally->injections, tally->accepted);
+    CHECK(!tally->accepted, "P-%d w%d %s: accepted %lu times", 8 * (int)BYTES, word_bits, what, tally->accepted);
+    fflush(stdout);
+}
+
+static void test_fitted_faults(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    for (int c = 0; c < 2; c++) {
+        const int w = configs[c][0];
+        start(w, configs[c][1]);
+        prepare(0);
+        for (int k = 0; k < num_forges; k++) {
+            if (k && !strcmp(forges[k].kind, forges[k - 1].kind)) {
+                continue; // one input of each kind; they differ in the bit
+            }
+            tally_t tally = { 0, 0 };
+            char what[64];
+            fitted(VERIFY, &forges[k], w, &tally);
+            snprintf(what, sizeof(what), "forged signature %s %d", forges[k].kind, forges[k].bit);
+            report(what, w, &tally);
+        }
+        prepare(1);
+        static const char *const kinds[] = { "Z", "B", "R2", "P" };
+        for (int k = 0; k < 4; k++) {
+            for (int op = VALIDATE; op <= ECDH; op++) {
+                tally_t tally = { 0, 0 };
+                char what[64];
+                left_output = 0;
+                for (int i = 0; i < num_points; i++) {
+                    if (!strcmp(points[i].kind, kinds[k])) {
+                        fitted(op, &points[i], w, &tally);
+                    }
+                }
+                snprintf(what, sizeof(what), "points off the curve %s, %s", kinds[k], op_names[op]);
+                report(what, w, &tally);
+                CHECK(!left_output, "%s: output not cleared", what);
+            }
+        }
+    }
+}
+
+// Every fault of the model at every index of one refused operation
+static void every_fault(int op, const input_t *in, int word_bits, tally_t tally[6])
+{
+    const counts_t counts = refused(op, in, "campaign");
+
+    for (int kind = FEM_FAULT_REPEAT; kind <= FEM_FAULT_WRITE; kind++) {
+        const uint64_t count = kind == FEM_FAULT_REPEAT ? counts.own_source :
+                               kind == FEM_FAULT_READ ? counts.reads :
+                               kind == FEM_FAULT_WRITE ? counts.writes : counts.commands;
+        const int passes = kind == FEM_FAULT_READ || kind == FEM_FAULT_WRITE ? 2 : 1;
+        for (int pass = 0; pass < passes; pass++) {
+            for (uint64_t n = 0; n < count; n++) {
+                uint32_t bit = (uint32_t)(37 * n + 3); // the model takes it modulo the register
+                if (kind == FEM_FAULT_READ) {
+                    bit = pass ? (uint32_t)word_bits - 3 : 0; // bit 0 is the zero flag
+                } else if (kind == FEM_FAULT_WRITE) {
+                    bit = pass ? (uint32_t)(7 * n + 3) % (uint32_t)word_bits : (uint32_t)(in->bit % word_bits);
+                }
+                const int accepted = inject(op, in, (fem_fault_t)kind, n, bit);
+                if (accepted && tally[kind].accepted < 5) {
+                    printf("  ACCEPTED: %s %d, %s, kind %d at %llu, bit %u, hit 0x%08x\n", in->kind, in->bit,
+                           op_names[op], kind, (unsigned long long)n, (unsigned)bit, (unsigned)fem_hit());
+                }
+                tally[kind].accepted += accepted;
+                tally[kind].injections++;
+            }
+        }
+    }
+}
+
+static void print_campaign(const char *what, int word_bits, const tally_t tally[6])
+{
+    static const char *const names[] = { "", "repeat", "lose", "result", "read", "write" };
+    unsigned long injections = 0, accepted = 0;
+
+    for (int kind = FEM_FAULT_REPEAT; kind <= FEM_FAULT_WRITE; kind++) {
+        injections += tally[kind].injections;
+        accepted += tally[kind].accepted;
+        if (tally[kind].accepted) {
+            printf("  %s: %lu accepted of %lu\n", names[kind], tally[kind].accepted, tally[kind].injections);
+        }
+    }
+    printf("P-%d w%d %s: %lu single faults, INVALID ACCEPTED %lu\n", 8 * (int)BYTES, word_bits, what, injections,
+           accepted);
+    CHECK(!accepted, "P-%d w%d %s: accepted %lu times", 8 * (int)BYTES, word_bits, what, accepted);
+    fflush(stdout);
+}
+
+static void campaign(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    for (int c = 0; c < 2; c++) {
+        const int w = configs[c][0];
+        start(w, configs[c][1]);
+        for (int wiped = 0; wiped < 2; wiped++) {
+            prepare(wiped);
+            for (int op = VALIDATE; op <= ECDH; op++) {
+                tally_t tally[6] = { { 0, 0 } };
+                char what[64];
+                left_output = 0;
+                for (int i = 0; i < num_points; i++) {
+                    every_fault(op, &points[i], w, tally);
+                }
+                snprintf(what, sizeof(what), "%d points off the curve, %s%s", num_points, op_names[op],
+                         wiped ? ", wiped engine" : "");
+                print_campaign(what, w, tally);
+                CHECK(!left_output, "%s: output not cleared", what);
+            }
+        }
+        prepare(0);
+        const char *last = "";
+        for (int k = 0; k < num_forges; k++) {
+            // one input of each kind: the others differ only in the bit of the flipped write
+            if (!strcmp(forges[k].kind, last)) {
+                continue;
+            }
+            last = forges[k].kind;
+            tally_t tally[6] = { { 0, 0 } };
+            char what[64];
+            every_fault(VERIFY, &forges[k], w, tally);
+            snprintf(what, sizeof(what), "forged signature %s %d", forges[k].kind, forges[k].bit);
+            print_campaign(what, w, tally);
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    static const ecc_fe_curve_t *const curves[] = { &ecc_fe_p256, &ecc_fe_p384 };
+    const char *which = getenv("ATTACK_CAMPAIGN");
+
+    if (argc < 2) {
+        printf("usage: %s attack-vectors\n", argv[0]);
+        return 2;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (which && strcmp(which, i ? "P-384" : "P-256")) {
+            continue;
+        }
+        load(argv[1], curves[i]);
+        if (which) {
+            campaign();
+        } else {
+            test_fitted_faults();
+        }
+    }
+    return test_report("ecc_fe_attack_test");
+}

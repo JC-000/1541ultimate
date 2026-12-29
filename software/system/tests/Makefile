@@ -20,6 +20,16 @@ output/ecc_fe_test: ecc_fe_test.c field_engine_model.c field_engine_model.h test
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_test.c field_engine_model.c ../ecc_engine.c ../ecc_fe.c ../x25519_fe.c ../field_engine.c -o $@
 
+output/ecc_fe_attack_test: ecc_fe_attack_test.c field_engine_model.c field_engine_model.h test_util.h ../ecc_fe.c ../ecc_fe.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h
+	mkdir -p output
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. ecc_fe_attack_test.c field_engine_model.c ../ecc_engine.c ../ecc_fe.c ../x25519_fe.c ../field_engine.c -o $@
+
+# Inputs chosen to fit a fault: forged signatures and points off the curve
+output/ecc_fe_attack_vectors.txt: gen_ecc_attack_vectors.py ecc_ref.py
+	mkdir -p output
+	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_attack_vectors.py > $@.tmp
+	mv $@.tmp $@
+
 # Random P-256 and P-384 cases, from OpenSSL (python 'cryptography') when installed
 ECC_RANDOM_CASES ?= 500
 output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
@@ -27,13 +37,14 @@ output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_random_vectors.py $(ECC_RANDOM_CASES) > $@.tmp
 	mv $@.tmp $@
 
-test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt
+test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
 	PYTHONDONTWRITEBYTECODE=1 python3 check_ecc_edges.py ecc_fe_vectors.txt ecc_fe_p384_vectors.txt
 	./output/ecc_fe_test ecc_fe_vectors.txt ecc_fe_p384_vectors.txt output/ecc_fe_random_vectors.txt
 	./output/x25519_fe_test x25519_fe_vectors.txt output/x25519_fe_random_vectors.txt
+	./output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt
 
 X25519_RANDOM_CASES ?= 500
 output/x25519_fe_random_vectors.txt: gen_x25519_vectors.py
