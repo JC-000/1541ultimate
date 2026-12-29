@@ -163,6 +163,26 @@ static int ec_ecdh(ecc_key *private_key, ecc_key *public_key, byte *out, word32 
     return ret;
 }
 
+// r and s of a signature that is DER, and only then. The decoder that
+// wc_ecc_sig_to_rs() ends in takes bytes after the SEQUENCE and negative
+// INTEGERs; the strict one the software code uses (DecodeECC_DSA_Sig_Ex) is
+// private to the library. DER has one encoding for a pair of numbers, so what was
+// decoded is encoded again and has to give the signature back, byte for byte.
+static int decode_signature(const byte *sig, word32 siglen, byte *r, word32 *rl, byte *s, word32 *sl)
+{
+    byte again[ECC_MAX_SIG_SIZE];
+    word32 length = sizeof(again);
+    int ret = wc_ecc_sig_to_rs(sig, siglen, r, rl, s, sl);
+
+    if (ret == 0) {
+        ret = wc_ecc_rs_raw_to_sig(r, *rl, s, *sl, again, &length);
+    }
+    if (ret != 0 || length != siglen || XMEMCMP(again, sig, siglen) != 0) {
+        return ASN_ECC_KEY_E;
+    }
+    return 0;
+}
+
 // A DER integer as n bytes, big endian
 static void pad_left(byte *out, word32 n, const byte *number, word32 length)
 {
@@ -188,7 +208,7 @@ static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 ha
         return CRYPTOCB_UNAVAILABLE;
     }
     n = curve->bytes;
-    ret = wc_ecc_sig_to_rs(sig, siglen, rd, &rl, sd, &sl);
+    ret = decode_signature(sig, siglen, rd, &rl, sd, &sl);
     if (ret == 0) {
         ret = export_public(key, q, n);
     }
