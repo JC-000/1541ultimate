@@ -18,7 +18,7 @@ static const char *server_path, *certs;
 
 typedef struct {
     const char *name;
-    const char *root;         // <certs>/<root>.der is the trust anchor
+    const char *root;         // <certs>/<root>.der is the trust anchor; several with commas
     const char *chain, *key;  // of the server
     const char *server_group; // the only group the server takes, or "any"
     int key_share;            // the group of the client's first key share
@@ -70,22 +70,31 @@ static const char *in_certs(const char *name, const char *suffix)
 // those seen since the trust anchor was loaded
 static int fault_at = -1, operation;
 
-static result_t handshake(const hs_t *h)
+static void load_roots(WOLFSSL_CTX *ctx, const hs_t *h)
 {
     static unsigned char root[8192];
+    char names[200];
+
+    snprintf(names, sizeof(names), "%s", h->root);
+    for (char *name = strtok(names, ","); name; name = strtok(NULL, ",")) {
+        FILE *f = fopen(in_certs(name, ".der"), "rb");
+        long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+        if (f) {
+            fclose(f);
+        }
+        CHECK(size > 0, "no root %s", name);
+        CHECK(wolfSSL_CTX_load_verify_buffer(ctx, root, size, WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS,
+              "%s: root %s does not load", h->name, name);
+    }
+}
+
+static result_t handshake(const hs_t *h)
+{
     result_t result;
     int pair[2], status;
     char answer[8] = { 0 };
 
     memset(&result, 0, sizeof(result));
-    FILE *f = fopen(in_certs(h->root, ".der"), "rb");
-    if (!f) {
-        CHECK(0, "no root %s", h->root);
-        return result;
-    }
-    long root_size = (long)fread(root, 1, sizeof(root), f);
-    fclose(f);
-
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
         abort();
     }
@@ -105,8 +114,7 @@ static result_t handshake(const hs_t *h)
     wolfSSL_CTX_SetIORecv(ctx, receive);
     wolfSSL_CTX_SetIOSend(ctx, transmit);
     wolf_ecc_stats_clear();
-    CHECK(wolfSSL_CTX_load_verify_buffer(ctx, root, root_size, WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS,
-          "%s: root does not load", h->name);
+    load_roots(ctx, h);
     result.load = *wolf_ecc_stats();
     wolf_ecc_stats_clear();
     hello_length = 0;
@@ -185,12 +193,15 @@ static void must_succeed(const hs_t *h, const ops_t *want)
     CHECK(s->routed == 0, "%s: %u calls without a device id", h->name, s->routed);
 }
 
-static void must_fail(const hs_t *h, const char *why)
+// 'error' is what wolfSSL_get_error() has to give: a refusal for another reason
+// is no proof of the one the case is about
+static void must_fail(const hs_t *h, int error, const char *why)
 {
     result_t r = handshake(h);
     printf("  %-34s refused: error %d, %u device operations, %u failed\n", h->name, r.error,
            done_by_device(&r.hs), r.hs.failed);
     CHECK(!r.ok, "%s: succeeded although %s", h->name, why);
+    CHECK(r.error == error, "%s: error %d, expected %d", h->name, r.error, error);
 }
 
 static const hs_t case_a = { "x25519, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "any",
@@ -276,62 +287,62 @@ static void bad_handshakes(void)
     hs_t h = case_a;
     h.name = "wrong root";
     h.root = "p384-root";
-    must_fail(&h, "the root is another");
+    must_fail(&h, ASN_NO_SIGNER_E, "the root is another");
 
     h = case_a;
     h.name = "root with the right name, wrong key";
     h.root = "p256-evil-root";
-    must_fail(&h, "the root key is another");
+    must_fail(&h, ASN_NO_SIGNER_E, "the root key is another");
 
     h = case_a;
     h.name = "bad intermediate signature";
     h.chain = "p256-badint-chain";
-    must_fail(&h, "the intermediate is not signed by the root");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the intermediate is not signed by the root");
 
     h = case_a;
     h.name = "bad leaf signature";
     h.chain = "p256-badleaf-chain";
-    must_fail(&h, "the leaf is not signed by the intermediate");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the leaf is not signed by the intermediate");
 
     h = case_a;
     h.name = "leaf signature with a byte after it";
     h.chain = "p256-trail-chain";
-    must_fail(&h, "the signature of the leaf is not DER");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the signature of the leaf is not DER");
 
     h = case_a;
     h.name = "leaf signature with a negative INTEGER";
     h.chain = "p256-neg-chain";
-    must_fail(&h, "the signature of the leaf is not DER");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the signature of the leaf is not DER");
 
     h = case_a;
     h.name = "bad CertificateVerify";
     h.key = "p256-other";
-    must_fail(&h, "the server does not have the key of its certificate");
+    must_fail(&h, VERIFY_SIGN_ERROR, "the server does not have the key of its certificate");
 
     h = case_b;
     h.name = "bad intermediate signature, P-384";
     h.chain = "p384-badint-chain";
-    must_fail(&h, "the intermediate is not signed by the root");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the intermediate is not signed by the root");
 
     h = case_b;
     h.name = "bad leaf signature, P-384";
     h.chain = "p384-badleaf-chain";
-    must_fail(&h, "the leaf is not signed by the intermediate");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the leaf is not signed by the intermediate");
 
     h = case_b;
     h.name = "bad CertificateVerify, P-384";
     h.key = "p384-other";
-    must_fail(&h, "the server does not have the key of its certificate");
+    must_fail(&h, VERIFY_SIGN_ERROR, "the server does not have the key of its certificate");
 
     h = case_a;
     h.name = "wrong host name";
     h.host = "other.example";
-    must_fail(&h, "the certificate is for another host");
+    must_fail(&h, DOMAIN_NAME_MISMATCH, "the certificate is for another host");
 
     h = case_a;
     h.name = "clock 20 years ahead";
     h.clock_ahead = 20L * 365 * 86400;
-    must_fail(&h, "the certificates have expired");
+    must_fail(&h, ASN_AFTER_DATE_E, "the certificates have expired");
 }
 
 // A new root that an old one has cross signed: x-chain is leaf, intermediate,
@@ -368,30 +379,47 @@ static void cross_signed_bad(const char *root)
 {
     hs_t h = { "", root, "x-chain", "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
     char name[80];
-#define REFUSE(label, chain_, why)                                \
+#define REFUSE(label, chain_, error_, why)                        \
     do {                                                          \
         hs_t c = h;                                               \
         snprintf(name, sizeof(name), "%s, %s", label, root);      \
         c.name = name;                                            \
         c.chain = chain_;                                         \
-        must_fail(&c, why);                                       \
+        must_fail(&c, error_, why);                               \
     } while (0)
-    REFUSE("bad x intermediate", "x-badint-chain", "the intermediate is not signed by the new root");
-    REFUSE("bad x leaf", "x-badleaf-chain", "the leaf is not signed by the intermediate");
-    REFUSE("rogue chain", "rogue-chain", "no trusted root signed it");
-    REFUSE("rogue chain plus real", "rogue-mixed-chain", "the leaf is from the rogue intermediate");
-    REFUSE("rogue chain with its root", "rogue-full-chain", "its root is not trusted");
+    REFUSE("bad x intermediate", "x-badint-chain", ASN_SIG_CONFIRM_E, "the intermediate is not signed by the new root");
+    REFUSE("bad x leaf", "x-badleaf-chain", ASN_SIG_CONFIRM_E, "the leaf is not signed by the intermediate");
+    // Chains under a CA that no trusted root signed. Each is refused for that and
+    // nothing else: with its root trusted too the same connection succeeds
+    static const struct { const char *label, *chain; } rogue[] = {
+        { "rogue chain", "rogue-chain" },
+        { "rogue chain plus real", "rogue-mixed-chain" },
+        { "rogue chain with its root", "rogue-full-chain" },
+    };
+    for (int i = 0; i < 3; i++) {
+        hs_t c = h;
+        snprintf(name, sizeof(name), "%s, %s", rogue[i].label, root);
+        c.name = name;
+        c.chain = rogue[i].chain;
+        must_fail(&c, ASN_NO_SIGNER_E, "no trusted root signed it");
+        char both[80];
+        snprintf(both, sizeof(both), "%s,rogue-root", root);
+        snprintf(name, sizeof(name), "%s, %s, control", rogue[i].label, root);
+        c.root = both;
+        result_t r = handshake(&c);
+        CHECK(r.ok, "%s: error %d with the rogue root trusted", name, r.error);
+    }
     h.key = "p256-other";
-    REFUSE("bad x CertificateVerify", "x-chain", "the server does not have the key");
+    REFUSE("bad x CertificateVerify", "x-chain", VERIFY_SIGN_ERROR, "the server does not have the key");
     h.key = "x-leaf";
     h.host = "other.example";
-    REFUSE("wrong x host", "x-chain", "the certificate is for another host");
+    REFUSE("wrong x host", "x-chain", DOMAIN_NAME_MISMATCH, "the certificate is for another host");
     h.host = NULL;
     h.clock_ahead = 30L * 86400;
     h.key = "x-shortleaf";
-    REFUSE("expired x leaf", "x-shortleaf-chain", "the leaf has expired");
+    REFUSE("expired x leaf", "x-shortleaf-chain", ASN_AFTER_DATE_E, "the leaf has expired");
     h.key = "x-undershort";
-    REFUSE("expired x intermediate", "x-shortint-chain", "the intermediate has expired");
+    REFUSE("expired x intermediate", "x-shortint-chain", ASN_AFTER_DATE_E, "the intermediate has expired");
 #undef REFUSE
 }
 
@@ -401,14 +429,14 @@ static void cross_signed_refusals(void)
     cross_signed_bad("xold-root");
     hs_t h = { "bad cross certificate, old root", "xold-root", "x-badcross-chain", "x-leaf", "any",
                WOLFSSL_ECC_X25519, NULL };
-    must_fail(&h, "the cross certificate is not signed by the old root");
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the cross certificate is not signed by the old root");
     h.name = "self signed new root, old root";
     h.chain = "x-selfsigned-chain";
-    must_fail(&h, "the chain ends in a root that is not trusted");
+    must_fail(&h, ASN_NO_SIGNER_E, "the chain ends in a root that is not trusted");
     h.name = "cross signed, unrelated root";
     h.chain = "x-chain";
     h.root = "p256-root";
-    must_fail(&h, "no path leads to the trusted root");
+    must_fail(&h, ASN_NO_SIGNER_E, "no path leads to the trusted root");
 }
 
 // RSA below 2048 bits. 'rsa-root' and RSA 2048 are accepted in good_handshakes().
@@ -418,11 +446,11 @@ static void short_keys(void)
 {
 #ifndef WOLF_GLUE_NO_RSA
     hs_t h = { "RSA 1024 leaf", "rsa-root", "weak-leaf-chain", "weak-leaf", "any", WOLFSSL_ECC_X25519, NULL };
-    must_fail(&h, "the key of the leaf has 1024 bits");
+    must_fail(&h, RSA_KEY_SIZE_E, "the key of the leaf has 1024 bits");
     h.name = "RSA 1024 intermediate";
     h.chain = "weak-int-chain";
     h.key = "weak-under";
-    must_fail(&h, "the key of the intermediate has 1024 bits");
+    must_fail(&h, RSA_KEY_SIZE_E, "the key of the intermediate has 1024 bits");
 #endif
 }
 
@@ -448,7 +476,7 @@ static void clock_unset(void)
     hs_t h = case_a;
     h.name = "clock unset after the load";
     h.clock_unset = 1;
-    must_fail(&h, "no date of the chain has been reached at 0");
+    must_fail(&h, ASN_BEFORE_DATE_E, "no date of the chain has been reached at 0");
 }
 
 // The device with a fault put in front of one of its operations
