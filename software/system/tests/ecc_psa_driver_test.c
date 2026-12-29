@@ -689,6 +689,56 @@ static void test_engine_error(void)
     all_three(&pair, &pub, PSA_SUCCESS, "enabled again");
 }
 
+// What every routed operation must answer in each state of the engine
+static void state(const char *name, psa_status_t expected)
+{
+    psa_key_attributes_t pair = attributes(KEY_PAIR, 256, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH);
+    psa_key_attributes_t pub = attributes(PUBLIC_KEY, 256, PSA_KEY_USAGE_VERIFY_HASH, ECDSA);
+    uint8_t out[128];
+    size_t bits;
+
+    printf("  state: %-40s -> %d\n", name, (int)expected);
+    all_three(&pair, &pub, expected, name);
+    CHECK(import(&pub, s.pub, 65, out, 128, &bits, name) == expected, "%s: import public", name);
+    CHECK(import(&pair, s.d, 32, out, 128, &bits, name) == expected, "%s: import pair", name);
+    CHECK(generate(&pair, out, 32, name) == expected, "%s: generate", name);
+}
+
+static ecc_fe_result_t enable_failing(void)
+{
+    fem_repeat_commands(65536, 1); // the known answer test cannot pass
+    ecc_fe_result_t result = ecc_engine_enable(&fe, 1, &enable_work);
+    fem_repeat_commands(0, 1);
+    return result;
+}
+
+// Once the driver has had an engine, no state of it may end in software
+static void test_states(void)
+{
+    psa_key_attributes_t pair = attributes(KEY_PAIR, 256, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH);
+    uint8_t out[128];
+
+    draws = draws_scripted = 0;
+    fresh_engine(32);
+    state("attached", PSA_SUCCESS);
+    fem_force_status(0xFFFFFFFFu);
+    CHECK(export_key(&pair, s.d, 32, out, 65, "fault") == HARDWARE, "fault");
+    fem_force_status(0);
+    state("faulted", HARDWARE);
+    CHECK(enable_failing() != ECC_FE_OK, "re-enable passed with a bad engine");
+    state("re-enable failed", HARDWARE);
+    CHECK(enable_failing() != ECC_FE_OK, "re-enable passed with a bad engine");
+    state("re-enable failed twice", HARDWARE);
+    CHECK(ecc_engine_enable(&fe, 1, &enable_work) == ECC_FE_OK, "re-enable");
+    state("re-enable succeeded", PSA_SUCCESS);
+    CHECK(ecc_engine_enable(&fe, 0, &enable_work) != ECC_FE_OK, "enabled an absent engine");
+    state("re-enabled as absent", HARDWARE);
+    ecc_psa_driver_attach(NULL);
+    state("taken away", HARDWARE);
+    fresh_engine(32);
+    state("given again", PSA_SUCCESS);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -707,6 +757,7 @@ int main(int argc, char **argv)
         test_generate();
     }
     test_engine_error();
+    test_states();
     for (int i = 0; i < 3; i++) {
         printf("vector lines run (both widths), %s: KEY %lu, PUB %lu, DH %lu, VER %lu\n",
                i == 0 ? "P-256" : i == 1 ? "P-384" : "X25519",
