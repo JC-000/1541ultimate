@@ -436,6 +436,9 @@ static void keys_by_residue(uint8_t keys[3][32])
     }
 }
 
+// The data read in which faulted() also flips the zero flag, none by default
+static uint64_t flipped_read = UINT64_MAX;
+
 // The shared secret of 'd' and 'u' with one fault, from the saved engine state
 static ecc_fe_result_t faulted(const uint8_t *d, const uint8_t *u, fem_fault_t kind, uint64_t n, uint32_t bit,
                                uint8_t *out)
@@ -444,6 +447,7 @@ static ecc_fe_result_t faulted(const uint8_t *d, const uint8_t *u, fem_fault_t k
     fe.fault = 0;
     x25519.have_p = 1;
     fem_fault(kind, n, bit);
+    fem_flip_flag(flipped_read); // after fem_restore(), which would disarm it
     const ecc_fe_result_t result = x25519_fe_shared_secret(&x25519, d, u, out);
     fem_fault(FEM_FAULT_NONE, 0, 0);
     return result;
@@ -500,9 +504,9 @@ static void test_a24_fault_and_flag(void)
                 faulted(keys[i], peer->u, kind, place, bit, out);
                 const uint64_t reads = fem_stats()->data_reads - before + 16; // more when a check passes
                 for (uint64_t n = 0; n < reads; n++) {
-                    fem_flip_flag(n);
+                    flipped_read = n;
                     const ecc_fe_result_t result = faulted(keys[i], peer->u, kind, place, bit, out);
-                    fem_flip_flag(UINT64_MAX);
+                    flipped_read = UINT64_MAX;
                     wrong += result == ECC_FE_OK && (clean != ECC_FE_OK || memcmp(out, good, 32) != 0);
                     faults++;
                 }

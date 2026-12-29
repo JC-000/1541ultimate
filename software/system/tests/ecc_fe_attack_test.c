@@ -150,6 +150,7 @@ static counts_t refused(int op, const input_t *in, const char *what)
 }
 
 static ecc_fe_result_t last_result; // of inject()
+static uint64_t flipped_read = UINT64_MAX; // the data read in which inject() also flips the zero flag
 
 // 1 when the operation reported OK with this fault
 static int inject(int op, const input_t *in, fem_fault_t kind, uint64_t n, uint32_t bit)
@@ -158,6 +159,7 @@ static int inject(int op, const input_t *in, fem_fault_t kind, uint64_t n, uint3
     fe.fault = 0;
     ecc.have_p = ecc.have_n = 1; // a refusal drops them, which would move the indices
     fem_fault(kind, n, bit);
+    fem_flip_flag(flipped_read); // after fem_restore(), which would disarm it
     last_result = run(op, in);
     fem_fault(FEM_FAULT_NONE, 0, 0);
     return last_result == ECC_FE_OK;
@@ -305,9 +307,9 @@ static void test_wrong_products(void)
                     inject(VERIFY, in, FEM_FAULT_LOSE, place[u], 0);
                     const uint64_t reads = fem_stats()->data_reads - before;
                     for (uint64_t n = 0; n < reads; n++) {
-                        fem_flip_flag(n);
+                        flipped_read = n;
                         inject(VERIFY, in, FEM_FAULT_LOSE, place[u], 0);
-                        fem_flip_flag(UINT64_MAX);
+                        flipped_read = UINT64_MAX;
                         const ecc_fe_result_t result = last_result;
                         // BAD_PUBLIC_KEY: the flipped flag was that of the first key check
                         gone_on += result != ECC_FE_ENGINE_ERROR && result != ECC_FE_BAD_PUBLIC_KEY;
