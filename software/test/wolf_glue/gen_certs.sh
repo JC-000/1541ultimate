@@ -173,6 +173,14 @@ $O req -new -key xnew-root.key -subj "/CN=xnew-root" -out other.csr
 $O x509 -req -in other.csr -CA ncold-root.pem -CAkey ncold-root.key -sha256 -days 3650 \
     -set_serial "0x$($O rand -hex 8)" -extfile outside.ext -out xcross-outside.pem 2>/dev/null
 cat x-leaf.pem x-int.pem xcross-outside.pem > x-outside-chain.pem
+# A cross certificate that is not valid yet; "ca" is the way to a start date that
+# every OpenSSL has
+printf '[ca]\ndefault_ca=d\n[d]\ndatabase=ca.db\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\nrand_serial=yes\nunique_subject=no\n[p]\ncommonName=supplied\n' > ca.cnf
+: > ca.db
+$O ca -batch -notext -config ca.cnf -cert xold-root.pem -keyfile xold-root.key -startdate 20900101000000Z \
+    -enddate 20900102000000Z -extfile ca.ext -in other.csr -out xcross-notyet.pem 2>/dev/null
+cat x-leaf.pem x-int.pem xcross-notyet.pem > x-notyetcross-chain.pem
+
 # A certificate with the name and key of the new root, expired after a day, served
 # as the certificate of the server
 { cat ca.ext; echo subjectAltName=DNS:localhost; } > anchorleaf.ext
@@ -207,6 +215,14 @@ while [ $i -lt 50 ]; do
     issue $n-leaf p256 sha256 $n-int leaf.ext localhost
     cat $n-leaf.pem $n-int.pem > $n-chain.pem
     i=$((i + 1))
+done
+
+# Roots whose key is for RSA-PSS only
+for b in 1952 2048; do
+    $O genpkey -algorithm RSA-PSS -pkeyopt rsa_keygen_bits:$b -out pss$b-root.key 2>/dev/null
+    $O req -x509 -new -key pss$b-root.key -sha256 -sigopt rsa_pss_saltlen:32 -days 3650 -subj /CN=pss$b-root \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out pss$b-root.pem
+    $O x509 -in pss$b-root.pem -outform der -out pss$b-root.der
 done
 
 # A root with the serial number 0, as some public roots have

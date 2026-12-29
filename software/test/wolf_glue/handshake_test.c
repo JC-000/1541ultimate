@@ -457,9 +457,10 @@ static void cross_signed_both(void)
         { "good cross, both roots", "x-chain", 0 },
         { "expired cross, both roots", "x-shortcross-chain", 30L * 86400 },
         { "bad cross, both roots", "x-badcross-chain", 0 },
+        { "cross not valid yet, both roots", "x-notyetcross-chain", 0 },
     };
     for (int i = 0; i < 2; i++) {
-        for (int j = 0; j < 3; j++) {
+        for (int j = 0; j < 4; j++) {
             hs_t h = { cross[j].label, roots[i], cross[j].chain, "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
             h.clock_ahead = cross[j].ahead;
             must_succeed(&h, &ops);
@@ -577,7 +578,8 @@ static void root_loading(void)
         { "rsa2048e32-root", 0 },               { "rsa3072-root", 0 },
         { "rsa4096-root", 0 },                  { "rsa1024e-root", RSA_KEY_SIZE_E },
         { "rsa1952-root", RSA_KEY_SIZE_E },     { "rsa2040-root", RSA_KEY_SIZE_E },
-        { "rsa2048e33-root", RSA_KEY_SIZE_E },
+        { "rsa2048e33-root", RSA_KEY_SIZE_E }, { "pss2048-root", 0 },
+        { "pss1952-root", RSA_KEY_SIZE_E },
 #endif
         { "p256-root", 0 },                     { "p384-root", 0 },
         { "noakid-root", 0 },                   { "serial0-root", 0 },
