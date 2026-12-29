@@ -12,12 +12,18 @@
 
 // A generator that returns the next private key of a vector
 static byte next_random[64];
+static int bad_draws; // this many draws give bytes of FF first
 static int rng_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
     (void)devId;
     (void)ctx;
     if (info->algo_type != WC_ALGO_TYPE_RNG || info->rng.sz > sizeof(next_random)) {
         return CRYPTOCB_UNAVAILABLE;
+    }
+    if (bad_draws) {
+        bad_draws--;
+        memset(info->rng.out, 0xFF, info->rng.sz);
+        return 0;
     }
     memcpy(info->rng.out, next_random, info->rng.sz);
     return 0;
@@ -376,6 +382,26 @@ static void device_edges(const char *path)
         CHECK(wc_ecc_make_key_ex(&vector_rng, 32, &none, ECC_SECP256R1) == ECC_PRIV_KEY_E,
               "a key from bytes of %02x", fills[i]);
         wc_ecc_free(&none);
+    }
+
+    // A scalar outside the range is drawn again, eight times at the most
+    static const int bad[] = { 1, 7, 8 };
+    for (int i = 0; i < 3; i++) {
+        ecc_key again;
+        byte d[32];
+        word32 dl = sizeof(d);
+        wc_ecc_init_ex(&again, NULL, WOLF_ECC_DEVID);
+        memset(next_random, 7, sizeof(next_random));
+        bad_draws = bad[i];
+        int ret = wc_ecc_make_key_ex(&vector_rng, 32, &again, ECC_SECP256R1);
+        if (bad[i] < 8) {
+            CHECK(ret == 0 && wc_ecc_export_private_only(&again, d, &dl) == 0 && !memcmp(d, next_random, 32),
+                  "after %d bad draws: %d", bad[i], ret);
+        } else {
+            CHECK(ret == ECC_PRIV_KEY_E, "after %d bad draws: %d", bad[i], ret);
+        }
+        CHECK(bad_draws == 0, "%d of %d bad draws left", bad_draws, bad[i]);
+        wc_ecc_free(&again);
     }
 
     // X25519 keys are stored clamped (RFC 7748 section 5), whatever was drawn

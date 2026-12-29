@@ -477,6 +477,38 @@ static void engine_faults(const hs_t *base, const char *label, int operations)
     engine_healthy_again();
 }
 
+// One engine fault disables the engine. Nothing recovers by itself:
+// wolf_ecc_recover() runs the self test again and registers again
+static void recovery(void)
+{
+    hs_t h = case_a;
+
+    // One wrong status during the first operation, then a healthy engine again
+    fem_force_status(0xFFFFFFFFu);
+    h.name = "handshake with a fault";
+    CHECK(!handshake(&h).ok, "%s: succeeded", h.name);
+    fem_force_status(0);
+    h.name = "after a fault, engine healthy";
+    result_t r = handshake(&h);
+    printf("  %-34s refused: error %d, %u done\n", h.name, r.error, done_by_device(&r.hs));
+    CHECK(!r.ok, "%s: the engine came back by itself", h.name);
+    CHECK(wolf_ecc_recover() == 0, "recover");
+    h.name = "after wolf_ecc_recover()";
+    must_succeed(&h, &ops_a);
+
+    // Recovery with an engine that computes wrong leaves nothing registered
+    fem_stick_bit(0, 0, 1);
+    CHECK(wolf_ecc_recover() == WC_HW_E, "recovered a broken engine");
+    h.name = "after a failed recovery";
+    r = handshake(&h);
+    printf("  %-34s refused: error %d\n", h.name, r.error);
+    CHECK(!r.ok && done_by_device(&r.hs) == 0, "%s: an operation was done", h.name);
+    fem_stick_bit(0, 0, -1);
+    CHECK(wolf_ecc_recover() == 0, "recover after a failed recovery");
+    h.name = "after the second recovery";
+    must_succeed(&h, &ops_a);
+}
+
 static void no_engine(void)
 {
     // Never enabled
@@ -523,6 +555,8 @@ int main(int argc, char **argv)
     alarm(600);
     fem_init(32, 4);
     CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
+    // Nothing to recover before the first registration
+    CHECK(wolf_ecc_recover() != 0, "recovered what was never registered");
     CHECK(wolf_ecc_register(1) == 0, "register");
 
     good_handshakes();
@@ -534,6 +568,7 @@ int main(int argc, char **argv)
     short_keys();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
+    recovery();
     no_engine();
     seed_source();
     must_succeed(&case_b, &ops_b);
