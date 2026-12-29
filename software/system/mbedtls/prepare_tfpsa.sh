@@ -26,16 +26,23 @@ python3 "$SYSTEM/tfpsa_patch/apply.py" insert "$OUT"
 # the failure this guards against is silent: everything builds and runs in software
 python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/core"
 
-# The two files that hold the wrappers must compile without a warning
+# The two files that hold the wrappers must compile without a warning, and what
+# comes out must call the driver
+mkdir "$OUT/checked_objects"
 for option in "" -DU1541_ECC_NO_SOFTWARE_FALLBACK; do
+    objects=
     for source in core/psa_crypto.c core/psa_crypto_driver_wrappers_no_static.c; do
-        ${CC:-cc} -fsyntax-only -std=gnu11 -Wall -Werror -DRUNS_ON_PC $option \
+        object="$OUT/checked_objects/$(basename "$source" .c)$option.o"
+        ${CC:-cc} -c -std=gnu11 -Wall -Werror -DRUNS_ON_PC $option \
             -DMBEDTLS_CONFIG_FILE='"u1541_mbedtls_config.h"' \
             -DTF_PSA_CRYPTO_CONFIG_FILE='"u1541_crypto_config.h"' \
             -I"$SYSTEM" -I"$HERE" -I"$MBED/include" -I"$OUT/include" -I"$OUT/drivers/builtin/include" \
             -I"$OUT/drivers/builtin/src" -I"$OUT/core" -I"$OUT/dispatch" -I"$OUT/extras" \
-            -I"$OUT/platform" -I"$OUT/utilities" "$OUT/$source"
+            -I"$OUT/platform" -I"$OUT/utilities" "$OUT/$source" -o "$object"
+        objects="$objects $(basename "$object")"
     done
+    (cd "$OUT/checked_objects" &&
+        python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" --objects "${NM:-nm}" $objects)
 done
 
 if [ -e "$TARGET" ]; then

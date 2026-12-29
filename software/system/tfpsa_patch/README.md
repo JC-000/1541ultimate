@@ -7,22 +7,39 @@ no run time registration in the library.
     ../mbedtls/fetch_mbedtls.sh <dir>                   # the pinned release
     ../mbedtls/prepare_tfpsa.sh <dir>/mbedtls-4.1.2 <output>
 
-The second script copies TF-PSA-Crypto and then:
+The second script then:
 
-1. `apply.py` checks the SHA-256 of the four generator inputs (`inputs.sha256`)
-   and inserts our code. Nothing is located by line number: each call goes in
+1. `apply.py check` compares the release with `inputs.sha256`: the two version
+   strings, and the SHA-256 of every library file the driver depends on. That is
+   what the generator reads, the generator, and the files whose behaviour the
+   driver or the start-up check copies; the file says why for each.
+2. It copies TF-PSA-Crypto to a new directory beside the output, and `apply.py
+   insert` puts in our code. Nothing is located by line number: each call goes in
    front of an anchor line that must stand exactly once inside the named wrapper
    function.
-2. The library's generator writes `core/psa_crypto_driver_wrappers.h` and
+3. The library's generator writes `core/psa_crypto_driver_wrappers.h` and
    `psa_crypto_driver_wrappers_no_static.c` (python3 with jinja2 and jsonschema).
-3. `check_wrappers.py` checks that each of the five entry points is called once,
+4. `check_wrappers.py` checks that each of the five entry points is called once,
    in its own wrapper function, ahead of the built-in code.
-4. `core/psa_crypto.c` and the `_no_static.c` file are compiled (syntax only,
-   `${CC:-cc} -Wall -Werror`, both settings of the software fallback).
+5. `core/psa_crypto.c` and the `_no_static.c` file are compiled (`${CC:-cc}
+   -Wall -Werror`, both settings of the software fallback), and
+   `check_wrappers.py --objects` checks with `${NM:-nm}` that the objects refer to
+   all five entry points. The text check does not see an `#if`; this does.
+6. The new directory is renamed to the output. A directory that was there is
+   moved to `<output>.old.*` first and is not deleted.
 
-Any failure removes the output directory. The generated wrapper files are C that
-is compiled into the library; no library source is edited by hand. The library's
-context lines that the generated files hold are Apache-2.0 OR GPL-2.0-or-later.
+When a step fails, the new directory is removed and the output is what it was
+before: the previous good tree, or nothing. No library source is edited by hand;
+the generated wrapper files are C that is compiled into the library. The
+library's context lines that the generated files hold are Apache-2.0 OR
+GPL-2.0-or-later.
+
+A firmware build compiles these two files again, with another compiler and its own
+options. It has to run the object check on its own objects:
+
+    check_wrappers.py --objects <target nm> psa_crypto.o psa_crypto_driver_wrappers_no_static.o
+
+No firmware makefile builds the library yet.
 
 What is inserted:
 
@@ -33,11 +50,28 @@ What is inserted:
 
 ## On a library update
 
-`apply.py` refuses the new release by the hashes. Read what changed in the four
-files, compare the wrapper functions, then put the new hashes into
-`inputs.sha256`. A missing or repeated anchor, a call that does not end up in its
-function, or a warning in the wrappers still stops the script.
-`../tests/psa/patch_check.sh <mbedtls directory>` tests these refusals.
+`apply.py` refuses any other release: by its version strings, and by the hashes.
+Before the pins in `inputs.sha256` are changed, somebody has to:
+
+1. read the ChangeLog, and the differences of every file listed there;
+2. for a change in `psa_crypto_ecp.c`, `ecp.c`, `ecdsa.c` or `psa_crypto.c`,
+   decide whether `../ecc_psa_driver.c` still answers as the library does;
+3. for a change in `pk.c`, `pk_wrap.c` or the TLS files, check that certificates
+   and handshake signatures still reach `psa_verify_hash()` as
+   `../ecc_psa_wiring.c` assumes;
+4. compare the wrapper functions of the new templates with the inserted text;
+5. look for new or renamed source files of elliptic curve code (`run.sh` counts a
+   fixed list);
+6. run `make -C ../tests psa-lib-test MBEDTLS=<dir>`, which is mandatory on every
+   update: a release can change the verify path so that only this test notices.
+   Also `psa-test`, `psa-tsan` and `patch_check.sh`.
+
+A missing or repeated anchor, a call that does not end up in its function, a
+warning in the wrappers or an entry point that the objects do not refer to still
+stops the script with new pins. 4.3.0 was tried by review: it needs two small
+edits, the `driverlist.json` anchor in `apply.py` (the list's layout changed) and
+one more include directory in the compile step of `prepare_tfpsa.sh`.
+`../tests/psa/patch_check.sh <mbedtls directory>` tests the refusals.
 
 ## Build configuration
 

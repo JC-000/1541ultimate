@@ -4,9 +4,16 @@ called exactly once, inside its own wrapper function, in the branch for keys in
 local storage and ahead of the built-in code, and its status is looked at.
 
     check_wrappers.py <core directory of the generated TF-PSA-Crypto>
+
+The text says nothing about what the compiler keeps (#if). So the compiled
+psa_crypto.o and psa_crypto_driver_wrappers_no_static.o must between them refer
+to every entry point, on every build of the library:
+
+    check_wrappers.py --objects <nm of the compiler> <object>...
 """
 import os
 import re
+import subprocess
 import sys
 
 FILES = ['psa_crypto_driver_wrappers.h', 'psa_crypto_driver_wrappers_no_static.c']
@@ -73,10 +80,21 @@ def problems(core):
     return wrong
 
 
+def unreferenced(nm, objects):
+    listing = subprocess.run([nm, '-u'] + objects, check=True, capture_output=True, text=True).stdout
+    # some object formats put an underscore in front of a C name
+    names = {line.split()[-1].lstrip('_') for line in listing.splitlines() if line.strip()}
+    return ['u1541_ecc_transparent_%s is not referenced by the compiled wrappers' % entry
+            for entry in ENTRIES if 'u1541_ecc_transparent_%s' % entry not in names]
+
+
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) >= 4 and sys.argv[1] == '--objects':
+        wrong = unreferenced(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) == 2:
+        wrong = problems(sys.argv[1])
+    else:
         sys.exit(__doc__)
-    wrong = problems(sys.argv[1])
     for line in wrong:
         print('check_wrappers.py: ' + line, file=sys.stderr)
     sys.exit(1 if wrong else 0)
