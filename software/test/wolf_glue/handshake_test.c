@@ -472,8 +472,7 @@ static void rsa_keys(void)
         snprintf(root, sizeof(root), "rsa-root");
         snprintf(chain, sizeof(chain), "%s-leaf-chain", k);
         snprintf(key, sizeof(key), "%s-leaf", k);
-        // A short modulus in the leaf is refused by the library itself
-        must_fail(&h, i < 3 ? RSA_KEY_SIZE_E : ASN_SIG_CONFIRM_E, "the key of the leaf is not allowed");
+        must_fail(&h, RSA_KEY_SIZE_E, "the key of the leaf is not allowed");
         snprintf(name, sizeof(name), "%s intermediate", k);
         snprintf(chain, sizeof(chain), "%s-int-chain", k);
         snprintf(key, sizeof(key), "%s-under", k);

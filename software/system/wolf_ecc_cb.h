@@ -11,6 +11,11 @@
  * operation that this device does not take, or that no device takes, fails with
  * NO_VALID_DEVID.
  *
+ * RSA is done in software, but the device sees every RSA key first and refuses one
+ * that has less than 2048 bits in its modulus, or a public exponent that is even,
+ * below 3 or longer than 32 bits. This holds for the keys of the leaf, of the
+ * intermediates and of the trust anchors.
+ *
  * All calls, wolfSSL's included, are made by one task. field_engine_lock() is
  * still empty.
  */

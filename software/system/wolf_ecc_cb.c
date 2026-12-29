@@ -10,6 +10,10 @@
 #include <wolfssl/wolfcrypt/curve25519.h>
 #include "ecc_engine.h"
 #include "x25519_fe.h"
+#ifndef NO_RSA
+#include <wolfssl/wolfcrypt/rsa.h>
+#include <wolfssl/error-ssl.h>
+#endif
 
 #if !defined(WOLF_CRYPTO_CB_ONLY_ECC) || !defined(WOLF_CRYPTO_CB_ONLY_CURVE25519)
 #error "with software ECC a failure of this device would be hidden by a fallback"
@@ -305,6 +309,17 @@ static int x_shared(curve25519_key *private_key, curve25519_key *public_key, byt
     return ret;
 }
 
+#ifndef NO_RSA
+// The rule of wolf_ecc_cb.h. The library's own minimum is on the DER length of a
+// CA key, which a long exponent fills up, and it does not bound the exponent
+static int rsa_key_allowed(RsaKey *key)
+{
+    int e = mp_count_bits(&key->e);
+
+    return mp_count_bits(&key->n) >= WOLFSSL_MIN_RSA_BITS && e >= 2 && e <= 32 && mp_isodd(&key->e);
+}
+#endif
+
 int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
     (void)devId;
@@ -326,8 +341,18 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
     case WC_PK_TYPE_CURVE25519:
         return x_shared(info->pk.curve25519.private_key, info->pk.curve25519.public_key,
                         info->pk.curve25519.out, info->pk.curve25519.outlen, info->pk.curve25519.endian);
+#ifndef NO_RSA
+    case WC_PK_TYPE_RSA:
+        // Every RSA operation of the library comes by here before the software
+        // does it. A key that is not allowed gets no further
+        if (!rsa_key_allowed(info->pk.rsa.key)) {
+            stats.failed++;
+            return RSA_KEY_SIZE_E;
+        }
+        return CRYPTOCB_UNAVAILABLE;
+#endif
     default:
-        return CRYPTOCB_UNAVAILABLE; // RSA, ML-KEM, ML-DSA: software
+        return CRYPTOCB_UNAVAILABLE; // ML-KEM, ML-DSA: software
     }
 }
 

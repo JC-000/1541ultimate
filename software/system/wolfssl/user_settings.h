@@ -78,7 +78,9 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 #define WOLF_CRYPTO_CB_ONLY_CURVE25519
 
 /* public key algorithms */
-/* shortest keys taken from a certificate; the library's own are 1024 and 224 */
+/* Shortest keys taken from a certificate; the library's own are 1024 and 224. For
+ * the RSA keys of a CA the library compares the DER length of the key, not the
+ * modulus: the rule for RSA keys is enforced by wolf_ecc_cb.c. */
 #define WOLFSSL_MIN_RSA_BITS 2048
 #define WOLFSSL_MIN_ECC_BITS 256
 #define HAVE_ECC
