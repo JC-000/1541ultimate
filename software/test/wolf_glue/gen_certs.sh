@@ -1,0 +1,74 @@
+#!/bin/sh
+# Throw-away CAs and server chains for handshake_test. usage: gen_certs.sh <directory>
+set -e
+mkdir -p "$1"
+cd "$1"
+O=${OPENSSL:-openssl}
+
+key() {
+    case $1 in
+        p256) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$2" ;;
+        p384) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$2" ;;
+        rsa2048) $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$2" 2>/dev/null ;;
+    esac
+}
+
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n' > ca.ext
+printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\nauthorityKeyIdentifier=keyid\n' > leaf.ext
+
+root() { # name alg digest [extra req options]
+    N=$1; A=$2; H=$3; shift 3
+    key "$A" "$N.key"
+    $O req -x509 -new -key "$N.key" -"$H" -days 3650 -subj "/CN=${SUBJECT:-$N}" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign "$@" -out "$N.pem"
+    $O x509 -in "$N.pem" -outform der -out "$N.der"
+}
+
+issue() { # name alg digest issuer extfile subject
+    key "$2" "$1.key"
+    $O req -new -key "$1.key" -subj "/CN=$6" -out "$1.csr"
+    $O x509 -req -in "$1.csr" -CA "$4.pem" -CAkey "$4.key" -"$3" -days 3650 -set_serial "0x$($O rand -hex 8)" \
+        -extfile "$5" -out "$1.pem" 2>/dev/null
+}
+
+chain() { # name rootalg intalg leafalg digest
+    root "$1-root" "$2" "$5"
+    issue "$1-int" "$3" "$5" "$1-root" ca.ext "$1-int"
+    issue "$1-leaf" "$4" "$5" "$1-int" leaf.ext localhost
+    cat "$1-leaf.pem" "$1-int.pem" > "$1-chain.pem"
+}
+
+# The last byte of a certificate belongs to its signature
+spoil() { # in out
+    $O x509 -in "$1" -outform der -out spoil.der
+    n=$(($(wc -c < spoil.der) - 1))
+    last=$(tail -c 1 spoil.der | od -An -tu1 | tr -d ' ')
+    { head -c "$n" spoil.der; printf "\\$(printf '%03o' $((last ^ 1)))"; } > spoilt.der
+    $O x509 -inform der -in spoilt.der -out "$2"
+}
+
+chain p256 p256 p256 p256 sha256
+chain p384 p384 p384 p384 sha384
+chain mixed p384 p384 p256 sha384
+chain rsa rsa2048 rsa2048 rsa2048 sha256
+
+for c in p256 p384; do
+    spoil $c-int.pem $c-badint.pem
+    spoil $c-leaf.pem $c-badleaf.pem
+    cat $c-leaf.pem $c-badint.pem > $c-badint-chain.pem
+    cat $c-badleaf.pem $c-int.pem > $c-badleaf-chain.pem
+    key $c $c-other.key
+done
+
+# The same subject as p256-root, another key
+SUBJECT=p256-root
+root p256-evil-root p256 sha256
+SUBJECT=
+
+# A root without an authority key id
+root noakid-root p256 sha256 -addext authorityKeyIdentifier=none
+issue noakid-int p256 sha256 noakid-root ca.ext noakid-int
+issue noakid-leaf p256 sha256 noakid-int leaf.ext localhost
+cat noakid-leaf.pem noakid-int.pem > noakid-chain.pem
+
+touch done

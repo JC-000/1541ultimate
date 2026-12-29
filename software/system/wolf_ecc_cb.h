@@ -1,0 +1,64 @@
+/*
+ * wolf_ecc_cb.h
+ *
+ * wolfCrypt crypto callback device for the field engine (ecc_fe.h, x25519_fe.h):
+ * P-256 and P-384 key generation, ECDH and ECDSA verification, X25519 key
+ * generation and shared secret. There is no ECDSA signing: the client has no
+ * certificate of its own.
+ *
+ * Every failure of the engine code is an error of the wolfCrypt call. The build
+ * has no software ECC (user_settings.h), so there is nothing to fall back to: an
+ * operation that this device does not take, or that no device takes, fails with
+ * NO_VALID_DEVID.
+ *
+ * All calls, wolfSSL's included, are made by one task. field_engine_lock() is
+ * still empty.
+ */
+#ifndef WOLF_ECC_CB_H
+#define WOLF_ECC_CB_H
+
+#include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/ssl.h>
+#include <wolfssl/wolfcrypt/cryptocb.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define WOLF_ECC_DEVID 0x1541
+
+enum { WOLF_ECC_P256, WOLF_ECC_P384, WOLF_ECC_CURVES };
+
+// Operations that the engine completed. A signature that was checked and found
+// wrong counts as completed.
+typedef struct {
+    uint32_t ec_keygen[WOLF_ECC_CURVES];
+    uint32_t ecdh[WOLF_ECC_CURVES];
+    uint32_t verify[WOLF_ECC_CURVES];
+    uint32_t x25519_keygen;
+    uint32_t x25519_shared;
+    uint32_t failed; // operations taken by this device that returned an error
+    uint32_t routed; // calls made without a device id that were sent here
+} wolf_ecc_stats_t;
+
+// Enables the engine (known answer test) and registers the device. Call after
+// wolfSSL_Init(). 'available' as for ecc_engine_enable(). Returns 0, or an error:
+// then nothing is registered and no curve operation can succeed. May be called
+// again, to set the engine up anew after a fault.
+int wolf_ecc_register(int available);
+void wolf_ecc_unregister(void);
+
+// Device id, TLS 1.3 cipher suite order (ChaCha20 first) and groups of a context
+int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
+
+const wolf_ecc_stats_t *wolf_ecc_stats(void);
+void wolf_ecc_stats_clear(void);
+
+// The device function, for a test that puts itself in front of it
+int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

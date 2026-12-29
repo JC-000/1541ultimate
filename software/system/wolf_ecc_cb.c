@@ -1,0 +1,386 @@
+/*
+ * wolf_ecc_cb.c
+ *
+ * See wolf_ecc_cb.h.
+ */
+#include <string.h>
+#include "wolf_ecc_cb.h"
+#include <wolfssl/wolfcrypt/error-crypt.h>
+#include <wolfssl/wolfcrypt/ecc.h>
+#include <wolfssl/wolfcrypt/curve25519.h>
+#include "ecc_engine.h"
+#include "x25519_fe.h"
+
+#if !defined(WOLF_CRYPTO_CB_ONLY_ECC) || !defined(WOLF_CRYPTO_CB_ONLY_CURVE25519)
+#error "with software ECC a failure of this device would be hidden by a fallback"
+#endif
+
+static field_engine_t engine;
+static wolf_ecc_stats_t stats;
+
+// CRYPTOCB_UNAVAILABLE is only for what this device does not implement. An engine
+// that is missing or disabled is a failure like any other.
+static int result_of(ecc_fe_result_t r)
+{
+    switch (r) {
+    case ECC_FE_OK:              return 0;
+    case ECC_FE_BAD_PUBLIC_KEY:  return ECC_BAD_ARG_E;
+    case ECC_FE_BAD_PRIVATE_KEY: return ECC_PRIV_KEY_E;
+    default:                     return WC_HW_E;
+    }
+}
+
+static const ecc_fe_curve_t *curve_of_id(int id, int *index)
+{
+    if (id == ECC_SECP256R1) {
+        *index = WOLF_ECC_P256;
+        return &ecc_fe_p256;
+    }
+    if (id == ECC_SECP384R1) {
+        *index = WOLF_ECC_P384;
+        return &ecc_fe_p384;
+    }
+    return NULL;
+}
+
+static const ecc_fe_curve_t *curve_of_key(const ecc_key *key, int *index)
+{
+    return (key && key->dp) ? curve_of_id(key->dp->id, index) : NULL;
+}
+
+// The working memory of one operation, about 5 KB, from the heap
+static ecc_fe_t *context_new(const ecc_fe_curve_t *curve)
+{
+    ecc_fe_t *ecc = (ecc_fe_t *)XMALLOC(sizeof(ecc_fe_t), NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (ecc) {
+        ecc_fe_init(ecc, &engine, curve);
+    }
+    return ecc;
+}
+
+static void context_free(ecc_fe_t *ecc)
+{
+    XFREE(ecc, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+}
+
+// X || Y, curve->bytes each
+static int export_public(ecc_key *key, byte *out, word32 n)
+{
+    word32 xl = n, yl = n;
+    int ret = wc_ecc_export_public_raw(key, out, &xl, out + n, &yl);
+    if (ret == 0 && (xl != n || yl != n)) {
+        ret = ECC_BAD_ARG_E;
+    }
+    return ret;
+}
+
+static int ec_keygen(WC_RNG *rng, ecc_key *key, int size, int curve_id)
+{
+    byte d[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc;
+    ecc_fe_result_t r = ECC_FE_BAD_PRIVATE_KEY;
+    int index, ret = 0;
+
+    if (curve_id <= 0) {
+        curve_id = (size == 48) ? ECC_SECP384R1 : (size == 32) ? ECC_SECP256R1 : 0;
+    }
+    curve = curve_of_id(curve_id, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    ecc = context_new(curve);
+    if (!ecc) {
+        stats.failed++;
+        return MEMORY_E;
+    }
+    // A scalar outside 1 .. n-1 is drawn again
+    for (int tries = 0; tries < 8 && r == ECC_FE_BAD_PRIVATE_KEY && ret == 0; tries++) {
+        ret = wc_RNG_GenerateBlock(rng, d, curve->bytes);
+        if (ret == 0) {
+            r = ecc_fe_public_key(ecc, d, q);
+        }
+    }
+    if (ret == 0) {
+        ret = result_of(r);
+    }
+    if (ret == 0) {
+        ret = wc_ecc_import_unsigned(key, q, q + curve->bytes, d, curve_id);
+    }
+    wc_ForceZero(d, sizeof(d));
+    context_free(ecc);
+    if (ret == 0) {
+        stats.ec_keygen[index]++;
+    } else {
+        stats.failed++;
+    }
+    return ret;
+}
+
+static int ec_ecdh(ecc_key *private_key, ecc_key *public_key, byte *out, word32 *outlen)
+{
+    byte d[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc;
+    word32 n, length;
+    int index, peer_index, ret = 0;
+
+    curve = curve_of_key(private_key, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    n = curve->bytes;
+    if (curve_of_key(public_key, &peer_index) != curve) {
+        ret = ECC_BAD_ARG_E;
+    } else if (!out || !outlen || *outlen < n) {
+        ret = BUFFER_E;
+    }
+    ecc = (ret == 0) ? context_new(curve) : NULL;
+    if (ret == 0 && !ecc) {
+        ret = MEMORY_E;
+    }
+    if (ret == 0) {
+        length = n;
+        ret = wc_ecc_export_private_only(private_key, d, &length);
+        if (ret == 0 && length != n) {
+            ret = ECC_PRIV_KEY_E;
+        }
+    }
+    if (ret == 0) {
+        ret = export_public(public_key, q, n);
+    }
+    if (ret == 0) {
+        ret = result_of(ecc_fe_ecdh(ecc, d, q, out));
+    }
+    wc_ForceZero(d, sizeof(d));
+    context_free(ecc);
+    if (ret == 0) {
+        *outlen = n;
+        stats.ecdh[index]++;
+    } else {
+        stats.failed++;
+    }
+    return ret;
+}
+
+// A DER integer as n bytes, big endian
+static void pad_left(byte *out, word32 n, const byte *number, word32 length)
+{
+    XMEMSET(out, 0, n - length);
+    XMEMCPY(out + n - length, number, length);
+}
+
+// *res is 1 only after the engine code has accepted the signature
+static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 hashlen,
+                     int *res, ecc_key *key)
+{
+    byte r[ECC_FE_MAX_BYTES], s[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    byte rd[ECC_FE_MAX_BYTES + 1], sd[ECC_FE_MAX_BYTES + 1];
+    word32 rl = sizeof(rd), sl = sizeof(sd), n;
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc = NULL;
+    ecc_fe_result_t v = ECC_FE_BAD_SIGNATURE;
+    int index, ret;
+
+    *res = 0;
+    curve = curve_of_key(key, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    n = curve->bytes;
+    ret = wc_ecc_sig_to_rs(sig, siglen, rd, &rl, sd, &sl);
+    if (ret == 0) {
+        ret = export_public(key, q, n);
+    }
+    // r or s longer than the group order: the signature is wrong
+    if (ret == 0 && rl <= n && sl <= n) {
+        pad_left(r, n, rd, rl);
+        pad_left(s, n, sd, sl);
+        ecc = context_new(curve);
+        if (!ecc) {
+            ret = MEMORY_E;
+        } else {
+            v = ecc_fe_ecdsa_verify(ecc, q, hash, hashlen, r, s);
+            if (v != ECC_FE_BAD_SIGNATURE) {
+                ret = result_of(v);
+            }
+        }
+    }
+    context_free(ecc);
+    if (ret != 0) {
+        stats.failed++;
+        return ret;
+    }
+    if (v == ECC_FE_OK) {
+        *res = 1;
+    }
+    stats.verify[index]++;
+    return 0;
+}
+
+// wolfCrypt stores, and expects, the clamped scalar (RFC 7748 section 5)
+static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
+{
+    byte k[X25519_FE_BYTES], u[X25519_FE_BYTES];
+    x25519_fe_t x25519;
+    int ret;
+
+    if (size != X25519_FE_BYTES) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    x25519_fe_init(&x25519, &engine);
+    ret = wc_RNG_GenerateBlock(rng, k, sizeof(k));
+    if (ret == 0) {
+        k[0] &= 248;
+        k[31] &= 127;
+        k[31] |= 64;
+        ret = result_of(x25519_fe_public_key(&x25519, k, u));
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_import_private_raw_ex(k, sizeof(k), u, sizeof(u), key, EC25519_LITTLE_ENDIAN);
+    }
+    wc_ForceZero(k, sizeof(k));
+    if (ret == 0) {
+        stats.x25519_keygen++;
+    } else {
+        stats.failed++;
+    }
+    return ret;
+}
+
+static int x_shared(curve25519_key *private_key, curve25519_key *public_key, byte *out, word32 *outlen,
+                    int endian)
+{
+    byte k[X25519_FE_BYTES], u[X25519_FE_BYTES], shared[X25519_FE_BYTES];
+    word32 kl = sizeof(k), ul = sizeof(u);
+    x25519_fe_t x25519;
+    int ret = 0;
+
+    x25519_fe_init(&x25519, &engine);
+    if (!out || !outlen || *outlen < X25519_FE_BYTES) {
+        ret = BUFFER_E;
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_export_private_raw_ex(private_key, k, &kl, EC25519_LITTLE_ENDIAN);
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_export_public_ex(public_key, u, &ul, EC25519_LITTLE_ENDIAN);
+    }
+    if (ret == 0) {
+        ret = result_of(x25519_fe_shared_secret(&x25519, k, u, shared)); // refuses all zero
+    }
+    if (ret == 0) {
+        for (int i = 0; i < X25519_FE_BYTES; i++) {
+            out[i] = shared[(endian == EC25519_BIG_ENDIAN) ? X25519_FE_BYTES - 1 - i : i];
+        }
+        *outlen = X25519_FE_BYTES;
+    }
+    wc_ForceZero(k, sizeof(k));
+    wc_ForceZero(shared, sizeof(shared));
+    if (ret == 0) {
+        stats.x25519_shared++;
+    } else {
+        stats.failed++;
+    }
+    return ret;
+}
+
+int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    (void)devId;
+    (void)ctx;
+    if (info->algo_type != WC_ALGO_TYPE_PK) {
+        return CRYPTOCB_UNAVAILABLE; // hashes, ciphers and the RNG stay in software
+    }
+    switch (info->pk.type) {
+    case WC_PK_TYPE_EC_KEYGEN:
+        return ec_keygen(info->pk.eckg.rng, info->pk.eckg.key, info->pk.eckg.size, info->pk.eckg.curveId);
+    case WC_PK_TYPE_ECDH:
+        return ec_ecdh(info->pk.ecdh.private_key, info->pk.ecdh.public_key, info->pk.ecdh.out,
+                       info->pk.ecdh.outlen);
+    case WC_PK_TYPE_ECDSA_VERIFY:
+        return ec_verify(info->pk.eccverify.sig, info->pk.eccverify.siglen, info->pk.eccverify.hash,
+                         info->pk.eccverify.hashlen, info->pk.eccverify.res, info->pk.eccverify.key);
+    case WC_PK_TYPE_CURVE25519_KEYGEN:
+        return x_keygen(info->pk.curve25519kg.rng, info->pk.curve25519kg.key, info->pk.curve25519kg.size);
+    case WC_PK_TYPE_CURVE25519:
+        return x_shared(info->pk.curve25519.private_key, info->pk.curve25519.public_key,
+                        info->pk.curve25519.out, info->pk.curve25519.outlen, info->pk.curve25519.endian);
+    default:
+        return CRYPTOCB_UNAVAILABLE; // RSA, ML-KEM, ML-DSA: software
+    }
+}
+
+#ifdef WOLF_CRYPTO_CB_FIND
+// Some calls in the library carry no device id. Public key operations among them
+// are sent here too.
+static int find_device(int devId, int algoType)
+{
+    if (devId == INVALID_DEVID && algoType == WC_ALGO_TYPE_PK) {
+        stats.routed++;
+        return WOLF_ECC_DEVID;
+    }
+    return devId;
+}
+#endif
+
+int wolf_ecc_register(int available)
+{
+    ecc_fe_t *work = (ecc_fe_t *)XMALLOC(sizeof(ecc_fe_t), NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    ecc_fe_result_t r;
+
+    wolf_ecc_unregister();
+    if (!work) {
+        return MEMORY_E;
+    }
+    r = ecc_engine_enable(&engine, available, work);
+    context_free(work);
+    if (r != ECC_FE_OK) {
+        return WC_HW_E;
+    }
+    int ret = wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, wolf_ecc_cb, NULL);
+#ifdef WOLF_CRYPTO_CB_FIND
+    if (ret == 0) {
+        wc_CryptoCb_SetDeviceFindCb(find_device);
+    }
+#endif
+    return ret;
+}
+
+void wolf_ecc_unregister(void)
+{
+#ifdef WOLF_CRYPTO_CB_FIND
+    wc_CryptoCb_SetDeviceFindCb(NULL);
+#endif
+    wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+}
+
+int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
+{
+    static const int groups[] = {
+#ifndef WOLF_GLUE_NO_PQ
+        WOLFSSL_X25519MLKEM768,
+#endif
+        WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1
+    };
+    int list[sizeof(groups) / sizeof(groups[0])];
+
+    memcpy(list, groups, sizeof(groups));
+    if (wolfSSL_CTX_SetDevId(ctx, WOLF_ECC_DEVID) != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_cipher_list(ctx, "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:"
+                                         "TLS13-AES256-GCM-SHA384") != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_groups(ctx, list, (int)(sizeof(list) / sizeof(list[0]))) != WOLFSSL_SUCCESS) {
+        return BAD_FUNC_ARG;
+    }
+    return 0;
+}
+
+const wolf_ecc_stats_t *wolf_ecc_stats(void)
+{
+    return &stats;
+}
+
+void wolf_ecc_stats_clear(void)
+{
+    memset(&stats, 0, sizeof(stats));
+}

@@ -1,0 +1,83 @@
+#
+# Host build of the wolfSSL client for the rvlite CPU: the shipping configuration
+# (software/system/wolfssl/user_settings.h), the field engine device and the seed
+# source, against the model of the engine.
+#
+#   make test                 fetch the pinned wolfSSL, build, run
+#   make test WOLFSSL_DIR=... use sources that are there already (checked)
+#
+PATH_SW  = ../../../../software
+GLUE     = $(PATH_SW)/system
+TEST     = $(PATH_SW)/test/wolf_glue
+ECCTEST  = $(GLUE)/tests
+OUTPUT   = output
+RESULT   = result
+WOLFSSL_DIR ?= $(OUTPUT)/wolfssl
+
+CC      = cc
+# Without the alignment check: the 64 bit GHASH of the library (aes.c, host code
+# only) reads words on a 4 byte boundary
+SAN     ?= -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all
+CFLAGS  = -std=gnu99 -g -O1 $(SAN) $(EXTRA)
+WARN    = -Wall -Wextra -Werror
+CLIENT_INC = -DWOLFSSL_USER_SETTINGS -DRUNS_ON_PC -I$(GLUE)/wolfssl -I$(WOLFSSL_DIR) -I$(GLUE) -I$(ECCTEST) -I$(TEST)
+SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
+
+OURS = wolf_ecc_cb wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
+HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
+
+.PHONY: all test clean fetch nosoftecc
+
+all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
+
+fetch:
+	sh ./fetch_wolfssl.sh $(WOLFSSL_DIR)
+
+# The library: every source file, the configuration decides what is in it
+define BUILD_LIB
+	mkdir -p $(OUTPUT)/$(1)
+	for f in $(addprefix $(WOLFSSL_DIR)/src/,ssl.c internal.c tls.c tls13.c keys.c wolfio.c) \
+	    $$(ls $(WOLFSSL_DIR)/wolfcrypt/src/*.c | grep -vE '/(misc|evp|evp_pk|sp_x86_64|sp_arm[^/]*|sp_riscv64|sp_cortexm|sp_dsp32|sp_sm2[^/]*|sp_c64)\.c$$'); do \
+	    $(CC) $(CFLAGS) -w $(2) -c $$f -o $(OUTPUT)/$(1)/$$(basename $$f .c).o || exit 1; \
+	done
+	ar rcs $@ $(OUTPUT)/$(1)/*.o
+endef
+
+$(OUTPUT)/libclient.a: $(GLUE)/wolfssl/user_settings.h | fetch
+	$(call BUILD_LIB,client,$(CLIENT_INC))
+
+$(OUTPUT)/libserver.a: $(GLUE)/wolfssl/user_settings.h $(TEST)/server/user_settings.h | fetch
+	$(call BUILD_LIB,server,$(SERVER_INC))
+
+$(OUTPUT)/%.o: $(GLUE)/%.c $(HDRS) | fetch
+	@mkdir -p $(OUTPUT)
+	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) -c $< -o $@
+
+$(OUTPUT)/field_engine_model.o: $(ECCTEST)/field_engine_model.c $(ECCTEST)/field_engine_model.h
+	@mkdir -p $(OUTPUT)
+	$(CC) $(CFLAGS) $(WARN) -c $< -o $@
+
+OBJS = $(addprefix $(OUTPUT)/,$(addsuffix .o,$(OURS))) $(OUTPUT)/field_engine_model.o
+
+$(RESULT)/%_test: $(TEST)/%_test.c $(OBJS) $(OUTPUT)/libclient.a $(HDRS)
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) $< $(OBJS) $(OUTPUT)/libclient.a -o $@
+
+$(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) $(WARN) $(SERVER_INC) $< $(OUTPUT)/libserver.a -o $@
+
+$(OUTPUT)/certs/done: $(TEST)/gen_certs.sh
+	sh $(TEST)/gen_certs.sh $(OUTPUT)/certs
+
+# No software ECC or X25519 in the client binary: nothing there could have run it
+nosoftecc: $(RESULT)/handshake_test
+	@if nm $(RESULT)/handshake_test | grep -E ' [tT] _?(sp_ecc_|sp_256_|sp_384_|ecc_projective|ecc_map|fe_mul|fe_init|curve25519$$|curve25519_blind|wc_ecc_mulmod)'; then \
+	    echo "software ECC is linked into the client"; exit 1; else echo "nm: no software ECC or X25519 in the client"; fi
+
+test: all nosoftecc
+	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
+	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
+
+clean:
+	rm -rf $(OUTPUT) $(RESULT)

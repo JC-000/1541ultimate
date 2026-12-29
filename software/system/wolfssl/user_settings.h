@@ -1,0 +1,163 @@
+/*
+ * user_settings.h
+ *
+ * wolfSSL 5.9.6 configuration of the TLS client that runs on the rvlite CPU.
+ * Build the library with -DWOLFSSL_USER_SETTINGS and this directory on the
+ * include path. The library sources are not changed.
+ *
+ * TLS 1.3 client only. ECC (P-256, P-384) and X25519 exist only as callbacks to
+ * the field engine (wolf_ecc_cb.c): the software code for them is not compiled,
+ * so an operation that does not reach the engine fails.
+ *
+ * Switches, all off by default:
+ *   WOLF_GLUE_NO_PQ     no ML-KEM-768 and no X25519MLKEM768
+ *   WOLF_GLUE_NO_RSA    no RSA verification (most public chains need it)
+ *   WOLF_GLUE_MLDSA     ML-DSA verification
+ *   WOLF_GLUE_AES_FAST  AES table lookups without touching every cache line
+ */
+#ifndef WOLF_GLUE_USER_SETTINGS_H
+#define WOLF_GLUE_USER_SETTINGS_H
+
+/* protocol */
+#define WOLFSSL_TLS13
+#define WOLFSSL_NO_TLS12
+#define NO_OLD_TLS
+#define NO_WOLFSSL_SERVER
+#define HAVE_TLS_EXTENSIONS
+#define HAVE_SUPPORTED_CURVES
+#define HAVE_SNI
+#define HAVE_HKDF
+#define WOLFSSL_NO_CLIENT_AUTH
+#define NO_PSK
+#define NO_SESSION_CACHE
+#define NO_CLIENT_CACHE
+
+/* platform: all calls on one task, the application does the socket I/O */
+#define SINGLE_THREADED
+#define WOLFSSL_USER_IO
+#define WOLFSSL_NO_SOCK
+#define NO_WRITEV
+#define NO_FILESYSTEM
+#define NO_WOLFSSL_DIR
+#define NO_MAIN_DRIVER
+#define NO_ERROR_STRINGS
+#define WOLFSSL_SMALL_STACK
+#define WOLFSSL_SMALL_CERT_VERIFY
+
+/* The application gives the time (UTC seconds). The firmware's time() must not be
+ * used on this CPU. */
+#define USER_TIME
+#define HAVE_TIME_T_TYPE
+#define HAVE_TM_TYPE
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+time_t wolf_glue_time(time_t *t);
+/* wolf_seed.c: the TRNG, with the second entropy source mixed in */
+int wolf_glue_seed(unsigned char *output, unsigned int size);
+#ifdef __cplusplus
+}
+#endif
+#define XTIME(t) wolf_glue_time(t)
+#define CUSTOM_RAND_GENERATE_SEED wolf_glue_seed
+
+/* hooks */
+#define WOLF_CRYPTO_CB
+#define WOLF_CRYPTO_CB_ONLY_ECC
+#define WOLF_CRYPTO_CB_ONLY_CURVE25519
+
+/* public key algorithms */
+#define HAVE_ECC
+#define ECC_USER_CURVES /* P-256 and, with the next line, P-384 */
+#define HAVE_ECC384
+#define HAVE_ECC_DHE
+#define HAVE_ECC_VERIFY
+/* ECDSA signing is not needed: the client has no certificate. NO_ECC_SIGN is not
+ * set all the same, because src/internal.c (EccSign) then calls a function that is
+ * not declared, which clang and GCC 14 reject. With ECC in callbacks only, what
+ * remains is a wrapper, and the device refuses to sign. */
+#define HAVE_ECC_KEY_IMPORT
+#define HAVE_ECC_KEY_EXPORT
+#define ECC_TIMING_RESISTANT
+#define TFM_TIMING_RESISTANT
+#define HAVE_CURVE25519
+#define SP_WORD_SIZE 32
+#define WOLFSSL_SP_SMALL
+#ifndef WOLF_GLUE_NO_RSA
+  /* in software: the engine does not do RSA */
+  #define WOLFSSL_SP_MATH_ALL
+  #define WC_RSA_PSS
+  #define WOLFSSL_RSA_PUBLIC_ONLY
+  #define WC_RSA_BLINDING
+  #define SP_INT_BITS 4096
+#else
+  #define NO_RSA
+  #define WOLFSSL_SP_MATH
+  #define SP_INT_BITS 384
+#endif
+
+#ifndef WOLF_GLUE_NO_PQ
+  #define WOLFSSL_HAVE_MLKEM
+  #define WOLFSSL_WC_MLKEM
+  #define WOLFSSL_PQC_HYBRIDS
+  #define WOLFSSL_NO_ML_KEM_512
+  #define WOLFSSL_NO_ML_KEM_1024
+  #define WOLFSSL_MLKEM_SMALL
+  #define WOLFSSL_MLKEM_MAKEKEY_SMALL_MEM
+  #define WOLFSSL_MLKEM_ENCAPSULATE_SMALL_MEM
+#endif
+#ifdef WOLF_GLUE_MLDSA
+  #define WOLFSSL_HAVE_MLDSA
+  #define WOLFSSL_MLDSA_VERIFY_ONLY
+  #define WOLFSSL_MLDSA_VERIFY_SMALL_MEM
+  #define WOLFSSL_MLDSA_SMALL
+#endif
+#if !defined(WOLF_GLUE_NO_PQ) || defined(WOLF_GLUE_MLDSA)
+  #define WOLFSSL_SHA3
+  #define WOLFSSL_SHAKE128
+  #define WOLFSSL_SHAKE256
+#endif
+
+/* symmetric */
+#define HAVE_HASHDRBG
+#define HAVE_AESGCM
+#define GCM_TABLE_4BIT /* GHASH stays cache resistant, the default */
+#define HAVE_CHACHA
+#define HAVE_POLY1305
+#define HAVE_AEAD
+#define WOLFSSL_AEAD_ONLY
+#define WOLFSSL_SHA384
+#define WOLFSSL_SHA512
+#define USE_SLOW_SHA512
+#define WOLFSSL_AES_SMALL_TABLES
+#define WOLFSSL_AES_NO_UNROLL
+#define NO_AES_192
+#define NO_AES_CBC
+
+/* AES looks up a table with secret indexes. Behind a data cache the time of a
+ * lookup then depends on the key. TOUCH_LINES reads every cache line of the table
+ * for every lookup. The library turns it on for RiscV by itself; it is written
+ * out here so that a change of that default does not change this build. The line
+ * of the rvlite D-cache is 32 bytes (line_dcache.vhd). */
+#define WC_CACHE_LINE_SZ 32
+#ifndef WOLF_GLUE_AES_FAST
+  #define WOLFSSL_AES_TOUCH_LINES
+#else
+  #define WOLFSSL_AES_NO_TOUCH_LINES
+#endif
+
+/* not used */
+#define NO_OLD_RNGNAME
+#define NO_MD4
+#define NO_MD5
+#define NO_SHA
+#define NO_DES3
+#define NO_RC4
+#define NO_DSA
+#define NO_DH
+#define NO_PWDBASED
+#define NO_CHECK_PRIVATE_KEY
+#define WOLFSSL_NO_PEM
+
+#endif

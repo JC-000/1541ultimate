@@ -1,0 +1,383 @@
+/*
+ * TLS 1.3 handshakes of the shipping client build against test_server, in memory
+ * (a socket pair). The client has no software ECC; the counters of the device say
+ * which operations it did.
+ *
+ *   handshake_test <test_server> <certificate directory>
+ */
+#include <signal.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include "glue_test.h"
+
+// The cases leave the last members of hs_t at zero
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
+static const char *server_path, *certs;
+
+typedef struct {
+    const char *name;
+    const char *root;         // <certs>/<root>.der is the trust anchor
+    const char *chain, *key;  // of the server
+    const char *server_group; // the only group the server takes, or "any"
+    int key_share;            // the group of the client's first key share
+    const char *host;         // name to check, default localhost
+    long clock_ahead;         // seconds, from after the trust anchor is loaded
+} hs_t;
+
+typedef struct {
+    int ok;                 // handshake and exchange of data succeeded
+    int error;              // wolfSSL_get_error
+    wolf_ecc_stats_t load;  // while the trust anchor was loaded
+    wolf_ecc_stats_t hs;    // during the handshake
+} result_t;
+
+static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
+{
+    ssize_t n = recv(*(int *)ctx, buffer, (size_t)size, 0);
+    (void)ssl;
+    return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
+{
+    ssize_t n = send(*(int *)ctx, buffer, (size_t)size, 0);
+    (void)ssl;
+    return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+static const char *in_certs(const char *name, const char *suffix)
+{
+    static char path[4][600];
+    static int next;
+    next = (next + 1) % 4;
+    snprintf(path[next], sizeof(path[next]), "%s/%s%s", certs, name, suffix);
+    return path[next];
+}
+
+static result_t handshake(const hs_t *h)
+{
+    static unsigned char root[8192];
+    result_t result;
+    int pair[2], status;
+    char answer[8] = { 0 };
+
+    memset(&result, 0, sizeof(result));
+    FILE *f = fopen(in_certs(h->root, ".der"), "rb");
+    if (!f) {
+        CHECK(0, "no root %s", h->root);
+        return result;
+    }
+    long root_size = (long)fread(root, 1, sizeof(root), f);
+    fclose(f);
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+        abort();
+    }
+    pid_t child = fork();
+    if (child == 0) {
+        close(pair[0]);
+        dup2(pair[1], 0);
+        execl(server_path, server_path, in_certs(h->chain, ".pem"), in_certs(h->key, ".key"), h->server_group,
+              (char *)NULL);
+        _exit(2);
+    }
+    close(pair[1]);
+
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    WOLFSSL *ssl = NULL;
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    wolf_ecc_stats_clear();
+    CHECK(wolfSSL_CTX_load_verify_buffer(ctx, root, root_size, WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS,
+          "%s: root does not load", h->name);
+    result.load = *wolf_ecc_stats();
+    wolf_ecc_stats_clear();
+    test_time_offset = h->clock_ahead;
+
+    ssl = wolfSSL_new(ctx);
+    if (ssl) {
+        const char *host = h->host ? h->host : "localhost";
+        wolfSSL_SetIOReadCtx(ssl, &pair[0]);
+        wolfSSL_SetIOWriteCtx(ssl, &pair[0]);
+        CHECK(wolfSSL_check_domain_name(ssl, host) == WOLFSSL_SUCCESS, "name check");
+        CHECK(wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, (unsigned short)strlen(host)) == WOLFSSL_SUCCESS,
+              "sni");
+        int share = h->key_share ? wolfSSL_UseKeyShare(ssl, (word16)h->key_share) : WOLFSSL_SUCCESS;
+        if (share != WOLFSSL_SUCCESS) {
+            result.error = share;
+        } else {
+            if (wolfSSL_connect(ssl) == WOLFSSL_SUCCESS) {
+                result.ok = wolfSSL_write(ssl, "ping", 4) == 4 && wolfSSL_read(ssl, answer, 4) == 4 &&
+                            !strcmp(answer, "pong");
+            }
+            if (!result.ok) {
+                result.error = wolfSSL_get_error(ssl, 0);
+            }
+        }
+    } else {
+        result.error = MEMORY_E; // wolfSSL_new gives no reason
+    }
+    result.hs = *wolf_ecc_stats();
+    test_time_offset = 0;
+    wolfSSL_free(ssl);
+    wolfSSL_CTX_free(ctx);
+    close(pair[0]);
+    waitpid(child, &status, 0);
+    CHECK(!WIFEXITED(status) || WEXITSTATUS(status) != 2, "%s: the server did not start", h->name);
+    return result;
+}
+
+static uint32_t done_by_device(const wolf_ecc_stats_t *s)
+{
+    uint32_t n = s->x25519_keygen + s->x25519_shared;
+    for (int i = 0; i < WOLF_ECC_CURVES; i++) {
+        n += s->ec_keygen[i] + s->ecdh[i] + s->verify[i];
+    }
+    return n;
+}
+
+// Exactly these operations, each counted by the device
+typedef struct {
+    uint32_t keygen256, keygen384, ecdh256, ecdh384, verify256, verify384, x_keygen, x_shared;
+} ops_t;
+
+static void must_succeed(const hs_t *h, const ops_t *want)
+{
+    result_t r = handshake(h);
+    const wolf_ecc_stats_t *s = &r.hs;
+
+    printf("  %-34s %s: keygen %u/%u ecdh %u/%u verify %u/%u x25519 %u/%u routed %u\n", h->name,
+           r.ok ? "ok" : "FAILED", s->ec_keygen[0], s->ec_keygen[1], s->ecdh[0], s->ecdh[1], s->verify[0],
+           s->verify[1], s->x25519_keygen, s->x25519_shared, s->routed);
+    CHECK(r.ok, "%s: error %d", h->name, r.error);
+    CHECK(s->ec_keygen[0] == want->keygen256 && s->ec_keygen[1] == want->keygen384, "%s: EC keygen", h->name);
+    CHECK(s->ecdh[0] == want->ecdh256 && s->ecdh[1] == want->ecdh384, "%s: ECDH", h->name);
+    CHECK(s->verify[0] == want->verify256 && s->verify[1] == want->verify384, "%s: verify", h->name);
+    CHECK(s->x25519_keygen == want->x_keygen && s->x25519_shared == want->x_shared, "%s: X25519", h->name);
+    CHECK(s->failed == 0, "%s: %u failed operations", h->name, s->failed);
+    // A call without a device id during a handshake is a path past the context
+    CHECK(s->routed == 0, "%s: %u calls without a device id", h->name, s->routed);
+}
+
+static void must_fail(const hs_t *h, const char *why)
+{
+    result_t r = handshake(h);
+    printf("  %-34s refused: error %d, %u device operations, %u failed\n", h->name, r.error,
+           done_by_device(&r.hs), r.hs.failed);
+    CHECK(!r.ok, "%s: succeeded although %s", h->name, why);
+}
+
+static const hs_t case_a = { "x25519, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "any",
+                             WOLFSSL_ECC_X25519, NULL };
+static const hs_t case_b = { "P-384, P-384 chain", "p384-root", "p384-chain", "p384-leaf", "any",
+                             WOLFSSL_ECC_SECP384R1, NULL };
+static const ops_t ops_a = { 0, 0, 0, 0, 3, 0, 1, 1 };
+static const ops_t ops_b = { 0, 1, 0, 1, 0, 3, 0, 0 };
+
+static void good_handshakes(void)
+{
+    must_succeed(&case_a, &ops_a);
+    must_succeed(&case_b, &ops_b);
+#ifndef WOLF_GLUE_NO_PQ
+    hs_t c = { "X25519MLKEM768, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "hybrid",
+               WOLFSSL_X25519MLKEM768, NULL };
+    must_succeed(&c, &ops_a);
+#endif
+    hs_t d = { "P-256, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "any", WOLFSSL_ECC_SECP256R1, NULL };
+    ops_t od = { 1, 0, 1, 0, 3, 0, 0, 0 };
+    must_succeed(&d, &od);
+    // P-384 CA and intermediate, P-256 leaf: two certificates and CertificateVerify
+    hs_t e = { "x25519, P-384 CA, P-256 leaf", "mixed-root", "mixed-chain", "mixed-leaf", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    ops_t oe = { 0, 0, 0, 0, 1, 2, 1, 1 };
+    must_succeed(&e, &oe);
+    // HelloRetryRequest: the second key share is made on the device too
+    hs_t f = { "x25519 share, server wants P-384", "p384-root", "p384-chain", "p384-leaf", "p384",
+               WOLFSSL_ECC_X25519, NULL };
+    ops_t of = { 0, 1, 0, 1, 0, 3, 1, 0 };
+    must_succeed(&f, &of);
+#ifndef WOLF_GLUE_NO_RSA
+    hs_t g = { "x25519, RSA chain (software)", "rsa-root", "rsa-chain", "rsa-leaf", "any", WOLFSSL_ECC_X25519,
+               NULL };
+    ops_t og = { 0, 0, 0, 0, 0, 0, 1, 1 };
+    must_succeed(&g, &og);
+#endif
+}
+
+// A trust anchor without an authority key id has its own signature checked as it
+// is loaded, by a call that carries no device id
+static void self_signature(void)
+{
+    hs_t h = { "root without authority key id", "noakid-root", "noakid-chain", "noakid-leaf", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    result_t r = handshake(&h);
+    printf("  %-34s %s: at load verify %u, routed %u\n", h.name, r.ok ? "ok" : "FAILED", r.load.verify[0],
+           r.load.routed);
+    CHECK(r.ok, "%s: error %d", h.name, r.error);
+    CHECK(r.load.verify[0] == 1 && r.load.routed == 1, "%s: self signature not checked on the device", h.name);
+    CHECK(r.hs.routed == 0 && r.hs.verify[0] == 3, "%s: handshake", h.name);
+}
+
+static void bad_handshakes(void)
+{
+    hs_t h = case_a;
+    h.name = "wrong root";
+    h.root = "p384-root";
+    must_fail(&h, "the root is another");
+
+    h = case_a;
+    h.name = "root with the right name, wrong key";
+    h.root = "p256-evil-root";
+    must_fail(&h, "the root key is another");
+
+    h = case_a;
+    h.name = "bad intermediate signature";
+    h.chain = "p256-badint-chain";
+    must_fail(&h, "the intermediate is not signed by the root");
+
+    h = case_a;
+    h.name = "bad leaf signature";
+    h.chain = "p256-badleaf-chain";
+    must_fail(&h, "the leaf is not signed by the intermediate");
+
+    h = case_a;
+    h.name = "bad CertificateVerify";
+    h.key = "p256-other";
+    must_fail(&h, "the server does not have the key of its certificate");
+
+    h = case_b;
+    h.name = "bad leaf signature, P-384";
+    h.chain = "p384-badleaf-chain";
+    must_fail(&h, "the leaf is not signed by the intermediate");
+
+    h = case_b;
+    h.name = "bad CertificateVerify, P-384";
+    h.key = "p384-other";
+    must_fail(&h, "the server does not have the key of its certificate");
+
+    h = case_a;
+    h.name = "wrong host name";
+    h.host = "other.example";
+    must_fail(&h, "the certificate is for another host");
+
+    h = case_a;
+    h.name = "clock 20 years ahead";
+    h.clock_ahead = 20L * 365 * 86400;
+    must_fail(&h, "the certificates have expired");
+}
+
+// The device with a fault put in front of one of its operations
+static int fault_at = -1, operation;
+static enum { STUCK_RESULT, BAD_STATUS } fault_kind;
+
+static int faulty_cb(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    if (info->algo_type == WC_ALGO_TYPE_PK && operation++ == fault_at) {
+        if (fault_kind == STUCK_RESULT) {
+            fem_stick_bit(0, 0, 1);
+        } else {
+            fem_force_status(0xFFFFFFFFu);
+        }
+    }
+    return wolf_ecc_cb(devId, info, ctx);
+}
+
+static void engine_healthy_again(void)
+{
+    fem_stick_bit(0, 0, -1);
+    fem_force_status(0);
+    CHECK(wolf_ecc_register(1) == 0, "register again");
+}
+
+// 'operations' is the number of device operations of the handshake 'base'
+static void engine_faults(const hs_t *base, const char *label, int operations)
+{
+    char name[80];
+
+    for (fault_kind = STUCK_RESULT; fault_kind <= BAD_STATUS; fault_kind++) {
+        for (fault_at = 0; fault_at < operations; fault_at++) {
+            engine_healthy_again();
+            wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+            CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, faulty_cb, NULL) == 0, "faulty device");
+            operation = 0;
+            hs_t h = *base;
+            snprintf(name, sizeof(name), "%s, %s at %d", label,
+                     fault_kind == STUCK_RESULT ? "stuck bit" : "status", fault_at);
+            h.name = name;
+            result_t r = handshake(&h);
+            printf("  %-34s refused: error %d, %u done, %u failed\n", name, r.error, done_by_device(&r.hs),
+                   r.hs.failed);
+            CHECK(!r.ok, "%s: succeeded", name);
+            CHECK(r.hs.failed >= 1, "%s: no failed operation", name);
+            CHECK(done_by_device(&r.hs) == (uint32_t)fault_at, "%s: %u operations before", name,
+                  done_by_device(&r.hs));
+        }
+    }
+    fault_at = -1;
+    engine_healthy_again();
+}
+
+static void no_engine(void)
+{
+    // Never enabled
+    CHECK(wolf_ecc_register(0) != 0, "registered without an engine");
+    hs_t h = case_a;
+    h.name = "no engine";
+    result_t r = handshake(&h);
+    printf("  %-34s refused: error %d\n", h.name, r.error);
+    CHECK(!r.ok && done_by_device(&r.hs) == 0, "handshake without an engine");
+    // Wrong arithmetic at start-up: the known answer test refuses
+    fem_stick_bit(0, 0, 1);
+    CHECK(wolf_ecc_register(1) != 0, "registered a broken engine");
+    h.name = "engine failed its self test";
+    r = handshake(&h);
+    printf("  %-34s refused: error %d\n", h.name, r.error);
+    CHECK(!r.ok && done_by_device(&r.hs) == 0, "handshake with a broken engine");
+    engine_healthy_again();
+}
+
+static void seed_source(void)
+{
+    unsigned long before = trng_reads;
+    must_succeed(&case_a, &ops_a);
+    CHECK(trng_reads > before, "the seed did not come from the TRNG");
+    trng_dead = 1;
+    hs_t h = case_a;
+    h.name = "dead TRNG";
+    result_t r = handshake(&h);
+    printf("  %-34s refused: error %d\n", h.name, r.error);
+    CHECK(!r.ok && done_by_device(&r.hs) == 0, "handshake with a dead TRNG");
+    trng_dead = 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) {
+        fprintf(stderr, "usage: handshake_test test_server certificate_directory\n");
+        return 2;
+    }
+    server_path = argv[1];
+    certs = argv[2];
+    signal(SIGPIPE, SIG_IGN);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    alarm(600);
+    fem_init(32, 4);
+    CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
+    CHECK(wolf_ecc_register(1) == 0, "register");
+
+    good_handshakes();
+    self_signature();
+    bad_handshakes();
+    engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
+    engine_faults(&case_b, "P-384", 5);
+    no_engine();
+    seed_source();
+    must_succeed(&case_b, &ops_b);
+
+    wolf_ecc_unregister();
+    wolfSSL_Cleanup();
+    return report("handshake_test");
+}
