@@ -385,8 +385,9 @@ static void fit_to(const uint8_t *x, input_t *in)
     times_mod_n(x, shared_q.s, in->s);
 }
 
-// A signature fitted to the Q that a fault leaves: for every command of a
-// verification, lost, find that Q and then present its x as r
+// A signature fitted to the Q that a fault leaves: put the fault into a
+// verification, find that Q, then present its x as r with the same fault. A command
+// lost at each place in turn; in the campaign every kind of fault at every place.
 static void test_faulted_q(void)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
@@ -396,7 +397,8 @@ static void test_faulted_q(void)
         uint8_t one[96] = { 0 }, x[96];
         input_t probe, fitted_in;
         unsigned long tried = 0, accepted = 0;
-        uint64_t commands = 0, first = 0;
+        uint64_t first = 0;
+        int first_kind = 0;
 
         start(w, configs[c][1]);
         prepare(0); // also prepares both moduli
@@ -417,28 +419,42 @@ static void test_faulted_q(void)
         fem_restore();
         const fem_stats_t at_start = *fem_stats();
         run(VERIFY, &probe);
+        const fem_stats_t *stats = fem_stats();
+        uint64_t commands = 0;
         for (int i = 0; i < FEM_OPS; i++) {
-            commands += fem_stats()->commands[i] - at_start.commands[i];
+            commands += stats->commands[i] - at_start.commands[i];
         }
+        const uint64_t own_source = stats->own_source - at_start.own_source;
+        const uint64_t reads = stats->data_reads - at_start.data_reads;
+        const uint64_t writes = stats->data_writes - at_start.data_writes;
+        const int all = getenv("ATTACK_CAMPAIGN") != NULL;
 
-        for (uint64_t n = 0; n < commands; n = next_place(n, commands)) {
-            inject(VERIFY, &probe, FEM_FAULT_LOSE, n, 0);
-            x_of_q(x);
-            if (!memcmp(x, good, BYTES)) {
-                continue; // Q is right, or was not reached: the tuple is a good signature
-            }
-            fit_to(x, &fitted_in);
-            if (inject(VERIFY, &fitted_in, FEM_FAULT_LOSE, n, 0)) {
-                if (!accepted++) {
-                    first = n;
+        for (int kind = all ? FEM_FAULT_REPEAT : FEM_FAULT_LOSE; kind <= (all ? FEM_FAULT_WRITE : FEM_FAULT_LOSE);
+             kind++) {
+            const uint64_t count = kind == FEM_FAULT_REPEAT ? own_source :
+                                   kind == FEM_FAULT_READ ? reads :
+                                   kind == FEM_FAULT_WRITE ? writes : commands;
+            for (uint64_t n = 0; n < count; n = next_place(n, count)) {
+                const uint32_t bit = (uint32_t)(37 * n + 3);
+                inject(VERIFY, &probe, (fem_fault_t)kind, n, bit);
+                x_of_q(x);
+                if (!memcmp(x, good, BYTES)) {
+                    continue; // Q is right, or was not reached: the tuple is a good signature
                 }
+                fit_to(x, &fitted_in);
+                if (inject(VERIFY, &fitted_in, (fem_fault_t)kind, n, bit)) {
+                    if (!accepted++) {
+                        first = n;
+                        first_kind = kind;
+                    }
+                }
+                tried++;
             }
-            tried++;
         }
-        printf("P-%d, %d bit words, r fitted to Q: %lu lost commands, %lu accepted\n", 8 * (int)BYTES, w, tried,
+        printf("P-%d, %d bit words, r fitted to Q: %lu faults that change Q, %lu accepted\n", 8 * (int)BYTES, w, tried,
                accepted);
-        CHECK(!accepted, "P-%d w%d: fitted signature accepted %lu times, first with command %llu of %llu lost",
-              8 * (int)BYTES, w, accepted, (unsigned long long)first, (unsigned long long)commands);
+        CHECK(!accepted, "P-%d w%d: fitted signature accepted %lu times, first with fault kind %d at %llu",
+              8 * (int)BYTES, w, accepted, first_kind, (unsigned long long)first);
         fflush(stdout);
     }
 }
@@ -545,6 +561,7 @@ int main(int argc, char **argv)
         }
         load(argv[1], curves[i]);
         if (which) {
+            test_faulted_q();
             campaign();
         } else {
             test_fitted_faults();
