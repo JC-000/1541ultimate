@@ -209,6 +209,12 @@ while [ $i -lt 50 ]; do
     i=$((i + 1))
 done
 
+# A root with the serial number 0, as some public roots have
+key p256 serial0-root.key
+$O req -x509 -new -key serial0-root.key -sha256 -days 3650 -set_serial 0 -subj /CN=serial0-root \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out serial0-root.pem
+$O x509 -in serial0-root.pem -outform der -out serial0-root.der
+
 # A root without an authority key id
 root noakid-root p256 sha256 none
 issue noakid-int p256 sha256 noakid-root ca.ext noakid-int

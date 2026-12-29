@@ -580,7 +580,7 @@ static void root_loading(void)
         { "rsa2048e33-root", RSA_KEY_SIZE_E },
 #endif
         { "p256-root", 0 },                     { "p384-root", 0 },
-        { "noakid-root", 0 },
+        { "noakid-root", 0 },                   { "serial0-root", 0 },
     };
     static unsigned char root[8192];
 
