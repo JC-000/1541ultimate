@@ -7,6 +7,8 @@
  */
 #include "glue_test.h"
 #include "trng_mbedtls.h"
+#include "ecc_fe.h"
+#include <wolfssl/wolfcrypt/memory.h>
 
 #define TEST_RNG_DEVID 0x7E57
 
@@ -660,6 +662,43 @@ static void seed_edges(void)
     trng_dies_at = 0;
 }
 
+// No memory for the working context: MEMORY_E, and nothing is done
+static int no_context;
+static void *test_malloc(size_t n)
+{
+    return (no_context && n == sizeof(ecc_fe_t)) ? NULL : malloc(n);
+}
+
+static void memory_edges(void)
+{
+    ecc_key a, b;
+    byte out[32], hash[32] = { 1 }, sig[72];
+    word32 length = sizeof(out), siglen = sizeof(sig);
+    byte one[32];
+    int res = 1;
+
+    memset(next_random, 7, sizeof(next_random));
+    wc_ecc_init_ex(&a, NULL, WOLF_ECC_DEVID);
+    wc_ecc_init_ex(&b, NULL, WOLF_ECC_DEVID);
+    CHECK(wc_ecc_make_key_ex(&vector_rng, 32, &a, ECC_SECP256R1) == 0, "keygen");
+    memset(one, 0x11, sizeof(one));
+    CHECK(wc_ecc_rs_raw_to_sig(one, 32, one, 32, sig, &siglen) == 0, "sig");
+    wolf_ecc_stats_clear();
+    no_context = 1;
+    CHECK(wc_ecc_make_key_ex(&vector_rng, 32, &b, ECC_SECP256R1) == MEMORY_E, "keygen without memory");
+    CHECK(wc_ecc_shared_secret(&a, &a, out, &length) == MEMORY_E, "ECDH without memory");
+    CHECK(wc_ecc_verify_hash(sig, siglen, hash, sizeof(hash), &res, &a) == MEMORY_E && res == 0,
+          "verify without memory");
+    const wolf_ecc_stats_t *s = wolf_ecc_stats();
+    CHECK(s->failed == 3 && !s->ec_keygen[0] && !s->ecdh[0] && !s->verify[0], "%u failed", s->failed);
+    CHECK(wolf_ecc_register(1) == MEMORY_E, "register without memory");
+    CHECK(wc_ecc_verify_hash(sig, siglen, hash, sizeof(hash), &res, &a) == NO_VALID_DEVID, "still registered");
+    no_context = 0;
+    CHECK(wolf_ecc_recover() == 0, "recover");
+    wc_ecc_free(&a);
+    wc_ecc_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -667,6 +706,7 @@ int main(int argc, char **argv)
         return 2;
     }
     fem_init(32, 4);
+    CHECK(wolfSSL_SetAllocators(test_malloc, free, realloc) == 0, "allocators");
     CHECK(wolfCrypt_Init() == 0, "init");
     CHECK(wolf_ecc_register(1) == 0, "register");
     CHECK(wc_CryptoCb_RegisterDevice(TEST_RNG_DEVID, rng_cb, NULL) == 0, "test rng");
@@ -689,6 +729,7 @@ int main(int argc, char **argv)
 
     device_edges(argv[1]);
     der_strictness(argv[1]);
+    memory_edges();
     seed_edges();
 
     wc_FreeRng(&vector_rng);

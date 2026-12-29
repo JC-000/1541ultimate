@@ -541,6 +541,7 @@ static void no_engine(void)
 {
     // Never enabled
     CHECK(wolf_ecc_register(0) != 0, "registered without an engine");
+    CHECK(wolf_ecc_recover() != 0, "recovered an engine that is not there");
     hs_t h = case_a;
     h.name = "no engine";
     result_t r = handshake(&h);
