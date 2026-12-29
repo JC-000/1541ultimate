@@ -3,6 +3,7 @@
 
 usage: gen_x25519_vectors.py <mbedtls suites> <wycheproof directory>   fixed cases
        gen_x25519_vectors.py --random count [seed]                     random cases
+       gen_x25519_vectors.py --attack                                  peers for faults
 
   mbedtls suites        test_suite_ecdh.data (RFC 7748 section 6.1)
   wycheproof directory  x25519_test.json (C2SP Wycheproof, Apache License 2.0)
@@ -12,6 +13,8 @@ ecc_fe_result_t:
   PUB <result> private public           public key
   DH  <result> private peer shared      shared secret
   ITER count result                     the iteration of RFC 7748 section 5.2
+  A24 <bit> peer                        peer of order 3 on the curve of a wrong a24:
+                                        bit <bit> of 121665 flipped, or a24 = 0 (-1)
 
 ladder() below is the reference: integer arithmetic from the text of RFC 7748,
 independent of x25519_fe.c. Where the 'cryptography' package (OpenSSL) is installed
@@ -21,6 +24,8 @@ import json
 import os
 import random
 import sys
+
+from ecc_ref import roots
 
 P = 2**255 - 19
 L = 2**252 + 27742317777372353535851937790883648493  # order of the base point
@@ -148,7 +153,25 @@ def randoms(count, seed):
         dh(e, rng.randbytes(32))  # any string: curve or twist, maybe not below p
 
 
+def attack():
+    """Peers chosen to fit a wrong a24: the ladder then runs on the curve with
+    A = 4 a24 + 2, and a point of order 3 there (or on its twist) makes the relation
+    checked at the end hold. Its u is a root of 3u^4 + 4A u^3 + 6u^2 - 1."""
+    third = pow(3, -1, P)
+    for bit in list(range(0, 32, 3)) + [-1]:
+        a24 = 0 if bit < 0 else 121665 ^ (1 << bit)
+        a = (4 * a24 + 2) % P
+        for u in roots([-third % P, 0, 2, 4 * a * third % P, 1], P)[:2]:
+            # u = 1 is the point of order 4 of the singular curve, not one of order 3
+            if u > 1:
+                assert (3 * u**4 + 4 * a * u**3 + 6 * u**2 - 1) % P == 0
+                print("A24", bit, u.to_bytes(32, "little").hex())
+
+
 def main():
+    if sys.argv[1:] == ["--attack"]:
+        attack()
+        return
     if len(sys.argv) >= 3 and sys.argv[1] == "--random":
         randoms(int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     elif len(sys.argv) == 3:

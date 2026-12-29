@@ -37,19 +37,26 @@ output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_random_vectors.py $(ECC_RANDOM_CASES) > $@.tmp
 	mv $@.tmp $@
 
-test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt
+test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt output/x25519_fe_attack_vectors.txt
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
 	PYTHONDONTWRITEBYTECODE=1 python3 check_ecc_edges.py ecc_fe_vectors.txt ecc_fe_p384_vectors.txt
 	./output/ecc_fe_test ecc_fe_vectors.txt ecc_fe_p384_vectors.txt output/ecc_fe_random_vectors.txt
 	./output/x25519_fe_test x25519_fe_vectors.txt output/x25519_fe_random_vectors.txt
+	ATTACK_PEERS=output/x25519_fe_attack_vectors.txt ./output/x25519_fe_test
 	./output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt
 
 X25519_RANDOM_CASES ?= 500
-output/x25519_fe_random_vectors.txt: gen_x25519_vectors.py
+output/x25519_fe_random_vectors.txt: gen_x25519_vectors.py ecc_ref.py
 	mkdir -p output
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_x25519_vectors.py --random $(X25519_RANDOM_CASES) > $@.tmp
+	mv $@.tmp $@
+
+# Peer values chosen to fit a fault of the ladder constant
+output/x25519_fe_attack_vectors.txt: gen_x25519_vectors.py ecc_ref.py
+	mkdir -p output
+	PYTHONDONTWRITEBYTECODE=1 python3 gen_x25519_vectors.py --attack > $@.tmp
 	mv $@.tmp $@
 
 output/x25519_fe_test: x25519_fe_test.c field_engine_model.c field_engine_model.h test_util.h fault_campaign.h ../ecc_engine.c ../ecc_engine.h ../x25519_fe.c ../x25519_fe.h ../ecc_fe.c ../ecc_fe.h ../field_engine.c ../field_engine.h ../field_engine_io.h

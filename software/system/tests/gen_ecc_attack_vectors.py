@@ -12,7 +12,7 @@ The private key only makes the public key and VALID; no forgery uses it.
 """
 import hashlib
 
-from ecc_ref import P256, P384
+from ecc_ref import P256, P384, roots
 
 
 def digest(label, size):
@@ -51,62 +51,6 @@ def find_point(C, p, b, c=1):
         if 0 < y < C.P and not C.on_curve((x, y)):
             return x, y
     raise RuntimeError("no point")
-
-
-def roots(f, q):
-    """The roots of the monic polynomial f (lowest coefficient first) in the field
-    of q elements."""
-    def rem(a, m):
-        a = [v % q for v in a]
-        while len(a) >= len(m):
-            top = a.pop()
-            for i in range(len(m) - 1):
-                a[len(a) - len(m) + 1 + i] = (a[len(a) - len(m) + 1 + i] - top * m[i]) % q
-        while a and not a[-1]:
-            a.pop()
-        return a
-
-    def power(base, e, m):
-        r = [1]
-        for bit in bin(e)[2:]:
-            for factor in (r, base)[:1 + int(bit)]:
-                product = [0] * (len(r) + len(factor) - 1) if r and factor else []
-                for i, u in enumerate(r):
-                    for j, v in enumerate(factor):
-                        product[i + j] += u * v
-                r = rem(product, m)
-        return r
-
-    def gcd(a, b):
-        while b:
-            lead = pow(b[-1], -1, q)
-            b = [v * lead % q for v in b]
-            a, b = b, rem(a, b)
-        return a
-
-    def minus(a, b):
-        r = [(u - v) % q for u, v in zip(a + [0] * len(b), b + [0] * len(a))]
-        while r and not r[-1]:
-            r.pop()
-        return r
-
-    def split(g, shift):
-        if len(g) < 2:
-            return []
-        if len(g) == 2:
-            return [-g[0] % q]
-        for a in range(shift, shift + 100):
-            part = gcd(g, minus(power([a, 1], (q - 1) // 2, g), [1]))
-            if 1 < len(part) < len(g):
-                quotient, left = [0] * (len(g) - len(part) + 1), g[:]
-                for k in range(len(quotient) - 1, -1, -1):
-                    quotient[k] = left[k + len(part) - 1]
-                    for i, v in enumerate(part):
-                        left[k + i] = (left[k + i] - quotient[k] * v) % q
-                return split(part, a + 1) + split(quotient, a + 1)
-        raise RuntimeError("cannot split")
-
-    return split(gcd(f, minus(power([0, 1], q, f), [0, 1])), 0)
 
 
 def factors(q):

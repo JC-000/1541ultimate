@@ -5,6 +5,9 @@
  * files given as arguments (gen_x25519_vectors.py), the error paths, repeated
  * engine commands, that the engine accesses do not depend on a private key, and the
  * cost of each operation.
+ *
+ * With ATTACK_PEERS=<file of gen_x25519_vectors.py --attack> it runs the faults with
+ * peer values chosen to fit them instead.
  */
 #include "ecc_engine.h"
 #include "x25519_fe.h"
@@ -385,6 +388,118 @@ static void report_cost(void)
     report("shared secret");
 }
 
+typedef struct {
+    int bit; // flipped in a24 = 121665; -1: its conversion is lost, so a24 = 0
+    uint8_t u[32];
+} attack_peer_t;
+
+static attack_peer_t attack_peers[64];
+static int num_attack_peers;
+
+static void load_attack_peers(const char *name)
+{
+    FILE *f = open_vectors(name);
+    char text[128], hex[100];
+
+    while (fgets(text, sizeof(text), f)) {
+        attack_peer_t *p = &attack_peers[num_attack_peers];
+        CHECK(num_attack_peers < 64 && sscanf(text, "A24 %d %99s", &p->bit, hex) == 2, "%s: bad line", name);
+        bytes_of(hex, p->u);
+        num_attack_peers++;
+    }
+    fclose(f);
+    CHECK(num_attack_peers >= 8, "%s: too few peers", name);
+}
+
+// One key for each value of the clamped key modulo 3, which is what a peer of
+// order 3 can learn. 256 = 1 modulo 3, so it is the sum of the bytes.
+static void keys_by_residue(uint8_t keys[3][32])
+{
+    uint32_t state = 77;
+    unsigned found = 0;
+
+    while (found != 7) {
+        uint8_t d[32], k[32];
+        unsigned residue = 0;
+
+        fill(d, 32, &state);
+        memcpy(k, d, 32);
+        k[0] &= 248;
+        k[31] &= 127;
+        k[31] |= 64;
+        for (int i = 0; i < 32; i++) {
+            residue += k[i];
+        }
+        memcpy(keys[residue % 3], d, 32);
+        found |= 1u << (residue % 3);
+    }
+}
+
+// The shared secret of 'd' and 'u' with one fault, from the saved engine state
+static ecc_fe_result_t faulted(const uint8_t *d, const uint8_t *u, fem_fault_t kind, uint64_t n, uint32_t bit,
+                               uint8_t *out)
+{
+    fem_restore();
+    fe.fault = 0;
+    x25519.have_p = 1;
+    fem_fault(kind, n, bit);
+    const ecc_fe_result_t result = x25519_fe_shared_secret(&x25519, d, u, out);
+    fem_fault(FEM_FAULT_NONE, 0, 0);
+    return result;
+}
+
+// A fault of a24 (or of anything else before the ladder) with a peer of small order
+// on the curve that fault makes: no wrong value with OK, and no result that differs
+// between keys
+static void test_a24_faults(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t keys[3][32], good[3][32], out[32];
+    ecc_fe_result_t clean[3];
+
+    keys_by_residue(keys);
+    for (int c = 0; c < 2; c++) {
+        const uint32_t w = (uint32_t)configs[c][0];
+        unsigned long faults = 0, wrong = 0, differ = 0;
+
+        setup(configs[c][0], configs[c][1]);
+        CHECK(x25519_fe_public_key(&x25519, keys[0], out) == ECC_FE_OK, "key"); // prepares p, wipes
+        fem_save();
+        for (int p = 0; p < num_attack_peers; p++) {
+            const attack_peer_t *peer = &attack_peers[p];
+            const fem_fault_t kind = peer->bit < 0 ? FEM_FAULT_LOSE : FEM_FAULT_WRITE;
+            const uint32_t bit = peer->bit < 0 ? 0 : (uint32_t)peer->bit % w;
+            // every write, or command, before the ladder and in its first step, which is
+            // the same for every key (bit 254). Later steps are not: see FAULT_CAMPAIGN.
+            const uint64_t places = peer->bit < 0 ? 33 : 8 * (256 / w) + 8;
+
+            for (int i = 0; i < 3; i++) {
+                clean[i] = faulted(keys[i], peer->u, FEM_FAULT_NONE, 0, 0, good[i]);
+            }
+            for (uint64_t n = 0; n < places; n++) {
+                ecc_fe_result_t result[3];
+                for (int i = 0; i < 3; i++) {
+                    result[i] = faulted(keys[i], peer->u, kind, n, bit, out);
+                    const int bad = result[i] == ECC_FE_OK
+                                        ? clean[i] != ECC_FE_OK || memcmp(out, good[i], 32) != 0
+                                        : !all_zero(out, 32);
+                    wrong += bad;
+                    faults++;
+                }
+                if ((result[0] != result[1] || result[0] != result[2]) && differ++ < 20) {
+                    printf("  peer %d (a24 bit %d), %s %llu: results %d %d %d\n", p, peer->bit,
+                           kind == FEM_FAULT_LOSE ? "command" : "write", (unsigned long long)n, (int)result[0],
+                           (int)result[1], (int)result[2]);
+                }
+            }
+        }
+        printf("%u bit words: %lu faults with a chosen peer, %lu wrong, %lu places where the result tells the key\n",
+               (unsigned)w, faults, wrong, differ);
+        CHECK(!wrong, "w%u: wrong value reported OK %lu times", (unsigned)w, wrong);
+        CHECK(!differ, "w%u: the result depends on the key at %lu places", (unsigned)w, differ);
+    }
+}
+
 static uint8_t campaign_d[32], campaign_peer[32];
 
 static int campaign_public_key(uint8_t *out, int first_use)
@@ -422,6 +537,11 @@ int main(int argc, char **argv)
 {
     static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
 
+    if (getenv("ATTACK_PEERS")) {
+        load_attack_peers(getenv("ATTACK_PEERS"));
+        test_a24_faults();
+        return test_report("x25519_fe_test");
+    }
     if (argc < 2) {
         printf("usage: %s vectors...\n", argv[0]);
         return 2;
