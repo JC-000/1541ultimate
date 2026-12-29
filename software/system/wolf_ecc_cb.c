@@ -17,6 +17,8 @@
 
 static field_engine_t engine;
 static wolf_ecc_stats_t stats;
+static int registering;   // wolf_ecc_register() has been called
+static int engine_there;  // its argument
 
 // CRYPTOCB_UNAVAILABLE is only for what this device does not implement. An engine
 // that is missing or disabled is a failure like any other.
@@ -347,6 +349,8 @@ int wolf_ecc_register(int available)
     ecc_fe_t *work = (ecc_fe_t *)XMALLOC(sizeof(ecc_fe_t), NULL, DYNAMIC_TYPE_TMP_BUFFER);
     ecc_fe_result_t r;
 
+    registering = 1;
+    engine_there = available;
     wolf_ecc_unregister();
     if (!work) {
         return MEMORY_E;
@@ -363,6 +367,11 @@ int wolf_ecc_register(int available)
     }
 #endif
     return ret;
+}
+
+int wolf_ecc_recover(void)
+{
+    return registering ? wolf_ecc_register(engine_there) : BAD_STATE_E;
 }
 
 void wolf_ecc_unregister(void)

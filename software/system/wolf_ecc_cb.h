@@ -43,9 +43,16 @@ typedef struct {
 
 // Enables the engine (known answer test) and registers the device. Call after
 // wolfSSL_Init(). 'available' as for ecc_engine_enable(). Returns 0, or an error:
-// then nothing is registered and no curve operation can succeed. May be called
-// again, to set the engine up anew after a fault.
+// then nothing is registered and no curve operation can succeed.
 int wolf_ecc_register(int available);
+
+// After an engine fault. The driver disables the engine for good when its status
+// is wrong once, so from then on every handshake fails, and nothing here retries
+// by itself. This call is the way back: it runs the known answer test again and,
+// only when that passes, registers the device again. Call it on the task of the
+// client, with no handshake under way. Returns 0, or an error: then nothing is
+// registered. BAD_STATE_E before the first wolf_ecc_register().
+int wolf_ecc_recover(void);
 void wolf_ecc_unregister(void);
 
 // Device id, TLS 1.3 cipher suite order (ChaCha20 first) and groups of a context
