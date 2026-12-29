@@ -277,11 +277,32 @@ static WOLFSSL *connection;
 static int call_result;
 static char answer[4];
 
+// Records that receive() still hands out, -1 without a limit, and what is left of
+// the one it is in. After the last it would block
+static int records_left = -1, record_rest;
+
 static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 {
-    ssize_t n = recv(sock, buffer, (size_t)size, 0);
     (void)ssl;
     (void)ctx;
+    if (records_left >= 0) {
+        if (!record_rest) {
+            byte header[5];
+            if (!records_left) {
+                return WOLFSSL_CBIO_ERR_WANT_READ;
+            }
+            if (recv(sock, header, sizeof(header), MSG_PEEK | MSG_WAITALL) != (ssize_t)sizeof(header)) {
+                return WOLFSSL_CBIO_ERR_CONN_CLOSE;
+            }
+            record_rest = 5 + (header[3] << 8 | header[4]);
+            records_left--;
+        }
+        size = size < record_rest ? size : record_rest;
+    }
+    ssize_t n = recv(sock, buffer, (size_t)size, 0);
+    if (n > 0 && records_left >= 0) {
+        record_rest -= (int)n;
+    }
     return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
 }
 
@@ -317,30 +338,37 @@ static const char *in_certs(const char *name, const char *suffix)
     return path[next];
 }
 
-static void both_directions(const char *after)
+// A direction that has its key: without one H is zero
+static int one_direction(Aes *aes, const byte *key, const char *after)
 {
-    static aes_secrets_t client, server;
+    static const byte none[16];
+    static aes_secrets_t secrets;
     int bits = connection->specs.key_size * 8;
 
-    secrets_of(&client, connection->encrypt.aes, connection->keys.client_write_key, bits / 8);
-    secrets_of(&server, connection->decrypt.aes, connection->keys.server_write_key, bits / 8);
-    no_aes_secrets(&client, bits, after);
-    no_aes_secrets(&server, bits, after);
+    if (!aes || !memcmp(aes->gcm.H, none, sizeof(none))) {
+        return 0;
+    }
+    secrets_of(&secrets, aes, key, bits / 8);
+    no_aes_secrets(&secrets, bits, after);
+    return 1;
 }
 
-static void aes_in_a_connection(const char *suite)
+static int directions(const char *after)
 {
-    static unsigned char root[8192];
-    int pair[2], status;
-    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
-    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
-    if (f) {
-        fclose(f);
-    }
-    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
-    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0 && wolf_ecc_load_root(ctx, root, size) == 0, "context");
-    wolfSSL_CTX_SetIORecv(ctx, receive);
-    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    return one_direction(connection->encrypt.aes, connection->keys.client_write_key, after) +
+           one_direction(connection->decrypt.aes, connection->keys.server_write_key, after);
+}
+
+static void both_directions(const char *after)
+{
+    CHECK(directions(after) == 2, "%s: keys are missing", after);
+}
+
+// A connection to test_server, up to where the client has made its object
+static pid_t serve(WOLFSSL_CTX *ctx, const char *suite)
+{
+    int pair[2];
+
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
         abort();
     }
@@ -355,8 +383,71 @@ static void aes_in_a_connection(const char *suite)
     }
     close(pair[1]);
     sock = pair[0];
+    records_left = -1;
+    record_rest = 0;
     CHECK(wolf_ecc_connection_new(ctx, &connection) == 0, "connection");
     CHECK(wolfSSL_set_cipher_list(connection, suite) == WOLFSSL_SUCCESS, "cipher list");
+    return child;
+}
+
+static void hang_up(pid_t child)
+{
+    int status;
+
+    wolfSSL_free(connection);
+    close(sock);
+    waitpid(child, &status, 0);
+}
+
+// wolf_ecc_read() and wolf_ecc_write() do the handshake that is still owed. With
+// the ServerHello alone they derive the handshake keys and return, and no record
+// follows whose own scrub would reach what that left
+static void cut_off_handshake(WOLFSSL_CTX *ctx, const char *suite, void (*call)(void), const char *after)
+{
+    pid_t child = serve(ctx, suite);
+
+    records_left = 1;
+    on_own_stack(call);
+    CHECK(call_result <= 0 && wolfSSL_get_error(connection, call_result) == WOLFSSL_ERROR_WANT_READ,
+          "%s: %d, error %d", after, call_result, wolfSSL_get_error(connection, call_result));
+    CHECK(directions(after) > 0, "%s: no key yet", after);
+    hang_up(child);
+}
+
+// A read that gets a KeyUpdate and nothing else: new keys both ways, the one of
+// the client's after its own KeyUpdate has gone out
+static void key_update_alone(void)
+{
+    byte old_server[16], old_client[16];
+
+    CHECK(wolf_ecc_write(connection, "rekey", 5) == 5, "ask for a KeyUpdate");
+    memcpy(old_server, connection->keys.server_write_key, 16);
+    memcpy(old_client, connection->keys.client_write_key, 16);
+    records_left = 1;
+    on_own_stack(call_read);
+    CHECK(call_result <= 0 && wolfSSL_get_error(connection, call_result) == WOLFSSL_ERROR_WANT_READ,
+          "KeyUpdate: %d", call_result);
+    CHECK(memcmp(old_server, connection->keys.server_write_key, 16) &&
+              memcmp(old_client, connection->keys.client_write_key, 16), "the keys did not change");
+    both_directions("a read of a KeyUpdate alone");
+    records_left = -1;
+}
+
+static void aes_in_a_connection(const char *suite)
+{
+    static unsigned char root[8192];
+    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0 && wolf_ecc_load_root(ctx, root, size) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    cut_off_handshake(ctx, suite, call_write, "wolf_ecc_write() in the handshake");
+    cut_off_handshake(ctx, suite, call_read, "wolf_ecc_read() in the handshake");
+    pid_t child = serve(ctx, suite);
 
     on_own_stack(call_connect);
     CHECK(call_result == WOLFSSL_SUCCESS, "%s: connect %d", suite, wolfSSL_get_error(connection, 0));
@@ -367,11 +458,15 @@ static void aes_in_a_connection(const char *suite)
     on_own_stack(call_read);
     CHECK(call_result == 4 && !memcmp(answer, "pong", 4), "%s: read %d", suite, call_result);
     both_directions("wolf_ecc_read()");
+    key_update_alone();
+    on_own_stack(call_write);
+    CHECK(call_result == 4, "%s: write after the KeyUpdate %d", suite, call_result);
+    on_own_stack(call_read);
+    CHECK(call_result == 4 && !memcmp(answer, "ping", 4), "%s: read after the KeyUpdate %d", suite, call_result);
+    both_directions("a record with the new keys");
 
-    wolfSSL_free(connection);
+    hang_up(child);
     wolfSSL_CTX_free(ctx);
-    close(pair[0]);
-    waitpid(child, &status, 0);
 }
 #endif
 

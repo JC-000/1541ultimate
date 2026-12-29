@@ -4,7 +4,8 @@
  *   test_server <chain.pem> <key.pem> any|x25519|p256|p384|hybrid
  *
  * Answers the request "ping" with "pong", then sends back what else comes until
- * the client closes.
+ * the client closes. "rekey" is not sent back: a KeyUpdate that asks for one
+ * goes out instead, with nothing behind it.
  */
 #include <wolfssl/wolfcrypt/settings.h>
 #include <wolfssl/ssl.h>
@@ -84,7 +85,11 @@ int main(int argc, char **argv)
     static char more[16384];
     int n;
     while ((n = wolfSSL_read(ssl, more, sizeof(more))) > 0) {
-        if (wolfSSL_write(ssl, more, n) != n) {
+        if (n == 5 && !memcmp(more, "rekey", 5)) {
+            if (wolfSSL_update_keys(ssl) != WOLFSSL_SUCCESS) {
+                return 1;
+            }
+        } else if (wolfSSL_write(ssl, more, n) != n) {
             return 1;
         }
     }

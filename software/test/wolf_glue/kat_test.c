@@ -1169,6 +1169,50 @@ static void gcm_tag_sizes(void)
 #endif
 }
 
+// What the device does with a call that it does not complete or does not take,
+// and what it counts
+static void gcm_refusals(void)
+{
+    static const int nonces[] = { 1, 8, 11, 13, 16, 32 };
+    static byte plain[300], ours[300], theirs[300], nonce[32];
+    static const byte key[16] = { 8 }, aad[5] = { 2 };
+    byte tag[16], their_tag[16];
+    const wolf_ecc_stats_t *s = wolf_ecc_stats();
+    Aes aes, library;
+
+    memset(nonce, 0x3A, sizeof(nonce));
+    CHECK(wc_AesInit(&aes, NULL, WOLF_ECC_DEVID) == 0 && wc_AesInit(&library, NULL, INVALID_DEVID) == 0, "init");
+#ifdef WC_AES_BITSLICED
+    CHECK(wc_AesGcmEncrypt(&aes, ours, plain, sizeof(plain), nonce, 12, tag, 16, aad, 5) == MISSING_KEY, "no key");
+    wolf_ecc_stats_clear();
+#endif
+    CHECK(wc_AesGcmSetKey(&aes, key, 16) == 0 && wc_AesGcmSetKey(&library, key, 16) == 0, "key");
+
+    // A nonce of another length is the library's: the same as without a device
+    for (unsigned i = 0; i < sizeof(nonces) / sizeof(nonces[0]); i++) {
+        wolf_ecc_stats_clear();
+        int a = wc_AesGcmEncrypt(&aes, ours, plain, sizeof(plain), nonce, nonces[i], tag, 16, aad, 5);
+        int b = wc_AesGcmEncrypt(&library, theirs, plain, sizeof(plain), nonce, nonces[i], their_tag, 16, aad, 5);
+        CHECK(a == 0 && b == 0 && !memcmp(ours, theirs, sizeof(ours)) && !memcmp(tag, their_tag, 16) &&
+                  s->aes_gcm == 0, "a nonce of %d bytes: %d %d", nonces[i], a, b);
+    }
+
+#ifdef WC_AES_BITSLICED
+    // A tag that does not match is an operation completed, a refusal is one failed
+    wolf_ecc_stats_clear();
+    CHECK(wc_AesGcmEncrypt(&aes, ours, plain, sizeof(plain), nonce, 12, tag, 16, aad, 5) == 0, "seal");
+    tag[0] ^= 1;
+    CHECK(wc_AesGcmDecrypt(&aes, theirs, ours, sizeof(ours), nonce, 12, tag, 16, aad, 5) == AES_GCM_AUTH_E, "tag");
+    CHECK(s->aes_gcm == 2 && s->failed == 0 && s->error == 0, "counted %u, failed %u, error %d",
+          (unsigned)s->aes_gcm, (unsigned)s->failed, s->error);
+    CHECK(wc_AesGcmEncrypt(&aes, ours + 1, ours, 100, nonce, 12, tag, 16, aad, 5) == BAD_FUNC_ARG, "overlap");
+    CHECK(s->aes_gcm == 2 && s->failed == 1 && s->error == BAD_FUNC_ARG, "counted %u, failed %u, error %d",
+          (unsigned)s->aes_gcm, (unsigned)s->failed, s->error);
+#endif
+    wc_AesFree(&aes);
+    wc_AesFree(&library);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -1218,6 +1262,8 @@ int main(int argc, char **argv)
 #else
     CHECK(wolf_ecc_stats()->aes_gcm == gcm_before, "the device took AES-GCM");
 #endif
+
+    gcm_refusals(); // last: it clears the counters
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();
