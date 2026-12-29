@@ -3,7 +3,8 @@
  *
  *   test_server <chain.pem> <key.pem> any|x25519|p256|p384|hybrid
  *
- * Answers the request "ping" with "pong".
+ * Answers the request "ping" with "pong", then sends back what else comes until
+ * the client closes.
  */
 #include <wolfssl/wolfcrypt/settings.h>
 #include <wolfssl/ssl.h>
@@ -79,6 +80,13 @@ int main(int argc, char **argv)
     if (wolfSSL_read(ssl, request, sizeof(request) - 1) != 4 || strcmp(request, "ping") ||
         wolfSSL_write(ssl, "pong", 4) != 4) {
         return 1;
+    }
+    static char more[16384];
+    int n;
+    while ((n = wolfSSL_read(ssl, more, sizeof(more))) > 0) {
+        if (wolfSSL_write(ssl, more, n) != n) {
+            return 1;
+        }
     }
     wolfSSL_shutdown(ssl);
     return 0;

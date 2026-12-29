@@ -66,6 +66,19 @@ $(RESULT)/%_test: $(TEST)/%_test.c $(OBJS) $(OUTPUT)/libclient.a $(HDRS)
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) $< $(OBJS) $(OUTPUT)/libclient.a $(LDLIBS) -o $@
 
+# aes.c of the library with a counter of the runs of the bitsliced AES, for
+# handshake_test only. Without WC_AES_BITSLICED there is nothing to count
+$(OUTPUT)/aes_counted.o: $(GLUE)/wolfssl/user_settings.h | fetch
+	@mkdir -p $(OUTPUT)
+	awk '/^static void bs_encrypt\(/ { print "extern unsigned long aes_batches;"; f = 1 } \
+	     f && /bs_transpose\(trans, state\);/ { print "    aes_batches++;"; f = 0; n++ } { print } \
+	     END { exit n != 1 }' $(WOLFSSL_DIR)/wolfcrypt/src/aes.c > $(OUTPUT)/aes_counted.c
+	$(CC) $(CFLAGS) -w $(CLIENT_INC) -I$(WOLFSSL_DIR)/wolfcrypt/src -c $(OUTPUT)/aes_counted.c -o $@
+
+$(RESULT)/handshake_test: $(TEST)/handshake_test.c $(OBJS) $(OUTPUT)/aes_counted.o $(OUTPUT)/libclient.a $(HDRS)
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) $< $(OBJS) $(OUTPUT)/aes_counted.o $(OUTPUT)/libclient.a $(LDLIBS) -o $@
+
 $(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) $(WARN) $(SERVER_INC) $< $(OUTPUT)/libserver.a -o $@

@@ -31,6 +31,8 @@ typedef struct {
     long clock_ahead;         // seconds, from after the trust anchor is loaded
     int clock_unset;          // the clock says 0, from after the trust anchor is loaded
     int device_error;         // what the device says stopped a refused handshake
+    const char *cipher;       // the only suite the client offers, or NULL
+    int bulk;                 // after "pong": one full record each way, counted
 } hs_t;
 
 typedef struct {
@@ -39,7 +41,39 @@ typedef struct {
     wolf_ecc_stats_t load;  // while the trust anchor was loaded
     wolf_ecc_stats_t hs;    // during the handshake
     char group[48], cipher[48];
+    unsigned long write_batches, read_batches; // of the bitsliced AES, h->bulk
 } result_t;
+
+// Runs of the bitsliced AES: the Makefile builds a copy of the library's aes.c
+// with this counter in bs_encrypt() and links it in front of the library
+unsigned long aes_batches;
+
+// A full record is 1025 blocks with the one for the tag, so 65 runs of 16 blocks.
+// One run per block is over a thousand
+#define RECORD 16384
+#define RECORD_BATCHES_MIN 64
+#define RECORD_BATCHES_MAX 70
+
+static unsigned char sent[RECORD], echoed[RECORD];
+
+static void bulk_exchange(WOLFSSL *ssl, result_t *result)
+{
+    int got = 0, n = 1;
+
+    for (int i = 0; i < RECORD; i++) {
+        sent[i] = (unsigned char)(i * 7 + (i >> 9));
+    }
+    aes_batches = 0;
+    result->ok = wolfSSL_write(ssl, sent, RECORD) == RECORD;
+    result->write_batches = aes_batches;
+    aes_batches = 0;
+    while (result->ok && n > 0 && got < RECORD) {
+        n = wolfSSL_read(ssl, echoed + got, RECORD - got);
+        got += n > 0 ? n : 0;
+    }
+    result->read_batches = aes_batches;
+    result->ok = result->ok && got == RECORD && !memcmp(sent, echoed, RECORD);
+}
 
 static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 {
@@ -165,6 +199,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
         CHECK(wolfSSL_check_domain_name(ssl, host) == WOLFSSL_SUCCESS, "name check");
         CHECK(wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, (unsigned short)strlen(host)) == WOLFSSL_SUCCESS,
               "sni");
+        if (h->cipher) {
+            CHECK(wolfSSL_set_cipher_list(ssl, h->cipher) == WOLFSSL_SUCCESS, "cipher list");
+        }
         int share = h->key_share ? wolfSSL_UseKeyShare(ssl, (word16)h->key_share) : WOLFSSL_SUCCESS;
         if (share != WOLFSSL_SUCCESS) {
             result.error = share;
@@ -172,6 +209,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
             if (wolfSSL_connect(ssl) == WOLFSSL_SUCCESS) {
                 result.ok = wolfSSL_write(ssl, "ping", 4) == 4 && wolfSSL_read(ssl, answer, 4) == 4 &&
                             !strcmp(answer, "pong");
+            }
+            if (result.ok && h->bulk) {
+                bulk_exchange(ssl, &result);
             }
             if (!result.ok) {
                 result.error = wolfSSL_get_error(ssl, 0);
@@ -1100,6 +1140,59 @@ static void seed_source(void)
     trng_dead = 0;
 }
 
+#ifdef WC_AES_BITSLICED
+static void batched(const char *what, int bits, unsigned long batches)
+{
+    printf("  AES-%d-GCM %-34s %lu runs of the bitsliced AES\n", bits, what, batches);
+    CHECK(batches >= RECORD_BATCHES_MIN && batches <= RECORD_BATCHES_MAX, "AES-%d %s: %lu batches", bits, what,
+          batches);
+}
+
+// The records of TLS 1.3 are encrypted and decrypted in place, on an Aes that
+// carries the device id of the context. These are the calls of tls13.c
+static void aes_in_place(void)
+{
+    static unsigned char record[RECORD + 1], plain[RECORD + 1];
+    static const unsigned char key[32] = { 1, 2, 3 }, nonce[12] = { 4 }, aad[5] = { 23, 3, 3, 64, 17 };
+    unsigned char used[12], tag[16];
+    Aes aes;
+
+    for (int bits = 128; bits <= 256; bits += 128) {
+        for (int i = 0; i <= RECORD; i++) {
+            plain[i] = record[i] = (unsigned char)(i * 13);
+        }
+        CHECK(wc_AesInit(&aes, NULL, WOLF_ECC_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, bits / 8) == 0 &&
+                  wc_AesGcmSetExtIV(&aes, nonce, sizeof(nonce)) == 0, "key");
+        aes_batches = 0;
+        CHECK(wc_AesGcmEncrypt_ex(&aes, record, record, RECORD + 1, used, sizeof(used), tag, sizeof(tag), aad,
+                                  sizeof(aad)) == 0, "encrypt");
+        batched("16 KiB record, encrypt in place", bits, aes_batches);
+        aes_batches = 0;
+        CHECK(wc_AesGcmDecrypt(&aes, record, record, RECORD + 1, used, sizeof(used), tag, sizeof(tag), aad,
+                               sizeof(aad)) == 0 && !memcmp(record, plain, sizeof(plain)), "decrypt");
+        batched("16 KiB record, decrypt in place", bits, aes_batches);
+        wc_AesFree(&aes);
+    }
+}
+
+// The same through a connection, both directions
+static void aes_records(void)
+{
+    static const char *suites[] = { "TLS13-AES128-GCM-SHA256", "TLS13-AES256-GCM-SHA384" };
+
+    for (int i = 0; i < 2; i++) {
+        hs_t h = case_a;
+        h.name = suites[i];
+        h.cipher = suites[i];
+        h.bulk = 1;
+        result_t r = handshake(&h);
+        CHECK(r.ok, "%s: error %d", h.name, r.error);
+        batched("record through wolfSSL_write()", 128 + 128 * i, r.write_batches);
+        batched("record through wolfSSL_read()", 128 + 128 * i, r.read_batches);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -1141,6 +1234,10 @@ int main(int argc, char **argv)
     no_engine();
     seed_source();
     must_succeed(&case_b, &ops_b);
+#ifdef WC_AES_BITSLICED
+    aes_in_place();
+    aes_records();
+#endif
 
     wolf_ecc_unregister();
     wolfSSL_Cleanup();
