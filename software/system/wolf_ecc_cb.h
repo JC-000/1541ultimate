@@ -128,4 +128,15 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx);
 }
 #endif
 
+// A file that includes this header cannot name the functions that the wrappers
+// stand for, nor their relatives: the compiler stops at them. The device cannot
+// clear for them, because the key setup runs after its last call of the
+// operation. This does not reach a file that leaves this header out, nor what
+// else derives keys: wolfSSL_update_keys() and wolfSSL_shutdown(), after which
+// wolf_ecc_scrub_stack() is to be called.
+#ifndef WOLF_ECC_ALLOW_DIRECT_CALLS
+#pragma GCC poison wolfSSL_connect wolfSSL_connect_TLSv13 wolfSSL_read wolfSSL_write
+#pragma GCC poison wolfSSL_read_ex wolfSSL_write_ex wolfSSL_peek wolfSSL_recv wolfSSL_send
+#endif
+
 #endif

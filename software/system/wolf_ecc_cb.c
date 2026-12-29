@@ -4,6 +4,7 @@
  * See wolf_ecc_cb.h.
  */
 #include <string.h>
+#define WOLF_ECC_ALLOW_DIRECT_CALLS // the wrappers are here
 #include "wolf_ecc_cb.h"
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/ecc.h>
@@ -579,8 +580,8 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
 }
 
 // Cleared below the caller of a connection call. The AES key setup ends about
-// 2 KB down (rv32 -Os frames); the deepest path, a record inside the handshake,
-// about 4.1 KB
+// 2 KB down (rv32 -Os frames); the deepest path of wolfSSL_connect() about
+// 3.8 KB, so the peak of a wrapped call is this scrub itself
 #define SCRUB_BYTES 4096
 
 __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
