@@ -473,6 +473,13 @@ static void cross_signed_both(void)
                WOLFSSL_ECC_X25519, NULL };
     h.clock_ahead = 30L * 86400;
     must_fail(&h, ASN_AFTER_DATE_E, "the expired certificate is for another key");
+    static const char *const claims[][2] = { { "claimed key id, P-256 key", "x-claim-p256-chain" },
+                                             { "claimed key id, P-384 key", "x-claim-p384-chain" } };
+    for (int i = 0; i < 2; i++) {
+        h.name = claims[i][0];
+        h.chain = claims[i][1];
+        must_fail(&h, ASN_AFTER_DATE_E, "another key claims the identifier of the trusted root");
+    }
     h.clock_ahead = 0;
     h.name = "bad cross, another name";
     h.chain = "x-othername-chain";
@@ -597,7 +604,7 @@ static void root_loading(void)
         int ret = wolf_ecc_load_root(ctx, root, size);
         CHECK(ret == roots[i].result, "load %s: %d, expected %d", roots[i].name, ret, roots[i].result);
         // Not a certificate, and a certificate cut short
-        CHECK(wolf_ecc_load_root(ctx, root, size / 2) < 0, "half of %s loaded", roots[i].name);
+        CHECK(wolf_ecc_load_root(ctx, root, size / 2) == ASN_PARSE_E, "half of %s", roots[i].name);
         wolfSSL_CTX_free(ctx);
     }
 }

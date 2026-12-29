@@ -173,6 +173,17 @@ $O req -new -key xnew-root.key -subj "/CN=xnew-root" -out other.csr
 $O x509 -req -in other.csr -CA ncold-root.pem -CAkey ncold-root.key -sha256 -days 3650 \
     -set_serial "0x$($O rand -hex 8)" -extfile outside.ext -out xcross-outside.pem 2>/dev/null
 cat x-leaf.pem x-int.pem xcross-outside.pem > x-outside-chain.pem
+# Other keys that claim the key identifier of the new root
+skid=$($O x509 -in xnew-root.pem -noout -ext subjectKeyIdentifier | sed -n 2p | tr -d ' ')
+sed "s/^subjectKeyIdentifier=.*/subjectKeyIdentifier=$skid/" ca.ext > claimed.ext
+for c in p256 p384; do
+    key $c claim-$c.key
+    $O req -new -key claim-$c.key -subj "/CN=xnew-root" -out claim.csr
+    $O x509 -req -in claim.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 1 \
+        -set_serial "0x$($O rand -hex 8)" -extfile claimed.ext -out xcross-claim-$c.pem 2>/dev/null
+    cat x-leaf.pem x-int.pem xcross-claim-$c.pem > x-claim-$c-chain.pem
+done
+
 # A cross certificate that is not valid yet; "ca" is the way to a start date that
 # every OpenSSL has
 printf '[ca]\ndefault_ca=d\n[d]\ndatabase=ca.db\nnew_certs_dir=.\ndefault_md=sha256\npolicy=p\nrand_serial=yes\nunique_subject=no\n[p]\ncommonName=supplied\n' > ca.cnf
