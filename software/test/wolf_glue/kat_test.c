@@ -1040,6 +1040,101 @@ static void gcm_overlap(void)
     }
 }
 
+// Other buffers of a call inside the output. The library reads the nonce before
+// it writes anything, and so does a caller who opens a packet onto its own start.
+// Lengths around the batches: 240 bytes go with the block of the tag, then 256
+static void gcm_packets(void)
+{
+    static const int lengths[] = { 1, 16, 100, 239, 240, 241, 255, 256, 257, 495, 496, 497, 752, 753, 802, 1100 };
+    enum { MOST = 1100 };
+    static byte plain[MOST + 16], sealed[MOST], space[MOST + 64];
+    static const byte key[32] = { 9 };
+    byte iv[12], aad[5] = { 23, 3, 3, 1, 2 }, tag[16], got[16];
+    Aes aes;
+
+    for (int i = 0; i < MOST + 16; i++) {
+        plain[i] = (byte)(i * 7 + 1);
+    }
+    memset(iv, 0x5C, sizeof(iv)); // not what any plaintext here starts with
+    for (int bits = 128; bits <= 256; bits += 128) {
+        CHECK(wc_AesInit(&aes, NULL, WOLF_ECC_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, bits / 8) == 0, "key");
+        for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+            int n = lengths[l], ret;
+            CHECK(wc_AesGcmEncrypt(&aes, sealed, plain, n, iv, 12, tag, 16, aad, 5) == 0, "seal %d", n);
+
+            // nonce || ciphertext || tag, opened onto its own start
+            memcpy(space, iv, 12);
+            memcpy(space + 12, sealed, n);
+            memcpy(space + 12 + n, tag, 16);
+            ret = wc_AesGcmDecrypt(&aes, space, space + 12, n, space, 12, space + 12 + n, 16, aad, 5);
+            CHECK(ret == 0 && !memcmp(space, plain, n), "AES-%d: nonce inside out, decrypt %d: %d", bits, n, ret);
+
+            // nonce || plaintext, sealed onto its own start
+            memcpy(space, iv, 12);
+            memcpy(space + 12, plain, n);
+            ret = wc_AesGcmEncrypt(&aes, space, space + 12, n, space, 12, got, 16, aad, 5);
+            CHECK(ret == 0 && !memcmp(space, sealed, n) && !memcmp(got, tag, 16),
+                  "AES-%d: nonce inside out, encrypt %d: %d", bits, n, ret);
+
+            // in place, the plaintext starting with its nonce
+            static byte own[MOST + 16], own_sealed[MOST];
+            byte own_tag[16];
+            memcpy(own, plain, n + 12);
+            memcpy(own, iv, 12);
+            CHECK(wc_AesGcmEncrypt(&aes, own_sealed, own, n, iv, 12, own_tag, 16, aad, 5) == 0, "seal %d", n);
+            memcpy(space, own, n + 12);
+            ret = wc_AesGcmEncrypt(&aes, space, space, n, space, 12, got, 16, aad, 5);
+            CHECK(ret == 0 && !memcmp(space, own_sealed, n) && !memcmp(got, own_tag, 16),
+                  "AES-%d: nonce inside out, in place %d: %d", bits, n, ret);
+
+            // tag || ciphertext, and additional data || ciphertext
+            memcpy(space, tag, 16);
+            memcpy(space + 16, sealed, n);
+            ret = wc_AesGcmDecrypt(&aes, space, space + 16, n, iv, 12, space, 16, aad, 5);
+            CHECK(ret == 0 && !memcmp(space, plain, n), "AES-%d: tag inside out, decrypt %d: %d", bits, n, ret);
+            memcpy(space, aad, 5);
+            memcpy(space + 5, sealed, n);
+            ret = wc_AesGcmDecrypt(&aes, space, space + 5, n, iv, 12, tag, 16, space, 5);
+            CHECK(ret == 0 && !memcmp(space, plain, n), "AES-%d: aad inside out, decrypt %d: %d", bits, n, ret);
+
+            // additional data next to the output, before it and after it
+            memcpy(space, aad, 5);
+            memcpy(space + 5, plain, n);
+            ret = wc_AesGcmEncrypt(&aes, space + 5, space + 5, n, iv, 12, got, 16, space, 5);
+            CHECK(ret == 0 && !memcmp(space + 5, sealed, n) && !memcmp(got, tag, 16),
+                  "AES-%d: aad before out, encrypt %d: %d", bits, n, ret);
+            memcpy(space, plain, n);
+            memcpy(space + n, aad, 5);
+            ret = wc_AesGcmEncrypt(&aes, space, space, n, iv, 12, got, 16, space + n, 5);
+            CHECK(ret == 0 && !memcmp(space, sealed, n) && !memcmp(got, tag, 16),
+                  "AES-%d: aad after out, encrypt %d: %d", bits, n, ret);
+
+#ifdef WC_AES_BITSLICED
+            // Additional data that an encryption would overwrite before it has
+            // read it: refused. The first and the last byte of the output
+            byte *out = space + 16;
+            for (int at = -4; at < n; at += n + 3) {
+                memcpy(out, plain, n);
+                ret = wc_AesGcmEncrypt(&aes, out, out, n, iv, 12, got, 16, out + at, 5);
+                CHECK(ret == BAD_FUNC_ARG && !memcmp(out, plain, n), "AES-%d: aad at %d of out, encrypt %d: %d",
+                      bits, at, n, ret);
+            }
+
+            // an output that starts where the input ends
+            memcpy(space, sealed, n);
+            ret = wc_AesGcmDecrypt(&aes, space + n / 2, space, n / 2, iv, 12, tag, 16, aad, 5);
+            CHECK(ret == AES_GCM_AUTH_E, "AES-%d: out touching in, a short %d: %d", bits, n, ret);
+            static byte twice[2 * MOST];
+            memcpy(twice, sealed, n);
+            ret = wc_AesGcmDecrypt(&aes, twice + n, twice, n, iv, 12, tag, 16, aad, 5);
+            CHECK(ret == 0 && !memcmp(twice + n, plain, n), "AES-%d: out touching in, decrypt %d: %d", bits, n,
+                  ret);
+#endif
+        }
+        wc_AesFree(&aes);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -1082,6 +1177,7 @@ int main(int argc, char **argv)
     gcm_lengths(WOLF_ECC_DEVID);
     gcm_every_length();
     gcm_overlap();
+    gcm_packets();
 #ifdef WC_AES_BITSLICED
     CHECK(wolf_ecc_stats()->aes_gcm > gcm_before + 1000, "AES-GCM did not go through the device");
 #else
