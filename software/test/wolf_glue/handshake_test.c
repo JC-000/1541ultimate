@@ -482,9 +482,10 @@ static void cross_signed_both(void)
         { "expired cross, both roots", "x-shortcross-chain", 30L * 86400 },
         { "bad cross, both roots", "x-badcross-chain", 0 },
         { "cross not valid yet, both roots", "x-notyetcross-chain", 0 },
+        { "bad cross first, both roots", "x-rev-badcross-chain", 0 }, // passed over at depth 1
     };
     for (int i = 0; i < 2; i++) {
-        for (int j = 0; j < 4; j++) {
+        for (int j = 0; j < 5; j++) {
             hs_t h = { cross[j].label, roots[i], cross[j].chain, "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
             h.clock_ahead = cross[j].ahead;
             must_succeed(&h, &ops);
@@ -780,6 +781,14 @@ static void reused_context(void)
         CHECK(r.ok, "%s, connection %d: error %d", o.name, i + 1, r.error);
     }
     wolfSSL_CTX_free(ctx);
+
+    // What the verify callback takes to look at a certificate, it gives back
+    hs_t p = { "heap after a passed-over one", "xold-root,xnew-root", "x-badcross-chain", "x-leaf", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    CHECK(handshake(&p).ok, "%s", p.name);
+    long before = heap_live;
+    CHECK(handshake(&p).ok, "%s, again", p.name);
+    CHECK(heap_live == before, "%s: %ld bytes more", p.name, heap_live - before);
 
     // Fifty servers with an intermediate each
     char chain[20], key[20];
