@@ -562,6 +562,11 @@ static void der_strictness(const char *path)
     der_case("an element after s", t, l + 2, 1);
     der_case("negative r", t, der_pair(t, r + 1, 32, s, 33), 1);
     der_case("negative s", t, der_pair(t, r, 33, s + 1, 32), 1);
+    // As long as the DER encoding, so that only its bytes tell them apart
+    l = der_pair(t, r + 1, 32, s, 33);
+    t[l] = 0;
+    der_case("negative r and a byte after the SEQUENCE", t, l + 1, 1);
+    l = der_pair(sig, r, 33, s, 33);
     byte padded[35] = { 0 };
     memcpy(padded + 1, r, 33);
     der_case("r with a needless 00", t, der_pair(t, padded, 34, s, 33), 1);
