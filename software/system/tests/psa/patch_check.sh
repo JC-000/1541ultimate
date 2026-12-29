@@ -76,5 +76,66 @@ for input in scripts/data_files/driver_jsons/driverlist.json $J/psa_crypto_drive
     refused "changed $(basename $input)"
 done
 
+# With the hashes of the changed file accepted, the calls still find their functions
+rehash() {
+    sed 's/^#.*//' "$SYSTEM/tfpsa_patch/inputs.sha256" | while read -r _ name; do
+        [ -z "$name" ] || (cd "$OUT/lib/tf-psa-crypto" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; })
+    done > "$OUT/hashes"
+}
+template=$J/psa_crypto_driver_wrappers.h.jinja
+# edit the template inside one wrapper function with an awk action for its anchor
+in_wrapper() { # function, action
+    awk -v header="^static inline psa_status_t psa_driver_wrapper_$1\\\\(" '
+        $0 ~ header { inside = 1 } /^}/ { inside = 0 }
+        inside && /^#if defined ?\(MBEDTLS_PSA_P256M_DRIVER_ENABLED\)/ { '"$2"' } { print }' \
+        "$MBED/tf-psa-crypto/$template" > "$OUT/lib/tf-psa-crypto/$template"
+}
+
+fresh
+awk '/^static inline psa_status_t psa_driver_wrapper_verify_hash\(/ {
+    for (i = 0; i < 100; i++) print "/* a later release */" } { print }' \
+    "$MBED/tf-psa-crypto/$template" > "$OUT/lib/tf-psa-crypto/$template"
+rehash
+status=0
+{ U1541_TFPSA_HASHES="$OUT/hashes" $PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 &&
+    calls_in_place "$OUT/out/core"; } || { status=1; cat "$OUT/log"; }
+result $status "moved code, hashes accepted: each call in its own function"
+
+for function in verify_hash generate_key key_agreement; do
+    for change in "gone:next" "doubled:print"; do
+        fresh
+        in_wrapper $function "${change#*:}"
+        rehash
+        status=0
+        U1541_TFPSA_HASHES="$OUT/hashes" $PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 && status=1
+        grep -q "apply.py: .* in $function: found" "$OUT/log" || status=1
+        result $status "anchor ${change%:*} in $function, hashes accepted: refused"
+    done
+done
+
+# The check of the generated files by itself
+fresh
+$PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1
+cp -R "$OUT/out/core" "$OUT/core"
+generated=psa_crypto_driver_wrappers.h
+miswired() { # what, awk program
+    awk "$2" "$OUT/core/$generated" > "$OUT/out/core/$generated"
+    status=0
+    python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/out/core" >"$OUT/log" 2>&1 && status=1
+    result $status "$1: rejected by check_wrappers.py"
+}
+awk '/u1541_ecc_transparent_verify_hash\(/ { sub(/u1541_ecc_transparent_verify_hash/, "nothing") }
+     /^static inline psa_status_t psa_driver_wrapper_sign_hash\(/ { sign = 1 }
+     sign && /case PSA_KEY_LOCATION_LOCAL_STORAGE:/ { print
+         print "status = u1541_ecc_transparent_verify_hash();"
+         print "if( status != PSA_ERROR_NOT_SUPPORTED )"; sign = 0; next }
+     { print }' "$OUT/core/$generated" > "$OUT/out/core/$generated"
+status=0
+python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/out/core" >"$OUT/log" 2>&1 && status=1
+result $status "verify call moved to sign_hash: rejected by check_wrappers.py"
+miswired "verify call gone" '{ sub(/u1541_ecc_transparent_verify_hash/, "nothing"); print }'
+miswired "status of a call ignored" '/u1541_ecc_transparent_key_agreement\(/ { call = 1 }
+    call && /status != PSA_ERROR_NOT_SUPPORTED/ { sub(/status !=/, "status =="); call = 0 } { print }'
+
 echo "patch_check: $checks checks, $failures failures"
 [ $failures -eq 0 ]

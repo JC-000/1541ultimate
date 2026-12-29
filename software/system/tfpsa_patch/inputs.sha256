@@ -1,0 +1,5 @@
+# TF-PSA-Crypto 1.1.2 (Mbed TLS 4.1.2): what the generator reads and apply.py relies on
+a2157c832cc16c8be0d90e8f0f33a45b3d636b11dad88eab09880f3a9a3e892d  scripts/data_files/driver_jsons/driverlist.json
+13c681c4ecb4e39833cae035df323a7559bb5253acadc4faf71e8ac3000c6b39  scripts/data_files/driver_templates/psa_crypto_driver_wrappers.h.jinja
+765edd70ed9bed213e04cb0e5a5e6714d0a644d0a0bd2542819edce56a6a69e2  scripts/data_files/driver_templates/psa_crypto_driver_wrappers_no_static.c.jinja
+f3fe08bc4636da98d68be843ee4394f7522ee0e4269f9dd4c83457e3c831d430  scripts/data_files/driver_templates/OS-template-transparent.jinja

@@ -1,28 +1,43 @@
 # Registering the field engine driver with TF-PSA-Crypto 1.1.2
 
-`0001-u1541-ecc-driver.patch` adds the driver of `../ecc_psa_driver.c` to the
-driver wrapper templates of a pristine TF-PSA-Crypto 1.1.2 (the crypto part of
-Mbed TLS 4.1.2). There is no run time registration in the library.
+This directory adds the driver of `../ecc_psa_driver.c` to the driver wrapper
+templates of TF-PSA-Crypto 1.1.2 (the crypto part of Mbed TLS 4.1.2). There is
+no run time registration in the library.
 
     ../mbedtls/fetch_mbedtls.sh <dir>                   # the pinned release
     ../mbedtls/prepare_tfpsa.sh <dir>/mbedtls-4.1.2 <output>
 
-The second script copies TF-PSA-Crypto, applies the patch with `patch -p1`,
-regenerates `core/psa_crypto_driver_wrappers.h` and
-`psa_crypto_driver_wrappers_no_static.c` (python3 with jinja2 and jsonschema),
-and fails unless all five entry points are called in them. Do not apply the
-patch with `git apply`: when the library lies inside another repository it skips
-every file and exits 0, and the build then runs everything in software.
+The second script copies TF-PSA-Crypto and then:
 
-What the patch holds:
+1. `apply.py` checks the SHA-256 of the four generator inputs (`inputs.sha256`)
+   and inserts our code. Nothing is located by line number: each call goes in
+   front of an anchor line that must stand exactly once inside the named wrapper
+   function.
+2. The library's generator writes `core/psa_crypto_driver_wrappers.h` and
+   `psa_crypto_driver_wrappers_no_static.c` (python3 with jinja2 and jsonschema).
+3. `check_wrappers.py` checks that each of the five entry points is called once,
+   in its own wrapper function, ahead of the built-in code.
+4. `core/psa_crypto.c` and the `_no_static.c` file are compiled (syntax only,
+   `${CC:-cc} -Wall -Werror`, both settings of the software fallback).
+
+Any failure removes the output directory. The generated wrapper files are C that
+is compiled into the library; no library source is edited by hand. The library's
+context lines that the generated files hold are Apache-2.0 OR GPL-2.0-or-later.
+
+What is inserted:
 
 - `u1541_ecc_transparent_driver.json`, listed in `driverlist.json`. It names the
   header and generates the `import_key` and `export_public_key` calls.
-- The `generate_key`, `key_agreement` and `verify_hash` calls, written into the
-  `.h` template by hand: the library does not generate these from JSON.
+- `generate_key.h.jinja`, `key_agreement.h.jinja`, `verify_hash.h.jinja` into the
+  `.h` template: the library does not generate these calls from JSON.
 
-The other context lines of the patch are the library's (Apache-2.0 OR
-GPL-2.0-or-later).
+## On a library update
+
+`apply.py` refuses the new release by the hashes. Read what changed in the four
+files, compare the wrapper functions, then put the new hashes into
+`inputs.sha256`. A missing or repeated anchor, a call that does not end up in its
+function, or a warning in the wrappers still stops the script.
+`../tests/psa/patch_check.sh <mbedtls directory>` tests these refusals.
 
 ## Build configuration
 
@@ -59,3 +74,4 @@ share arrived as `PSA_ERROR_HARDWARE_FAILURE`);
 
     make -C ../tests psa-test TF_PSA_CRYPTO=<dir>/mbedtls-4.1.2/tf-psa-crypto
     make -C ../tests psa-lib-test MBEDTLS=<dir>/mbedtls-4.1.2
+    sh ../tests/psa/patch_check.sh <dir>/mbedtls-4.1.2
