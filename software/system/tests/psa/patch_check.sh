@@ -224,8 +224,10 @@ chmod 644 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 fresh
 status=0
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
+: > "$OUT/atomic/of_the_first_run"
 $PREPARE "$OUT/lib" "$OUT/atomic" >"$OUT/log" 2>&1 || status=1
 calls_in_place "$OUT/atomic/core" || status=1
+[ ! -e "$OUT/atomic/of_the_first_run" ] || status=1 # the output is the new tree
 result $status "prepared twice into the same place"
 chmod 000 "$OUT/lib/tf-psa-crypto/core/psa_crypto_storage.c"
 status=0
