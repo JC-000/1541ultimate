@@ -363,7 +363,8 @@ static void bad_handshakes(void)
 
 // A new root that an old one has cross signed: x-chain is leaf, intermediate,
 // cross certificate. The path is accepted through whichever of the two roots is
-// trusted, and the device verifies the signatures of that path and no others.
+// trusted. The device verifies the signature of every CA certificate that was sent
+// and has a known signer, the leaf's and CertificateVerify.
 static void cross_signed(void)
 {
     static const ops_t new_root = { 0, 0, 0, 0, 3, 0, 1, 1 }; // intermediate, leaf, CertificateVerify
@@ -440,6 +441,47 @@ static void cross_signed_bad(const char *root)
 #undef REFUSE
 }
 
+// Both roots of a cross signing trusted, as a real store holds them. The cross
+// certificate is then not needed, whatever state it is in
+static void cross_signed_both(void)
+{
+    static const char *const roots[] = { "xold-root,xnew-root", "xnew-root,xold-root" };
+    static const ops_t ops = { 0, 0, 0, 0, 4, 0, 1, 1 };
+    static const struct { const char *label, *chain; long ahead; } cross[] = {
+        { "good cross, both roots", "x-chain", 0 },
+        { "expired cross, both roots", "x-shortcross-chain", 30L * 86400 },
+        { "bad cross, both roots", "x-badcross-chain", 0 },
+    };
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 3; j++) {
+            hs_t h = { cross[j].label, roots[i], cross[j].chain, "x-leaf", "any", WOLFSSL_ECC_X25519, NULL };
+            h.clock_ahead = cross[j].ahead;
+            must_succeed(&h, &ops);
+        }
+        cross_signed_bad(roots[i]);
+    }
+    // Only a certificate with the name and the key of a trusted root is passed
+    // over, only for its date or signature, and never the one of the server
+    hs_t h = { "expired cross, another key", "xold-root,xnew-root", "x-otherkey-chain", "x-leaf", "any",
+               WOLFSSL_ECC_X25519, NULL };
+    h.clock_ahead = 30L * 86400;
+    must_fail(&h, ASN_AFTER_DATE_E, "the expired certificate is for another key");
+    h.clock_ahead = 0;
+    h.name = "bad cross, another name";
+    h.chain = "x-othername-chain";
+    must_fail(&h, ASN_SIG_CONFIRM_E, "the badly signed certificate is for another name");
+    h.name = "cross outside the name constraints";
+    h.chain = "x-outside-chain";
+    h.root = "ncold-root,xnew-root";
+    must_fail(&h, ASN_NAME_INVALID_E, "the cross certificate breaks a name constraint");
+    h.name = "expired leaf with a root's name";
+    h.chain = "x-anchorleaf";
+    h.key = "xnew-root";
+    h.root = "xold-root,xnew-root";
+    h.clock_ahead = 30L * 86400;
+    must_fail(&h, ASN_AFTER_DATE_E, "the certificate of the server has expired");
+}
+
 static void cross_signed_refusals(void)
 {
     cross_signed_bad("xnew-root");
@@ -447,6 +489,11 @@ static void cross_signed_refusals(void)
     hs_t h = { "bad cross certificate, old root", "xold-root", "x-badcross-chain", "x-leaf", "any",
                WOLFSSL_ECC_X25519, NULL };
     must_fail(&h, ASN_SIG_CONFIRM_E, "the cross certificate is not signed by the old root");
+    h.name = "expired cross certificate, old root";
+    h.chain = "x-shortcross-chain";
+    h.clock_ahead = 30L * 86400;
+    must_fail(&h, ASN_AFTER_DATE_E, "the cross certificate has expired");
+    h.clock_ahead = 0;
     h.name = "self signed new root, old root";
     h.chain = "x-selfsigned-chain";
     must_fail(&h, ASN_NO_SIGNER_E, "the chain ends in a root that is not trusted");
@@ -803,6 +850,7 @@ int main(int argc, char **argv)
     bad_handshakes();
     cross_signed();
     cross_signed_refusals();
+    cross_signed_both();
     short_keys();
     rsa_keys();
     root_loading();

@@ -150,6 +150,35 @@ cat x-leaf.pem x-int.pem xcross-short.pem > x-shortcross-chain.pem
 # Ends in the self signed new root instead of the cross certificate
 cat x-leaf.pem x-int.pem xnew-root.pem > x-selfsigned-chain.pem
 
+# Cross certificates that are not the new root under another signature: another
+# key with its name, its key with another name
+key p256 other-key.key
+$O req -new -key other-key.key -subj "/CN=xnew-root" -out other.csr
+$O x509 -req -in other.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 1 \
+    -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out xcross-otherkey.pem 2>/dev/null
+$O req -new -key xnew-root.key -subj "/CN=other-name" -out other.csr
+$O x509 -req -in other.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 3650 \
+    -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out other-name.pem 2>/dev/null
+spoil other-name.pem xcross-othername.pem
+cat x-leaf.pem x-int.pem xcross-otherkey.pem > x-otherkey-chain.pem
+cat x-leaf.pem x-int.pem xcross-othername.pem > x-othername-chain.pem
+# An old root whose name constraints the cross certificate breaks
+key p256 ncold-root.key
+$O req -x509 -new -key ncold-root.key -sha256 -days 3650 -subj /CN=ncold-root \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+    -addext 'nameConstraints=critical,permitted;DNS:example.com' -out ncold-root.pem
+$O x509 -in ncold-root.pem -outform der -out ncold-root.der
+{ cat ca.ext; echo subjectAltName=DNS:outside.test; } > outside.ext
+$O req -new -key xnew-root.key -subj "/CN=xnew-root" -out other.csr
+$O x509 -req -in other.csr -CA ncold-root.pem -CAkey ncold-root.key -sha256 -days 3650 \
+    -set_serial "0x$($O rand -hex 8)" -extfile outside.ext -out xcross-outside.pem 2>/dev/null
+cat x-leaf.pem x-int.pem xcross-outside.pem > x-outside-chain.pem
+# A certificate with the name and key of the new root, expired after a day, served
+# as the certificate of the server
+{ cat ca.ext; echo subjectAltName=DNS:localhost; } > anchorleaf.ext
+$O x509 -req -in other.csr -CA xold-root.pem -CAkey xold-root.key -sha256 -days 1 \
+    -set_serial "0x$($O rand -hex 8)" -extfile anchorleaf.ext -out x-anchorleaf.pem 2>/dev/null
+
 # Certificates that expire after a day, the rest of their chains does not
 days_issue() { # name issuer extfile subject days
     key p256 "$1.key"
