@@ -218,7 +218,8 @@ static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 ha
     return 0;
 }
 
-// wolfCrypt stores, and expects, the clamped scalar (RFC 7748 section 5)
+// The key is stored with the clamped scalar (RFC 7748 section 5), as the key
+// generation of the library itself stores it
 static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
 {
     byte k[X25519_FE_BYTES], u[X25519_FE_BYTES];

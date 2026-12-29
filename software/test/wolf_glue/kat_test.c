@@ -367,6 +367,32 @@ static void device_edges(const char *path)
     info.pk.eckg.size = 66;
     CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "keygen of 66 bytes");
 
+    // A generator whose every draw is outside 1 .. n-1
+    static const int fills[] = { 0x00, 0xFF };
+    for (int i = 0; i < 2; i++) {
+        ecc_key none;
+        wc_ecc_init_ex(&none, NULL, WOLF_ECC_DEVID);
+        memset(next_random, fills[i], sizeof(next_random));
+        CHECK(wc_ecc_make_key_ex(&vector_rng, 32, &none, ECC_SECP256R1) == ECC_PRIV_KEY_E,
+              "a key from bytes of %02x", fills[i]);
+        wc_ecc_free(&none);
+    }
+
+    // X25519 keys are stored clamped (RFC 7748 section 5), whatever was drawn
+    for (int i = 0; i < 2; i++) {
+        byte k[32];
+        word32 kl = sizeof(k);
+        curve25519_key made;
+        wc_curve25519_init_ex(&made, NULL, WOLF_ECC_DEVID);
+        memset(next_random, fills[i], sizeof(next_random));
+        CHECK(wc_curve25519_make_key(&vector_rng, 32, &made) == 0, "keygen");
+        CHECK(wc_curve25519_export_private_raw_ex(&made, k, &kl, EC25519_LITTLE_ENDIAN) == 0, "export");
+        CHECK((k[0] & 7) == 0 && (k[31] & 0x80) == 0 && (k[31] & 0x40) != 0,
+              "not clamped, drawn %02x: %02x .. %02x", fills[i], k[0], k[31]);
+        wc_curve25519_free(&made);
+    }
+    memset(next_random, 7, sizeof(next_random));
+
     // X25519: the other byte order, a short buffer, another size
     wc_curve25519_init_ex(&x1, NULL, WOLF_ECC_DEVID);
     wc_curve25519_init_ex(&x2, NULL, WOLF_ECC_DEVID);
