@@ -75,7 +75,7 @@ static void load(const char *file, const ecc_fe_curve_t *c)
         }
     }
     fclose(f);
-    CHECK(num_forges >= 2, "%s: inputs missing", file);
+    CHECK(num_forges >= 2 && num_points > 2 * 8 * (int)BYTES, "%s: inputs missing", file);
     for (size_t i = 0; i < BYTES; i++) {
         private_key[i] = (uint8_t)(7 * i + 3);
     }
