@@ -27,6 +27,7 @@ enum {
     T0, T1, T2, T3, T4,  // temporaries
     CB,                  // curve constant b, Montgomery form
     U0,                  // scratch
+    V0, V1, V2, V3, V4, V5, // the second computations of a verdict
 };
 
 #define MUL(d, a, b) FIELD_ENGINE_CMD(FIELD_ENGINE_OP_MUL, d, a, b)
@@ -157,6 +158,13 @@ static void read_number(ecc_fe_t *ecc, int reg, uint8_t *number)
     field_engine_read_limbs(ecc->fe, reg, limbs);
     field_engine_limbs_to_bytes(number, limbs, ecc->curve->bytes);
     field_engine_cleanse(limbs, sizeof(limbs));
+}
+
+// The plain number 1, written anew
+static void write_one(ecc_fe_t *ecc, int reg)
+{
+    uint32_t limbs[ECC_FE_MAX_LIMBS] = { 1 };
+    field_engine_write_limbs(ecc->fe, reg, limbs);
 }
 
 // The number 1 in Montgomery form
@@ -503,6 +511,30 @@ static ecc_fe_result_t x_equals(ecc_fe_t *ecc, const uint8_t *candidate)
     return (again && !infinity) ? ECC_FE_OK : ECC_FE_ENGINE_ERROR;
 }
 
+// Whether u s = c modulo the group order, which is selected, for u as the CPU has
+// it: an engine command lost on the way to u leaves a number there that whoever
+// made the signature can know in advance, and then x(Q) = r can be arranged. Both
+// sides carry one factor 1/R, so neither R^2 nor the engine's number 1 is used.
+// Decided on two differences computed apart, each from numbers written anew.
+static int product_holds(ecc_fe_t *ecc, const uint8_t *u, const uint8_t *s, const uint8_t *c)
+{
+    int holds = 1;
+
+    for (int pass = 0; pass < 2; pass++) {
+        write_number(ecc, V0, u);
+        write_number(ecc, V1, s);
+        write_number(ecc, V2, c); // may be above the order: the product is still reduced
+        write_one(ecc, V3);
+        field_engine_mul(V0, V0, V1); // u s / R
+        field_engine_mul(V2, V2, V3); // c / R
+        // the differences in both orders; a lost SUB leaves a product, not zero
+        const int d = pass ? V2 : V0;
+        field_engine_sub(d, d, pass ? V0 : V2);
+        holds &= field_engine_is_zero(ecc->fe, d);
+    }
+    return holds;
+}
+
 static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, const uint8_t *z,
                                      const uint8_t *r, const uint8_t *s)
 {
@@ -532,6 +564,9 @@ static ecc_fe_result_t verify_locked(ecc_fe_t *ecc, const uint8_t *public_key, c
     write_number(ecc, T0, r);
     field_engine_mul(T3, T0, T2);
     read_number(ecc, T3, u2);
+    if (!product_holds(ecc, u1, s, z) || !product_holds(ecc, u2, s, r)) {
+        return ECC_FE_ENGINE_ERROR;
+    }
 
     // Q = u1 G + u2 P, variable time
     // S (the public point) and b are still in their registers
