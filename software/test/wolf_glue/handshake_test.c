@@ -455,6 +455,46 @@ static void short_keys(void)
 #endif
 }
 
+// The RSA rule of wolf_ecc_cb.h, on each level of a chain. The library on its own
+// compares a CA key's DER length with 2048 bits
+static void rsa_keys(void)
+{
+#ifndef WOLF_GLUE_NO_RSA
+    static const char *const refused[] = { "rsa1024e", "rsa1952", "rsa2040", "rsa2048e33" };
+    static const char *const accepted[] = { "rsa2048e3", "rsa2048e32", "rsa3072", "rsa4096" };
+    static const ops_t ops = { 0, 0, 0, 0, 0, 0, 1, 1 };
+    char name[40], root[40], chain[40], key[40];
+    hs_t h = { name, root, chain, key, "any", WOLFSSL_ECC_X25519, NULL };
+
+    for (int i = 0; i < 4; i++) {
+        const char *k = refused[i];
+        snprintf(name, sizeof(name), "%s leaf", k);
+        snprintf(root, sizeof(root), "rsa-root");
+        snprintf(chain, sizeof(chain), "%s-leaf-chain", k);
+        snprintf(key, sizeof(key), "%s-leaf", k);
+        // A short modulus in the leaf is refused by the library itself
+        must_fail(&h, i < 3 ? RSA_KEY_SIZE_E : ASN_SIG_CONFIRM_E, "the key of the leaf is not allowed");
+        snprintf(name, sizeof(name), "%s intermediate", k);
+        snprintf(chain, sizeof(chain), "%s-int-chain", k);
+        snprintf(key, sizeof(key), "%s-under", k);
+        must_fail(&h, ASN_SIG_CONFIRM_E, "the key of the intermediate is not allowed");
+        snprintf(name, sizeof(name), "%s root", k);
+        snprintf(root, sizeof(root), "%s-root", k);
+        snprintf(chain, sizeof(chain), "%s-root-chain", k);
+        snprintf(key, sizeof(key), "%s-end", k);
+        must_fail(&h, ASN_SIG_CONFIRM_E, "the key of the root is not allowed");
+    }
+    for (int i = 0; i < 4; i++) {
+        const char *k = accepted[i];
+        snprintf(name, sizeof(name), "%s chain", k);
+        snprintf(root, sizeof(root), "%s-root", k);
+        snprintf(chain, sizeof(chain), "%s-chain", k);
+        snprintf(key, sizeof(key), "%s-leaf", k);
+        must_succeed(&h, &ops);
+    }
+#endif
+}
+
 // A clock that was never set says 0. Dates are checked all the same: no trust
 // anchor loads, and one that was loaded in time verifies nothing
 static void clock_unset(void)
@@ -624,6 +664,7 @@ int main(int argc, char **argv)
     cross_signed();
     cross_signed_refusals();
     short_keys();
+    rsa_keys();
     clock_unset();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);

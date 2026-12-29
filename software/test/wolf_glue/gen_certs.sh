@@ -6,12 +6,24 @@ mkdir -p "$1"
 cd "$1"
 O=${OPENSSL:-openssl}
 
+# RSA with a public exponent of its own
+rsa() { # bits exponent out
+    $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:"$1" -pkeyopt rsa_keygen_pubexp:"$2" -out "$3" 2>/dev/null
+}
+
 key() {
     case $1 in
         p256) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$2" ;;
         p384) $O genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$2" ;;
         rsa1024) $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out "$2" 2>/dev/null ;;
         rsa2048) $O genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$2" 2>/dev/null ;;
+        rsa1952 | rsa2040 | rsa3072 | rsa4096) rsa "${1#rsa}" 65537 "$2" ;;
+        # 1024 bits with an exponent of 1023 (2^1022 + 1): its DER is as long as
+        # that of a 2048 bit key
+        rsa1024e) rsa 1024 "0x4$(printf '%0254d' 0)1" "$2" ;;
+        rsa2048e3) rsa 2048 3 "$2" ;;
+        rsa2048e32) rsa 2048 0xfffffffb "$2" ;;
+        rsa2048e33) rsa 2048 0x100000001 "$2" ;;
     esac
 }
 
@@ -94,6 +106,24 @@ cat weak-leaf.pem rsa-int.pem > weak-leaf-chain.pem
 issue weak-int rsa1024 sha256 rsa-root ca.ext weak-int
 issue weak-under rsa2048 sha256 weak-int leaf.ext localhost
 cat weak-under.pem weak-int.pem > weak-int-chain.pem
+
+# RSA keys the client must not verify anything with, each as the key of the leaf,
+# of the intermediate and of the root of a chain that is good otherwise
+for k in rsa1024e rsa1952 rsa2040 rsa2048e33; do
+    issue $k-leaf $k sha256 rsa-int leaf.ext localhost
+    cat $k-leaf.pem rsa-int.pem > $k-leaf-chain.pem
+    issue $k-int $k sha256 rsa-root ca.ext $k-int
+    issue $k-under rsa2048 sha256 $k-int leaf.ext localhost
+    cat $k-under.pem $k-int.pem > $k-int-chain.pem
+    root $k-root $k sha256
+    issue $k-mid rsa2048 sha256 $k-root ca.ext $k-mid
+    issue $k-end rsa2048 sha256 $k-mid leaf.ext localhost
+    cat $k-end.pem $k-mid.pem > $k-root-chain.pem
+done
+# And keys it must accept, on all three levels
+for k in rsa2048e3 rsa2048e32 rsa3072 rsa4096; do
+    chain $k $k $k $k sha256
+done
 
 # A new root that the old root has cross signed, the way a CA brings in a root.
 # x-chain: leaf, intermediate, cross certificate; x-rev: the last two exchanged

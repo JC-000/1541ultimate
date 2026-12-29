@@ -6,6 +6,8 @@
  *   kat_test <p256 vectors> <p384 vectors> <x25519 vectors>
  */
 #include "glue_test.h"
+#include <wolfssl/wolfcrypt/rsa.h>
+#include <wolfssl/error-ssl.h>
 #include "trng_mbedtls.h"
 #include "ecc_fe.h"
 #include <wolfssl/wolfcrypt/memory.h>
@@ -760,6 +762,48 @@ static void memory_edges(void)
     wc_ecc_free(&b);
 }
 
+// Which RSA keys the device lets the library use. It does no RSA itself, so an
+// allowed key is "unavailable"
+static void rsa_rule(void)
+{
+#ifndef WOLF_GLUE_NO_RSA
+    static const struct { int bits; uint64_t e; int allowed; } c[] = {
+        { 2048, 65537, 1 },       { 2048, 3, 1 },           { 2048, 43147, 1 },
+        { 2048, 0xFFFFFFFFu, 1 }, { 4096, 65537, 1 },       { 2047, 65537, 0 },
+        { 2040, 65537, 0 },       { 1024, 65537, 0 },       { 2048, 1, 0 },
+        { 2048, 2, 0 },           { 2048, 65536, 0 },       { 2048, 0x100000001ull, 0 },
+    };
+
+    for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        byte n[512], e[8];
+        word32 length = (word32)(c[i].bits + 7) / 8;
+        // Only the sizes count: an odd number with exactly that many bits
+        memset(n, 0x5A, sizeof(n));
+        n[0] = (byte)(1u << ((c[i].bits - 1) % 8));
+        n[length - 1] |= 1;
+        for (int j = 0; j < 8; j++) {
+            e[j] = (byte)(c[i].e >> (8 * (7 - j)));
+        }
+        int skip = 0;
+        while (e[skip] == 0) {
+            skip++;
+        }
+        RsaKey key;
+        wc_CryptoInfo info;
+        CHECK(wc_InitRsaKey_ex(&key, NULL, WOLF_ECC_DEVID) == 0, "rsa key");
+        CHECK(wc_RsaPublicKeyDecodeRaw(n, length, e + skip, (word32)(8 - skip), &key) == 0, "rsa import");
+        memset(&info, 0, sizeof(info));
+        info.algo_type = WC_ALGO_TYPE_PK;
+        info.pk.type = WC_PK_TYPE_RSA;
+        info.pk.rsa.key = &key;
+        int ret = wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL);
+        CHECK(ret == (c[i].allowed ? CRYPTOCB_UNAVAILABLE : RSA_KEY_SIZE_E),
+              "RSA %d bits, e %llu: %d", c[i].bits, (unsigned long long)c[i].e, ret);
+        wc_FreeRsaKey(&key);
+    }
+#endif
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -793,6 +837,7 @@ int main(int argc, char **argv)
     memory_edges();
     CHECK(contexts_live == 0, "%d working contexts were not freed", contexts_live);
     seed_edges();
+    rsa_rule();
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();
