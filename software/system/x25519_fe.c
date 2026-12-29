@@ -21,6 +21,10 @@
  * over, so three more things are compared: the points after the first step with
  * what bit 254 of the scalar makes them, u loaded a second time with X1, and the
  * bytes returned, converted back, with the checked quotient.
+ *
+ * Nor does it cover a24: with a wrong one the ladder runs on another curve, and for
+ * a peer of small order there the relation still holds, so that the result follows
+ * the key. a24 is therefore compared with 121665 after the ladder has used it.
  */
 #include <string.h>
 #include "x25519_fe.h"
@@ -83,11 +87,17 @@ static void load_le(uint32_t *limbs, const uint8_t *bytes)
     }
 }
 
+// reg = a small public number, as it is
+static void write_small(x25519_fe_t *x25519, int reg, uint32_t value)
+{
+    uint32_t limbs[LIMBS] = { value };
+    field_engine_write_limbs(x25519->fe, reg, limbs);
+}
+
 // reg = a small public number in Montgomery form
 static void set_constant(x25519_fe_t *x25519, int reg, uint32_t value)
 {
-    uint32_t limbs[LIMBS] = { value };
-    field_engine_write_limbs(x25519->fe, U0, limbs);
+    write_small(x25519, U0, value);
     field_engine_to_mont(reg, U0);
 }
 
@@ -111,6 +121,26 @@ static int u_loaded(x25519_fe_t *x25519, const uint8_t *peer)
     load_u(x25519, T0, peer);
     field_engine_sub(T0, T0, X1);
     return field_engine_is_zero(x25519->fe, T0);
+}
+
+// Whether A24 still holds 121665 in Montgomery form. A24 times the plain number 1
+// is 121665 as written, so neither R^2 nor the engine's number 1 is used, and a
+// wrong R^2 or modulus does not pass either. Decided on two differences computed
+// apart, each from numbers written anew. Nothing writes A24 after the ladder.
+static int a24_holds(x25519_fe_t *x25519)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        write_small(x25519, U0, 121665);
+        write_small(x25519, T1, 1);
+        field_engine_mul(T0, A24, T1);
+        // the differences in both orders; a lost SUB leaves 121665, not zero
+        const int d = pass ? U0 : T0;
+        field_engine_sub(d, d, pass ? T0 : U0);
+        if (!field_engine_is_zero(x25519->fe, d)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void write_swap(x25519_fe_t *x25519, uint32_t swap)
@@ -247,7 +277,8 @@ static __attribute__((noinline)) ecc_fe_result_t x25519_multiply(x25519_fe_t *x2
             set_constant(x25519, A24, 121665);
             set_constant(x25519, TWO_A, 2 * 486662);
             int started = ladder(x25519, k);
-            result = started && u_loaded(x25519, peer) ? affine_result(x25519, out) : ECC_FE_ENGINE_ERROR;
+            result = started && u_loaded(x25519, peer) && a24_holds(x25519) ? affine_result(x25519, out)
+                                                                           : ECC_FE_ENGINE_ERROR;
         }
         if (field_engine_wipe(fe) != FIELD_ENGINE_OK) {
             result = ECC_FE_ENGINE_ERROR;
