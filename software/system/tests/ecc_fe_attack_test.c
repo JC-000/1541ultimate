@@ -28,6 +28,7 @@ static const ecc_fe_curve_t *curve;
 #define BYTES ((size_t)curve->bytes)
 
 static input_t valid, forges[MAX_FORGES], points[MAX_POINTS];
+static input_t shared_q; // hash = a, s = b of the "Q" line
 static int num_forges, num_points;
 static uint8_t private_key[48];
 
@@ -55,6 +56,11 @@ static void load(const char *file, const ecc_fe_curve_t *c)
             hex_to_bytes(a[2], valid.hash, BYTES);
             hex_to_bytes(a[3], valid.r, BYTES);
             hex_to_bytes(a[4], valid.s, BYTES);
+        } else if (sscanf(line, "Q %199s %199s %199s %199s", a[0], a[1], a[2], a[3]) == 4) {
+            hex_to_bytes(a[0], shared_q.point, BYTES);
+            hex_to_bytes(a[1], shared_q.point + BYTES, BYTES);
+            hex_to_bytes(a[2], shared_q.hash, BYTES);
+            hex_to_bytes(a[3], shared_q.s, BYTES);
         } else if (sscanf(line, "FORGE %7s %d %199s %199s %199s %199s %199s", kind, &bit, a[0], a[1], a[2], a[3],
                           a[4]) == 7 && num_forges < MAX_FORGES) {
             strcpy(in.kind, kind);
@@ -169,19 +175,28 @@ typedef struct {
     unsigned long injections, accepted;
 } tally_t;
 
+// The place after n of the default test run: every one of the first 1000 and of the
+// last 600, and every 7th between (all of them in the campaign)
+static uint64_t next_place(uint64_t n, uint64_t places)
+{
+    if (n < 1000 || n + 600 >= places || getenv("ATTACK_CAMPAIGN")) {
+        return n + 1;
+    }
+    return n + 7 < places - 600 ? n + 7 : places - 600;
+}
+
 // The fault the input was built for, at every place where it can happen
 static void fitted(int op, const input_t *in, int word_bits, tally_t *tally)
 {
     const counts_t counts = refused(op, in, "input");
-    // the lost commands: the MUL of u1 or u2 (within the first 1000 commands), or
-    // the conversion of b at the start of a key check. The writes of a verification
-    // that matter all come before the point tables, within the first 1500.
+    // the lost commands: the MUL of u1 or u2, or the conversion of b at the start of
+    // a key check (within the first 200). A verification is tried to its end.
     const int lose = in->kind[0] == 'F' || !strcmp(in->kind, "Z");
     const uint64_t all = lose ? counts.commands : counts.writes;
-    const uint64_t limit = !lose ? 1500 : op == VERIFY ? 1000 : 200;
+    const uint64_t limit = op == VERIFY ? all : lose ? 200 : 1500;
     const uint64_t places = all < limit ? all : limit;
 
-    for (uint64_t n = 0; n < places; n++) {
+    for (uint64_t n = 0; n < places; n = next_place(n, places)) {
         tally->accepted += inject(op, in, lose ? FEM_FAULT_LOSE : FEM_FAULT_WRITE, n,
                                   (uint32_t)(in->bit % word_bits));
         tally->injections++;
@@ -325,6 +340,109 @@ static void test_wrong_products(void)
     }
 }
 
+// out = a b modulo the group order, computed with the engine (and no fault)
+static void times_mod_n(const uint8_t *a, const uint8_t *b, uint8_t *out)
+{
+    uint32_t limbs[FIELD_ENGINE_MAX_LIMBS];
+
+    CHECK(field_engine_select(&fe, &ecc.n) == FIELD_ENGINE_OK, "select n");
+    field_engine_bytes_to_limbs(limbs, a, BYTES);
+    field_engine_write_limbs(&fe, 40, limbs);
+    field_engine_to_mont(41, 40);
+    field_engine_bytes_to_limbs(limbs, b, BYTES);
+    field_engine_write_limbs(&fe, 42, limbs);
+    field_engine_mul(43, 41, 42);
+    field_engine_read_limbs(&fe, 43, limbs);
+    field_engine_limbs_to_bytes(out, limbs, BYTES);
+}
+
+// x(Q) modulo n of what the last verification left in registers QX = 0 and QZ = 2
+static void x_of_q(uint8_t *out)
+{
+    uint32_t exponent[FIELD_ENGINE_MAX_LIMBS], limbs[FIELD_ENGINE_MAX_LIMBS];
+    uint8_t x[96] = { 0 }, one[96] = { 0 };
+
+    fe.fault = 0;
+    CHECK(field_engine_select(&fe, &ecc.p) == FIELD_ENGINE_OK, "select p");
+    memcpy(exponent, ecc.p.n, sizeof(exponent));
+    exponent[0] -= 2;
+    field_engine_pow(&fe, 40, 2, exponent); // 1/Z, 0 for Z = 0
+    field_engine_mul(41, 0, 40);
+    field_engine_from_mont(42, 41);
+    field_engine_read_limbs(&fe, 42, limbs);
+    field_engine_limbs_to_bytes(x, limbs, BYTES);
+    one[BYTES - 1] = 1;
+    times_mod_n(x, one, out);
+}
+
+// r = x(Q) of a run with one fault, and s and z such that u1 and u2 stay what
+// they were in that run, so that the same fault leaves the same Q again
+static void fit_to(const uint8_t *x, input_t *in)
+{
+    *in = shared_q;
+    memcpy(in->r, x, BYTES);
+    times_mod_n(x, shared_q.hash, in->hash);
+    times_mod_n(x, shared_q.s, in->s);
+}
+
+// A signature fitted to the Q that a fault leaves: for every command of a
+// verification, lost, find that Q and then present its x as r
+static void test_faulted_q(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+
+    for (int c = 0; c < 2; c++) {
+        const int w = configs[c][0];
+        uint8_t one[96] = { 0 }, x[96];
+        input_t probe, fitted_in;
+        unsigned long tried = 0, accepted = 0;
+        uint64_t commands = 0, first = 0;
+
+        start(w, configs[c][1]);
+        prepare(0); // also prepares both moduli
+        fem_restore();
+        one[BYTES - 1] = 1;
+        fit_to(one, &probe);
+
+        // without a fault the fitted tuple is a good signature: the arithmetic here is right
+        CHECK(run(VERIFY, &probe) != ECC_FE_OK, "r = 1");
+        x_of_q(x);
+        fit_to(x, &fitted_in);
+        uint8_t good[96];
+        memcpy(good, x, sizeof(good));
+        fem_restore();
+        CHECK(run(VERIFY, &fitted_in) == ECC_FE_OK, "P-%d w%d: the fitted signature without a fault",
+              8 * (int)BYTES, w);
+
+        fem_restore();
+        const fem_stats_t at_start = *fem_stats();
+        run(VERIFY, &probe);
+        for (int i = 0; i < FEM_OPS; i++) {
+            commands += fem_stats()->commands[i] - at_start.commands[i];
+        }
+
+        for (uint64_t n = 0; n < commands; n = next_place(n, commands)) {
+            inject(VERIFY, &probe, FEM_FAULT_LOSE, n, 0);
+            x_of_q(x);
+            if (!memcmp(x, good, BYTES)) {
+                continue; // Q is right, or was not reached: the tuple is a good signature
+            }
+            fit_to(x, &fitted_in);
+            if (inject(VERIFY, &fitted_in, FEM_FAULT_LOSE, n, 0)) {
+                if (!accepted++) {
+                    first = n;
+                }
+            }
+            tried++;
+        }
+        printf("P-%d, %d bit words, r fitted to Q: %lu lost commands, %lu accepted\n", 8 * (int)BYTES, w, tried,
+               accepted);
+        CHECK(!accepted, "P-%d w%d: fitted signature accepted %lu times, first with command %llu of %llu lost",
+              8 * (int)BYTES, w, accepted, (unsigned long long)first, (unsigned long long)commands);
+        fflush(stdout);
+    }
+}
+
 // Every fault of the model at every index of one refused operation
 static void every_fault(int op, const input_t *in, int word_bits, tally_t tally[6])
 {
@@ -431,6 +549,7 @@ int main(int argc, char **argv)
         } else {
             test_fitted_faults();
             test_wrong_products();
+            test_faulted_q();
         }
     }
     return test_report("ecc_fe_attack_test");

@@ -7,6 +7,8 @@ usage: gen_ecc_attack_vectors.py > attack.txt
   VALID <Px> <Py> <z> <r> <s>       a good signature of the key the forgeries use
   FORGE <kind> <bit> <Px> <Py> <z> <r> <s>
   PT <kind> <bit> <x> <y>           a point that is not on the curve
+  Q <Px> <Py> <a> <b>               r = x, s = x b, z = x a: u1 and u2 do not
+                                    depend on x, which is x(Q) of a faulted run
 
 The private key only makes the public key and VALID; no forgery uses it.
 """
@@ -112,6 +114,11 @@ def signatures(C):
     k = digest(b"nonce", size) % n
     r = C.mul(k, C.G)[0] % n
     print("VALID", *map(C.h, (P[0], P[1], z, r, pow(k, -1, n) * (z + r * d) % n)))
+
+    # A fault in the double multiplication: fit r to the point it leaves
+    u1 = digest(b"first scalar", size) % n
+    b = pow(digest(b"second scalar", size) % n, -1, n)
+    print("Q", *map(C.h, (P[0], P[1], u1 * b % n, b)))
 
     # F0, the MUL of u1 lost on a wiped engine: u1 = 0, u2 = b. Any message.
     T = C.mul(7, P)
