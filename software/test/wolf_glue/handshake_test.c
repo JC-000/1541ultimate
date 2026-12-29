@@ -71,6 +71,12 @@ static const char *in_certs(const char *name, const char *suffix)
 // those seen since the trust anchor was loaded
 static int fault_at = -1, operation;
 
+// Set: connection() leaves its WOLFSSL object here, open
+static WOLFSSL **keep_open;
+
+// The library has no memory while this is set
+static int heap_empty;
+
 // wolf_ecc_load_root() of <certs>/<name>.der
 static int load_root(WOLFSSL_CTX *ctx, const char *name)
 {
@@ -142,7 +148,7 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     test_time_unset = h->clock_unset;
     operation = 0;
 
-    ssl = wolf_ecc_connection_new(ctx);
+    result.error = wolf_ecc_connection_new(ctx, &ssl);
     if (ssl) {
         const char *host = h->host ? h->host : "localhost";
         wolfSSL_SetIOReadCtx(ssl, &pair[0]);
@@ -165,13 +171,15 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
                 snprintf(result.cipher, sizeof(result.cipher), "%s", wolfSSL_get_cipher_name(ssl));
             }
         }
-    } else {
-        result.error = MEMORY_E; // wolfSSL_new gives no reason
     }
     result.hs = *wolf_ecc_stats();
     test_time_offset = 0;
     test_time_unset = 0;
-    wolfSSL_free(ssl);
+    if (keep_open) {
+        *keep_open = ssl;
+    } else {
+        wolfSSL_free(ssl);
+    }
     close(pair[0]);
     waitpid(child, &status, 0);
     CHECK(!WIFEXITED(status) || WEXITSTATUS(status) != 2, "%s: the server did not start", h->name);
@@ -629,7 +637,7 @@ static void root_loading(void)
 static long heap_live;
 static void *heap_take(size_t n)
 {
-    size_t *p = malloc(n + 16);
+    size_t *p = heap_empty ? NULL : malloc(n + 16);
     if (!p) {
         return NULL;
     }
@@ -737,6 +745,38 @@ static void reused_context(void)
            heap_live - first);
     CHECK(connected == 50, "%s: %d connected", m.name, connected);
     CHECK(first > 0 && heap_live - first < 100, "%s: the heap grew by %ld", m.name, heap_live - first);
+    wolfSSL_CTX_free(ctx);
+}
+
+// One connection object per context: while one exists, open and idle included,
+// another is refused, and says why
+static void one_connection_object(void)
+{
+    hs_t h = case_a;
+    h.name = "a connection kept open";
+    WOLFSSL_CTX *ctx = context_new();
+    load_roots(ctx, &h);
+    WOLFSSL *open = NULL;
+    keep_open = &open;
+    result_t r = connection(ctx, &h);
+    keep_open = NULL;
+    CHECK(r.ok && open, "%s: error %d", h.name, r.error);
+
+    WOLFSSL *second = open;
+    int ret = wolf_ecc_connection_new(ctx, &second);
+    printf("  %-34s second object: %d\n", h.name, ret);
+    CHECK(ret == BAD_STATE_E && !second, "second connection object: %d", ret);
+    wolfSSL_free(open);
+
+    heap_empty = 1;
+    second = (WOLFSSL *)&h;
+    ret = wolf_ecc_connection_new(ctx, &second);
+    heap_empty = 0;
+    CHECK(ret == MEMORY_E && !second, "connection object without memory: %d", ret);
+
+    h.name = "after the open one is freed";
+    r = connection(ctx, &h);
+    CHECK(r.ok, "%s: error %d", h.name, r.error);
     wolfSSL_CTX_free(ctx);
 }
 
@@ -918,6 +958,7 @@ int main(int argc, char **argv)
     rsa_keys();
     root_loading();
     reused_context();
+    one_connection_object();
     clock_unset();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
