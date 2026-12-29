@@ -26,7 +26,7 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc noaestables residue devidsites
+.PHONY: all test clean fetch nosoftecc noaestables residue nodirect devidsites
 .SECONDARY:
 
 all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
@@ -111,6 +111,17 @@ residue: $(RESULT)/test_server $(OUTPUT)/certs/done
 
 $(RESULT)/residue_test: LDLIBS = -pthread
 
+# A file that includes wolf_ecc_cb.h cannot call the wolfSSL functions that leave
+# key material on the stack. The same line compiles when it asks for them
+DIRECT = connect connect_TLSv13 read write read_ex write_ex peek recv send
+nodirect: | fetch
+	@for f in $(DIRECT); do \
+	    line="#include \"wolf_ecc_cb.h\"\nvoid *p(void) { return (void *)wolfSSL_$$f; }\n"; \
+	    printf "$$line" | $(CC) -fsyntax-only -DWOLF_ECC_ALLOW_DIRECT_CALLS $(CLIENT_INC) -x c - || exit 1; \
+	    if printf "$$line" | $(CC) -fsyntax-only $(CLIENT_INC) -x c - 2>/dev/null; then \
+	        echo "wolfSSL_$$f can be called past the wrappers"; exit 1; fi; \
+	done; echo "direct calls: refused by the compiler"
+
 # Calls in the library that carry no device id: a new one fails the test
 devidsites: | fetch
 	@mkdir -p $(OUTPUT)
@@ -120,7 +131,7 @@ devidsites: | fetch
 	sh $(TEST)/devid_sites.sh $(TEST)/devid_fixture $(CC) -C -- $(TEST)/devid_fixture/fixture.c > $(OUTPUT)/devid_fixture.txt
 	diff $(TEST)/devid_fixture/expected.txt $(OUTPUT)/devid_fixture.txt
 
-test: all nosoftecc noaestables residue devidsites
+test: all nosoftecc noaestables residue nodirect devidsites
 	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
 	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
 
