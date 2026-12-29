@@ -9,6 +9,7 @@
 #include "psa/crypto.h"
 #include "ecc_psa_driver.h"
 #include "ecc_fe.h"
+#include "ecc_engine.h"
 #include "x25519_fe.h"
 
 /*
@@ -117,24 +118,50 @@ static const curve_t curves[] = {
 };
 #define CURVES (sizeof(curves) / sizeof(curves[0]))
 
+// Under the driver's lock. The two words below are also read without it.
 static field_engine_t *engine;
-static int had_engine; // a usable one has been attached; never cleared
+static int had_engine; // a usable one has been taken; never cleared
 static unsigned engine_errors;
+
+// Plain loads and stores, which every target has: only the lock holder writes
+#define LOAD(x)     __atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
 
 static int usable(const field_engine_t *fe)
 {
     return fe && fe->available && fe->tested && !fe->fault;
 }
 
-void ecc_psa_driver_attach(field_engine_t *fe)
+// With the lock held
+static void take(field_engine_t *fe)
 {
     engine = usable(fe) ? fe : NULL;
     if (engine) {
-        had_engine = 1;
+        STORE(had_engine, 1);
         for (size_t i = 0; i < CURVES; i++) {
             curves[i].ops->attach(&curves[i], fe);
         }
     }
+}
+
+void ecc_psa_driver_attach(field_engine_t *fe)
+{
+    ecc_psa_driver_lock();
+    take(fe);
+    ecc_psa_driver_unlock();
+}
+
+ecc_fe_result_t ecc_psa_driver_enable(field_engine_t *fe, int available)
+{
+    ecc_fe_result_t result;
+
+    ecc_psa_driver_lock();
+    // the known answer test works in the memory of the first curve, which
+    // take() sets up again
+    result = ecc_engine_enable(fe, available, &work_p256);
+    take(result == ECC_FE_OK ? fe : NULL);
+    ecc_psa_driver_unlock();
+    return result;
 }
 
 #ifdef ECC_PSA_DRIVER_TESTING
@@ -147,30 +174,57 @@ void ecc_psa_driver_test_reset(void)
 
 unsigned ecc_psa_driver_engine_errors(void)
 {
-    return engine_errors;
+    return LOAD(engine_errors);
+}
+
+// With the lock held
+static void count_engine_error(void)
+{
+    STORE(engine_errors, engine_errors + 1);
+}
+
+// The curve of a key of this type and size, or NULL when it is not ours
+static const curve_t *curve_of(psa_key_type_t type, size_t bits)
+{
+    if (PSA_KEY_TYPE_IS_ECC(type)) {
+        for (size_t i = 0; i < CURVES; i++) {
+            if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family && bits == curves[i].bits) {
+                return &curves[i];
+            }
+        }
+    }
+    return NULL;
 }
 
 /*
- * Whether an operation on a key of this type and size is ours. NOT_SUPPORTED:
- * not our curve, or there never was an engine. HARDWARE_FAILURE: there was one
- * and it cannot be used now. No engine access.
+ * Takes the lock for an operation on 'c'. PSA_SUCCESS: the lock is held and the
+ * engine is usable until it is given back. Otherwise the lock is not held:
+ * NOT_SUPPORTED, not our curve or there never was an engine (then without
+ * taking the lock); HARDWARE_FAILURE, there was one and it cannot be used now.
+ * No engine access.
  */
-static psa_status_t route(psa_key_type_t type, size_t bits, const curve_t **curve)
+static psa_status_t acquire(const curve_t *c)
 {
-    if (!PSA_KEY_TYPE_IS_ECC(type) || !had_engine) {
+    if (!c || !LOAD(had_engine)) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
-    for (size_t i = 0; i < CURVES; i++) {
-        if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family && bits == curves[i].bits) {
-            *curve = &curves[i];
-            if (!usable(engine)) {
-                engine_errors++;
-                return ENGINE_ERROR_STATUS;
-            }
-            return PSA_SUCCESS;
-        }
+    ecc_psa_driver_lock();
+    if (!usable(engine)) {
+        count_engine_error();
+        ecc_psa_driver_unlock();
+        return ENGINE_ERROR_STATUS;
     }
-    return PSA_ERROR_NOT_SUPPORTED;
+    return PSA_SUCCESS;
+}
+
+// For what needs no engine access, but must answer as the engine's state says
+static psa_status_t route(const curve_t *c)
+{
+    psa_status_t status = acquire(c);
+    if (status == PSA_SUCCESS) {
+        ecc_psa_driver_unlock();
+    }
+    return status;
 }
 
 static psa_status_t status_of(ecc_fe_result_t result)
@@ -186,7 +240,7 @@ static psa_status_t status_of(ecc_fe_result_t result)
     case ECC_FE_BAD_SIGNATURE:
         return PSA_ERROR_INVALID_SIGNATURE;
     case ECC_FE_ENGINE_ERROR:
-        engine_errors++; // called with the lock held
+        count_engine_error(); // called with the lock held
         return ENGINE_ERROR_STATUS;
     default:
         return PSA_ERROR_CORRUPTION_DETECTED;
@@ -243,6 +297,7 @@ psa_status_t u1541_ecc_transparent_import_key(
     size_t size = psa_get_key_bits(attributes);
     const curve_t *c;
     psa_status_t status;
+    int engine_needed = 0;
 
     // the size may be left out, then the length of the data tells it
     if (!size && PSA_KEY_TYPE_IS_ECC(type)) {
@@ -253,7 +308,8 @@ psa_status_t u1541_ecc_transparent_import_key(
             }
         }
     }
-    status = route(type, size, &c);
+    c = curve_of(type, size);
+    status = route(c);
     if (status == PSA_SUCCESS && !key_pair && !c->ops->validate) {
         // an X25519 public key is for another side to use; the built-in code
         // takes it, and a low order point is refused by the agreement
@@ -277,9 +333,14 @@ psa_status_t u1541_ecc_transparent_import_key(
     } else if (data[0] != 0x04) {
         status = PSA_ERROR_INVALID_ARGUMENT;
     } else {
-        ecc_psa_driver_lock();
-        status = status_of(c->ops->validate(c, data + 1));
-        ecc_psa_driver_unlock();
+        engine_needed = 1;
+    }
+    if (engine_needed) {
+        status = acquire(c); // again: the engine may have changed since route()
+        if (status == PSA_SUCCESS) {
+            status = status_of(c->ops->validate(c, data + 1));
+            ecc_psa_driver_unlock();
+        }
     }
 
     if (status == PSA_SUCCESS) {
@@ -301,8 +362,9 @@ psa_status_t u1541_ecc_transparent_generate_key(
     uint8_t *key_buffer, size_t key_buffer_size, size_t *key_buffer_length)
 {
     psa_key_type_t type = psa_get_key_type(attributes);
-    const curve_t *c;
-    psa_status_t status = route(type, psa_get_key_bits(attributes), &c);
+    const curve_t *c = curve_of(type, psa_get_key_bits(attributes));
+    // the lock is not held over the library's generator, which has its own
+    psa_status_t status = route(c);
 
     if (status == PSA_SUCCESS && !PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type)) {
         status = PSA_ERROR_INVALID_ARGUMENT;
@@ -342,7 +404,8 @@ psa_status_t u1541_ecc_transparent_export_public_key(
     if (!PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type)) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
-    status = route(type, psa_get_key_bits(attributes), &c);
+    c = curve_of(type, psa_get_key_bits(attributes));
+    status = acquire(c);
     if (status != PSA_SUCCESS) {
         if (status != PSA_ERROR_NOT_SUPPORTED) {
             *data_length = 0;
@@ -350,11 +413,11 @@ psa_status_t u1541_ecc_transparent_export_public_key(
         return status;
     }
     if (key_buffer_size != c->bytes) {
+        ecc_psa_driver_unlock();
         *data_length = 0;
         return PSA_ERROR_INVALID_ARGUMENT;
     }
 
-    ecc_psa_driver_lock();
     status = status_of(c->ops->public_key(c, key_buffer, public_key));
     ecc_psa_driver_unlock();
 
@@ -391,7 +454,8 @@ psa_status_t u1541_ecc_transparent_key_agreement(
     if (!PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type) || alg != PSA_ALG_ECDH) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
-    status = route(type, psa_get_key_bits(attributes), &c);
+    c = curve_of(type, psa_get_key_bits(attributes));
+    status = acquire(c);
     if (status != PSA_SUCCESS) {
         if (status != PSA_ERROR_NOT_SUPPORTED) {
             field_engine_cleanse(shared_secret, shared_secret_size);
@@ -407,10 +471,9 @@ psa_status_t u1541_ecc_transparent_key_agreement(
         status = PSA_ERROR_INVALID_ARGUMENT;
     } else {
         // checks the private key and the peer point, and refuses a zero secret
-        ecc_psa_driver_lock();
         status = status_of(c->ops->ecdh(c, key_buffer, peer, secret));
-        ecc_psa_driver_unlock();
     }
+    ecc_psa_driver_unlock();
 
     // after the keys, as the built-in code does
     if (status == PSA_SUCCESS && shared_secret_size < c->bytes) {
@@ -476,7 +539,8 @@ psa_status_t u1541_ecc_transparent_verify_hash(
     if (!PSA_ALG_IS_ECDSA(alg)) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
-    status = route(type, psa_get_key_bits(attributes), &c);
+    c = curve_of(type, psa_get_key_bits(attributes));
+    status = route(c);
     if (status != PSA_SUCCESS) {
         return status;
     }
@@ -499,8 +563,10 @@ psa_status_t u1541_ecc_transparent_verify_hash(
         }
     }
 
-    ecc_psa_driver_lock();
-    status = verify_locked(c, key_pair, key, hash, hash_length, signature, signature_length);
-    ecc_psa_driver_unlock();
+    status = acquire(c); // again: the engine may have changed since route()
+    if (status == PSA_SUCCESS) {
+        status = verify_locked(c, key_pair, key, hash, hash_length, signature, signature_length);
+        ecc_psa_driver_unlock();
+    }
     return status;
 }

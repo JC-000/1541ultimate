@@ -13,7 +13,6 @@
 #include "trng.h"
 
 static field_engine_t fe;
-static ecc_fe_t enable_work;
 static pthread_mutex_t driver_mutex;
 static int dead_trng;
 
@@ -93,8 +92,7 @@ void engine_up(int word_bits, int stride_bits)
 {
     ecc_psa_driver_attach(NULL);
     fem_init(word_bits, stride_bits);
-    CHECK(ecc_engine_enable(&fe, 1, &enable_work) == ECC_FE_OK, "engine enable");
-    ecc_psa_driver_attach(&fe);
+    CHECK(ecc_psa_driver_enable(&fe, 1) == ECC_FE_OK, "engine enable");
 }
 
 void engine_absent(void)

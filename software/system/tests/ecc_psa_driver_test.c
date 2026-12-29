@@ -380,6 +380,13 @@ static void all_three(const psa_key_attributes_t *pair, const psa_key_attributes
     CHECK(verify(pub, s.signer, 65, ECDSA, s.hash, 32, s.signature, 64) == expected, "%s: verify", what);
 }
 
+// Attaching takes the lock; this test counts the locks of the operations
+static void attach_uncounted(field_engine_t *fe_)
+{
+    ecc_psa_driver_attach(fe_);
+    locks--;
+}
+
 // No engine: NOT_SUPPORTED whatever the input, and not one engine access
 static void test_absent(void)
 {
@@ -394,10 +401,10 @@ static void test_absent(void)
     fem_stats_clear();
     locks = 0;
     all_three(&pair, &pub, NOT_SUPPORTED, "never attached");
-    ecc_psa_driver_attach(NULL);
+    attach_uncounted(NULL);
     all_three(&pair, &pub, NOT_SUPPORTED, "attached NULL");
     field_engine_init(&none, 0);
-    ecc_psa_driver_attach(&none);
+    attach_uncounted(&none);
     all_three(&pair, &pub, NOT_SUPPORTED, "not available");
     CHECK(export_key(&pair, junk, 1, out, 0, "absent") == NOT_SUPPORTED, "bad input, absent");
     CHECK(agree(&pair, junk, 1, PSA_ALG_ECDH, junk, 3, out, 0, "absent") == NOT_SUPPORTED, "bad input, absent");
@@ -409,7 +416,7 @@ static void test_absent(void)
     // an engine that was set up but has not passed ecc_engine_enable()
     static field_engine_t untested;
     field_engine_init(&untested, 1);
-    ecc_psa_driver_attach(&untested);
+    attach_uncounted(&untested);
     fem_stats_clear();
     all_three(&pair, &pub, NOT_SUPPORTED, "not enabled");
     CHECK(generate(&pair, out, 32, "not enabled") == NOT_SUPPORTED, "generate, not enabled");

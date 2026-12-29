@@ -32,6 +32,7 @@
 
 #include "psa/crypto_types.h"
 #include "field_engine.h"
+#include "ecc_engine.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,20 +40,33 @@ extern "C" {
 
 /*
  * Supplied by the integration (there is no default, so that leaving them out does
- * not link). They give the caller sole use of the driver's working memory, and
- * through it of the engine, for a whole operation: tens of milliseconds. It must
- * be a mutex with priority inheritance. field_engine_lock() nests inside it.
+ * not link). They give the caller sole use of the driver's working memory and
+ * state, and through it of the engine, for a whole operation or enable: tens of
+ * milliseconds. It must be a mutex with priority inheritance, set up before the
+ * first call below; it need not be recursive. field_engine_lock() nests inside
+ * it, and nothing else is locked or waited for while it is held.
  * Never call the entry points from the UCI Server task.
  */
 void ecc_psa_driver_lock(void);
 void ecc_psa_driver_unlock(void);
 
 /*
+ * Enables the engine (ecc_engine_enable(), which runs the known answer test) and
+ * gives it to the driver, all under the driver's lock, so that it is safe while
+ * other tasks use the library. This is the way to enable the engine at start-up
+ * and again after a fault: calling ecc_engine_enable() on an engine that the
+ * driver has is not. 'available' must only be non zero when the FPGA has the
+ * engine. ECC_FE_OK: the driver uses it. Anything else: it does not, and if it
+ * had one before, every operation now fails until an enable succeeds.
+ */
+ecc_fe_result_t ecc_psa_driver_enable(field_engine_t *fe, int available);
+
+/*
  * Gives the driver an engine that ecc_engine_enable() has accepted, or takes it
  * away with NULL. 'fe' stays valid. An engine that is not enabled is not taken.
  * Until a usable one has been given every entry point returns NOT_SUPPORTED;
- * from then on, without a usable one, PSA_ERROR_HARDWARE_FAILURE. No engine
- * access; call before the first use of the library, not concurrently.
+ * from then on, without a usable one, PSA_ERROR_HARDWARE_FAILURE. Takes the
+ * driver's lock. No engine access.
  */
 void ecc_psa_driver_attach(field_engine_t *fe);
 

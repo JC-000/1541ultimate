@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include "psa/crypto.h"
 #include "ecc_psa_driver.h"
 #include "ecc_engine.h"
@@ -16,11 +17,10 @@
 #include "test_util.h"
 
 #define WORKERS   6
-#define ENABLES   40
+#define ENABLES   20
 #define MIN_ROUNDS 3 // of every worker, after the last enable
 
 static field_engine_t fe;
-static ecc_fe_t enable_work;
 static pthread_mutex_t mutex;
 
 void ecc_psa_driver_lock(void)
@@ -54,13 +54,15 @@ static const char *const SHARED =
 
 static uint8_t private_key[32], peer[65], shared[32];
 
-static int stop;
-static unsigned long rounds, failed, software;
+static int stop, taking_away;
+static unsigned long rounds, failed, refused, software, failed_enables;
 
 static void count(psa_status_t status)
 {
     if (status == PSA_ERROR_NOT_SUPPORTED) {
         __atomic_fetch_add(&software, 1, __ATOMIC_RELAXED);
+    } else if (status == PSA_ERROR_HARDWARE_FAILURE && __atomic_load_n(&taking_away, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&refused, 1, __ATOMIC_RELAXED);
     } else if (status != PSA_SUCCESS) {
         __atomic_fetch_add(&failed, 1, __ATOMIC_RELAXED);
     }
@@ -88,14 +90,24 @@ static void *worker(void *argument)
         }
         (void)ecc_psa_driver_engine_errors();
         __atomic_fetch_add(&rounds, 1, __ATOMIC_RELAXED);
+        usleep(1000); // a mutex need not be fair: leave it to the enabling thread
     }
     return NULL;
 }
 
-// What the integration does to enable the engine again
-static ecc_fe_result_t enable_again(void)
+static void *toggler(void *argument)
 {
-    return ecc_engine_enable(&fe, 1, &enable_work);
+    (void)argument;
+    for (int i = 0; i < ENABLES; i++) {
+        ecc_psa_driver_attach(NULL);
+        sched_yield();
+        if (ecc_psa_driver_enable(&fe, 1) != ECC_FE_OK) {
+            __atomic_fetch_add(&failed_enables, 1, __ATOMIC_RELAXED);
+        }
+        sched_yield();
+    }
+    __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
+    return NULL;
 }
 
 int main(void)
@@ -112,8 +124,7 @@ int main(void)
     hex_to_bytes(SHARED, shared, 32);
 
     fem_init(32, 4);
-    CHECK(ecc_engine_enable(&fe, 1, &enable_work) == ECC_FE_OK, "engine enable");
-    ecc_psa_driver_attach(&fe);
+    CHECK(ecc_psa_driver_enable(&fe, 1) == ECC_FE_OK, "engine enable");
 
     for (int i = 0; i < WORKERS; i++) {
         pthread_create(&thread[i], NULL, worker, NULL);
@@ -123,14 +134,22 @@ int main(void)
         while (__atomic_load_n(&rounds, __ATOMIC_RELAXED) < seen + 2) {
             sched_yield();
         }
-        bad += enable_again() != ECC_FE_OK;
+        bad += ecc_psa_driver_enable(&fe, 1) != ECC_FE_OK;
     }
-    __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
+    printf("%d enables: %lu failed, %lu failed operations, %lu passed to software\n",
+           ENABLES, bad, __atomic_load_n(&failed, __ATOMIC_RELAXED),
+           __atomic_load_n(&software, __ATOMIC_RELAXED));
+    // then the engine is also taken away in between: an error, never software
+    __atomic_store_n(&taking_away, 1, __ATOMIC_RELEASE);
+    pthread_t toggle;
+    pthread_create(&toggle, NULL, toggler, NULL);
+    pthread_join(toggle, NULL);
     for (int i = 0; i < WORKERS; i++) {
         pthread_join(thread[i], NULL);
     }
-    printf("%d enables, %lu failed; %lu rounds, %lu failed operations, %lu passed to software\n",
-           ENABLES, bad, rounds, failed, software);
+    bad += failed_enables;
+    printf("%lu rounds, %lu failed operations, %lu refused while taken away, %lu passed to software\n",
+           rounds, failed, refused, software);
     CHECK(bad == 0, "%lu of %d enables failed", bad, ENABLES);
     CHECK(failed == 0, "%lu operations failed", failed);
     CHECK(software == 0, "%lu operations passed to software", software);

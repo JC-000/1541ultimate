@@ -58,16 +58,24 @@ with `trng.c`.
 ## Run time
 
 The integration supplies `ecc_psa_driver_lock()` / `_unlock()` (a mutex with
-priority inheritance), enables the engine with `ecc_engine_enable()` once the
-FPGA is known to have it, and gives it to `ecc_psa_driver_attach()` only when
-that returned `ECC_FE_OK`. Never probe for the engine: on an FPGA without it, its
-address is DRAM.
+priority inheritance, set up first) and, once the FPGA is known to have the
+engine, calls `ecc_psa_driver_enable()`, at start-up and again after a fault.
+It runs the known answer test and takes the lock, so tasks may be using the
+library. Do not call `ecc_engine_enable()` on an engine the driver has, and
+never probe for the engine: on an FPGA without it, its address is DRAM.
 
-An engine that fails afterwards gives `PSA_ERROR_HARDWARE_FAILURE`. A wrong
-status register leaves it failed for every operation until it is enabled again.
-A TLS handshake fails with whatever error the library makes of it at that step,
-which in most steps does not name the engine (host test: only a fault at the key
-share arrived as `PSA_ERROR_HARDWARE_FAILURE`);
+| State of the driver | Operations on our curves |
+|---|---|
+| never had a usable engine (none, or the first enable failed) | NOT_SUPPORTED: software, unless the build has none |
+| engine enabled | on the engine |
+| after a wrong status register | `PSA_ERROR_HARDWARE_FAILURE` |
+| an enable failed or was refused, or `ecc_psa_driver_attach(NULL)`, after there was an engine | `PSA_ERROR_HARDWARE_FAILURE` |
+| a later enable succeeded | on the engine |
+
+A wrong result caught by a check on it is `PSA_ERROR_HARDWARE_FAILURE` for that
+operation. A TLS handshake fails with whatever error the library makes of it at
+that step, which in most steps does not name the engine (host test: only a fault
+at the key share arrived as `PSA_ERROR_HARDWARE_FAILURE`);
 `ecc_psa_driver_engine_errors()` tells whether the engine was the cause.
 
 ## Tests
