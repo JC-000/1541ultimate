@@ -19,7 +19,7 @@ extern "C" {
 
 // A WC_CIPHER_AES_GCM request. Returns what wc_AesGcmEncrypt() or _Decrypt()
 // is to return, or CRYPTOCB_UNAVAILABLE for what is left to the library: a
-// nonce that is not 12 bytes, and every call of a build without
+// nonce that is not 12 bytes, a tag shorter than the library takes, and every call of a build without
 // WC_AES_BITSLICED.
 //
 // 'out' may be 'in', or start before it. An 'out' that starts inside 'in' is

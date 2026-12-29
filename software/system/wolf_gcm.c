@@ -105,7 +105,7 @@ static int run(Aes *aes, byte *out, const byte *in, word32 sz, const byte *nonce
 {
     uintptr_t ahead = (uintptr_t)out - (uintptr_t)in;
 
-    if (nonce_size != NONCE_BYTES || tag_size > WC_AES_BLOCK_SIZE) {
+    if (nonce_size != NONCE_BYTES || tag_size < WOLFSSL_MIN_AUTH_TAG_SZ || tag_size > WC_AES_BLOCK_SIZE) {
         return CRYPTOCB_UNAVAILABLE;
     }
     if (ahead != 0 && ahead < sz) {
