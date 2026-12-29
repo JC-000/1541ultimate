@@ -218,8 +218,8 @@ static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 ha
     return 0;
 }
 
-// The key is stored with the clamped scalar (RFC 7748 section 5), as the key
-// generation of the library itself stores it
+// The drawn bytes are clamped (RFC 7748 section 5) twice, both times not here:
+// x25519_fe for the arithmetic, and the import below for what is stored
 static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
 {
     byte k[X25519_FE_BYTES], u[X25519_FE_BYTES];
@@ -232,9 +232,6 @@ static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
     x25519_fe_init(&x25519, &engine);
     ret = wc_RNG_GenerateBlock(rng, k, sizeof(k));
     if (ret == 0) {
-        k[0] &= 248;
-        k[31] &= 127;
-        k[31] |= 64;
         ret = result_of(x25519_fe_public_key(&x25519, k, u));
     }
     if (ret == 0) {
