@@ -423,7 +423,7 @@ static DecodedCert *certificate_new(const byte *der, word32 size)
 
     if (cert) {
         wc_InitDecodedCert(cert, der, size, NULL);
-        if (wc_ParseCert(cert, CERT_TYPE, NO_VERIFY, NULL) != 0) {
+        if (wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL) != 0) {
             wc_FreeDecodedCert(cert);
             XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
             cert = NULL;
