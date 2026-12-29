@@ -20,7 +20,7 @@
  * accept only after a second computation, which does not use R^2 or the b loaded
  * for the first, and a zero test that must say no, so that one wrong zero flag
  * cannot turn a refusal into ECC_FE_OK. The two share the modulus and, in verify,
- * the computed point. With a private key,
+ * the computed point, which must be on the curve. With a private key,
  * the accumulated point is also checked before every addition to be at infinity
  * exactly while the digits of the key say so.
  *
