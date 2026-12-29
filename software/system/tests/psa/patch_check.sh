@@ -113,16 +113,35 @@ for function in verify_hash generate_key key_agreement; do
     done
 done
 
+# Neither a hash list that lists nothing, nor new hashes for another driver list
+fresh
+echo "# nothing" > "$OUT/hashes"
+status=0
+U1541_TFPSA_HASHES="$OUT/hashes" $PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 && status=1
+result $status "empty hash list: refused"
+fresh
+echo '["mbedtls_test_transparent_driver.json"]' > "$OUT/lib/tf-psa-crypto/scripts/data_files/driver_jsons/driverlist.json"
+rehash
+status=0
+U1541_TFPSA_HASHES="$OUT/hashes" $PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 && status=1
+grep -q "apply.py: driverlist.json" "$OUT/log" || status=1
+result $status "another driver list, hashes accepted: refused"
+
 # The check of the generated files by itself
 fresh
-$PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1
+$PREPARE "$OUT/lib" "$OUT/out" >"$OUT/log" 2>&1 ||
+    { cat "$OUT/log"; echo "patch_check: $checks checks, $((failures + 1)) failures"; exit 1; }
 cp -R "$OUT/out/core" "$OUT/core"
 generated=psa_crypto_driver_wrappers.h
-miswired() { # what, awk program
-    awk "$2" "$OUT/core/$generated" > "$OUT/out/core/$generated"
+rejected() { # what
     status=0
     python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/out/core" >"$OUT/log" 2>&1 && status=1
+    grep -q "^check_wrappers.py: u1541_" "$OUT/log" || status=1
     result $status "$1: rejected by check_wrappers.py"
+}
+miswired() { # what, awk program
+    awk "$2" "$OUT/core/$generated" > "$OUT/out/core/$generated"
+    rejected "$1"
 }
 awk '/u1541_ecc_transparent_verify_hash\(/ { sub(/u1541_ecc_transparent_verify_hash/, "nothing") }
      /^static inline psa_status_t psa_driver_wrapper_sign_hash\(/ { sign = 1 }
@@ -130,12 +149,17 @@ awk '/u1541_ecc_transparent_verify_hash\(/ { sub(/u1541_ecc_transparent_verify_h
          print "status = u1541_ecc_transparent_verify_hash();"
          print "if( status != PSA_ERROR_NOT_SUPPORTED )"; sign = 0; next }
      { print }' "$OUT/core/$generated" > "$OUT/out/core/$generated"
-status=0
-python3 "$SYSTEM/tfpsa_patch/check_wrappers.py" "$OUT/out/core" >"$OUT/log" 2>&1 && status=1
-result $status "verify call moved to sign_hash: rejected by check_wrappers.py"
+rejected "verify call moved to sign_hash"
 miswired "verify call gone" '{ sub(/u1541_ecc_transparent_verify_hash/, "nothing"); print }'
 miswired "status of a call ignored" '/u1541_ecc_transparent_key_agreement\(/ { call = 1 }
     call && /status != PSA_ERROR_NOT_SUPPORTED/ { sub(/status !=/, "status =="); call = 0 } { print }'
+miswired "a second verify call" '{ print }
+    /psa_driver_wrapper_sign_hash\(/ { print "status = u1541_ecc_transparent_verify_hash();" }'
+miswired "verify call behind the built-in code" '
+    /u1541_ecc_transparent_verify_hash\(/ { sub(/u1541_ecc_transparent_verify_hash/, "nothing"); gone = 1 }
+    { print }
+    gone && /psa_verify_hash_builtin\(/ { print "status = u1541_ecc_transparent_verify_hash();"
+        print "if( status != PSA_ERROR_NOT_SUPPORTED )"; gone = 0 }'
 
 echo "patch_check: $checks checks, $failures failures"
 [ $failures -eq 0 ]
