@@ -26,7 +26,7 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc
+.PHONY: all test clean fetch nosoftecc residue
 .SECONDARY:
 
 all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
@@ -62,7 +62,7 @@ OBJS = $(addprefix $(OUTPUT)/,$(addsuffix .o,$(OURS))) $(OUTPUT)/field_engine_mo
 
 $(RESULT)/%_test: $(TEST)/%_test.c $(OBJS) $(OUTPUT)/libclient.a $(HDRS)
 	@mkdir -p $(RESULT)
-	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) $< $(OBJS) $(OUTPUT)/libclient.a -o $@
+	$(CC) $(CFLAGS) $(WARN) $(CLIENT_INC) $< $(OBJS) $(OUTPUT)/libclient.a $(LDLIBS) -o $@
 
 $(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
 	@mkdir -p $(RESULT)
@@ -76,7 +76,14 @@ nosoftecc: $(RESULT)/handshake_test
 	@if nm $(RESULT)/handshake_test | grep -E ' [tT] _?(sp_ecc_|sp_256_|sp_384_|ecc_projective|ecc_map|fe_mul|fe_init|curve25519$$|curve25519_blind|wc_ecc_mulmod)'; then \
 	    echo "software ECC is linked into the client"; exit 1; else echo "nm: no software ECC or X25519 in the client"; fi
 
-test: all nosoftecc
+# What the glue leaves on the stack, seen only without the sanitizers
+residue:
+	$(MAKE) OUTPUT=$(OUTPUT)/plain RESULT=$(RESULT)/plain SAN= EXTRA="-Os $(EXTRA)" $(RESULT)/plain/residue_test
+	./$(RESULT)/plain/residue_test
+
+$(RESULT)/residue_test: LDLIBS = -pthread
+
+test: all nosoftecc residue
 	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
 	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
 
