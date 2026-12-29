@@ -68,7 +68,7 @@ $(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) $(WARN) $(SERVER_INC) $< $(OUTPUT)/libserver.a -o $@
 
-$(OUTPUT)/certs/done: $(TEST)/gen_certs.sh
+$(OUTPUT)/certs/done: $(TEST)/gen_certs.sh $(TEST)/alter_sig.py
 	sh $(TEST)/gen_certs.sh $(OUTPUT)/certs
 
 # No software ECC or X25519 in the client binary: nothing there could have run it

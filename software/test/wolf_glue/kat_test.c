@@ -442,6 +442,153 @@ static void device_edges(const char *path)
     wc_curve25519_free(&x2);
 }
 
+// One DER element with a short form length
+static int tlv(byte *out, int tag, const byte *value, int n)
+{
+    int at = 0;
+    out[at++] = (byte)tag;
+    if (n > 127) {
+        out[at++] = 0x81;
+    }
+    out[at++] = (byte)n;
+    memcpy(out + at, value, (size_t)n);
+    return at + n;
+}
+
+static int der_pair(byte *out, const byte *r, int rl, const byte *s, int sl)
+{
+    byte body[200];
+    int n = tlv(body, 0x02, r, rl);
+    n += tlv(body + n, 0x02, s, sl);
+    return tlv(out, 0x30, body, n);
+}
+
+// The signature encodings the software path of the library refuses, given to the
+// device. Only the one DER encoding of r and s is taken.
+static ecc_key strict_key;
+static byte strict_hash[32];
+
+static void der_case(const char *name, const byte *sig, int len, int want_error)
+{
+    wc_CryptoInfo info;
+    int res = 1;
+    byte *copy = malloc(len ? (size_t)len : 1); // exact size: ASan sees a read past it
+
+    memcpy(copy, sig, (size_t)len);
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_ECDSA_VERIFY;
+    info.pk.eccverify.sig = copy;
+    info.pk.eccverify.siglen = (word32)len;
+    info.pk.eccverify.hash = strict_hash;
+    info.pk.eccverify.hashlen = sizeof(strict_hash);
+    info.pk.eccverify.res = &res;
+    info.pk.eccverify.key = &strict_key;
+    int ret = wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL);
+    free(copy);
+    CHECK(res == 0, "%s: accepted (ret %d)", name, ret);
+    CHECK(!want_error || ret == ASN_ECC_KEY_E, "%s: ret %d", name, ret);
+}
+
+static void der_strictness(const char *path)
+{
+    static char text[2048];
+    static const char *order = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+    char kind[8], a[5][401];
+    byte qx[32], qy[32], hash[200], r[34] = { 0 }, s[34] = { 0 }, n[33] = { 0 }, sig[200], t[220];
+    byte zero[1] = { 0 };
+    int expected, found = 0, l, res = 0;
+    FILE *f = fopen(path, "r");
+
+    // A good signature whose r and s have the top bit set: DER puts 00 before them
+    while (f && !found && fgets(text, sizeof(text), f)) {
+        if (sscanf(text, "%7s %d %400s %400s %400s %400s %400s", kind, &expected, a[0], a[1], a[2], a[3], a[4]) == 7 &&
+            !strcmp(kind, "VER") && expected == 0 && strlen(a[2]) == 64 && a[3][0] >= '8' && a[4][0] >= '8') {
+            unhex(qx, a[0]);
+            unhex(qy, a[1]);
+            unhex(hash, a[2]);
+            unhex(r + 1, a[3]);
+            unhex(s + 1, a[4]);
+            found = 1;
+        }
+    }
+    if (f) {
+        fclose(f);
+    }
+    CHECK(found, "no signature with the top bits set");
+    unhex(n + 1, order);
+    memcpy(strict_hash, hash, sizeof(strict_hash));
+    CHECK(wc_ecc_init_ex(&strict_key, NULL, WOLF_ECC_DEVID) == 0, "init");
+    CHECK(wc_ecc_import_unsigned(&strict_key, qx, qy, NULL, ECC_SECP256R1) == 0, "import");
+
+    l = der_pair(sig, r, 33, s, 33);
+    CHECK(wc_ecc_verify_hash(sig, (word32)l, hash, 32, &res, &strict_key) == 0 && res == 1, "good signature");
+
+    memcpy(t, sig, (size_t)l);
+    t[l] = 0;
+    der_case("a byte after the SEQUENCE", t, l + 1, 1);
+    memcpy(t, sig, (size_t)l);
+    t[1] = (byte)(t[1] + 2);
+    t[l] = 0x05;
+    t[l + 1] = 0x00;
+    der_case("an element after s", t, l + 2, 1);
+    der_case("negative r", t, der_pair(t, r + 1, 32, s, 33), 1);
+    der_case("negative s", t, der_pair(t, r, 33, s + 1, 32), 1);
+    byte padded[35] = { 0 };
+    memcpy(padded + 1, r, 33);
+    der_case("r with a needless 00", t, der_pair(t, padded, 34, s, 33), 1);
+    memcpy(padded + 1, s, 33);
+    der_case("s with a needless 00", t, der_pair(t, r, 33, padded, 34), 1);
+    // Lengths in a longer form than needed. l is 2 + 70 here
+    t[0] = 0x30;
+    t[1] = 0x81;
+    memcpy(t + 2, sig + 1, (size_t)l - 1);
+    der_case("SEQUENCE length in one long byte", t, l + 1, 1);
+    t[1] = 0x82;
+    t[2] = 0;
+    memcpy(t + 3, sig + 1, (size_t)l - 1);
+    der_case("SEQUENCE length in two long bytes", t, l + 2, 1);
+    memcpy(t, sig, 3);
+    t[1] = (byte)(t[1] + 1);
+    t[3] = 0x81;
+    memcpy(t + 4, sig + 3, (size_t)l - 3);
+    der_case("INTEGER length in one long byte", t, l + 1, 1);
+    memcpy(t, sig, (size_t)l);
+    t[1] = 0x80;
+    t[l] = 0;
+    t[l + 1] = 0;
+    der_case("indefinite length", t, l + 2, 1);
+    memcpy(t, sig, (size_t)l);
+    t[0] = 0x31;
+    der_case("SET for SEQUENCE", t, l, 1);
+    memcpy(t, sig, (size_t)l);
+    t[2] = 0x03;
+    der_case("BIT STRING for INTEGER", t, l, 1);
+    der_case("truncated", sig, l - 1, 1);
+    der_case("empty", sig, 0, 1);
+    der_case("an empty SEQUENCE", (const byte *)"\x30\x00", 2, 1);
+    der_case("an empty INTEGER", t, der_pair(t, r, 0, s, 33), 0);
+    // Well formed, outside 1 .. n-1
+    der_case("r = 0", t, der_pair(t, zero, 1, s, 33), 0);
+    der_case("s = 0", t, der_pair(t, r, 33, zero, 1), 0);
+    der_case("r = n", t, der_pair(t, n, 33, s, 33), 0);
+    der_case("s = n", t, der_pair(t, r, 33, n, 33), 0);
+    // r + n and s + n: 33 significant bytes
+    for (int which = 0; which < 2; which++) {
+        byte sum[33];
+        const byte *v = which ? s : r;
+        unsigned carry = 0;
+        for (int i = 32; i >= 0; i--) {
+            unsigned x = v[i] + n[i] + carry;
+            sum[i] = (byte)x;
+            carry = x >> 8;
+        }
+        der_case(which ? "s + n" : "r + n", t,
+                 which ? der_pair(t, r, 33, sum, 33) : der_pair(t, sum, 33, s, 33), 0);
+    }
+    wc_ecc_free(&strict_key);
+}
+
 // A second entropy source that counts what it is asked for
 static int source_calls, source_longest;
 static int source_yes(void)
@@ -515,6 +662,7 @@ int main(int argc, char **argv)
     CHECK(s->x25519_keygen && s->x25519_shared, "x25519 not reached");
 
     device_edges(argv[1]);
+    der_strictness(argv[1]);
     seed_edges();
 
     wc_FreeRng(&vector_rng);

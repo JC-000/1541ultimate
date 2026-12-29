@@ -1,6 +1,7 @@
 #!/bin/sh
 # Throw-away CAs and server chains for handshake_test. usage: gen_certs.sh <directory>
 set -e
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 mkdir -p "$1"
 cd "$1"
 O=${OPENSSL:-openssl}
@@ -62,6 +63,24 @@ for c in p256 p384; do
     cat $c-badleaf.pem $c-int.pem > $c-badleaf-chain.pem
     key $c $c-other.key
 done
+
+# Leaves whose signature the issuer did make, encoded in ways DER does not allow
+T=$(dirname "$SELF")
+python3 -I "$T/alter_sig.py" trailing p256-leaf.pem p256-trail.pem
+tries=0
+until python3 -I "$T/alter_sig.py" negative p256-leaf.pem p256-neg.pem; do
+    # no INTEGER with a leading 00 to drop: sign the same request again
+    tries=$((tries + 1))
+    [ $tries -lt 40 ]
+    $O x509 -req -in p256-leaf.csr -CA p256-int.pem -CAkey p256-int.key -sha256 -days 3650 \
+        -set_serial "0x$($O rand -hex 8)" -extfile leaf.ext -out p256-leaf-again.pem 2>/dev/null
+    mv p256-leaf-again.pem p256-leaf.pem
+done
+# The chain may have been built from an earlier signature of the leaf
+cat p256-leaf.pem p256-int.pem > p256-chain.pem
+cat p256-leaf.pem p256-badint.pem > p256-badint-chain.pem
+cat p256-trail.pem p256-int.pem > p256-trail-chain.pem
+cat p256-neg.pem p256-int.pem > p256-neg-chain.pem
 
 # The same subject as p256-root, another key
 SUBJECT=p256-root

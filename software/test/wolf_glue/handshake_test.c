@@ -291,6 +291,16 @@ static void bad_handshakes(void)
     must_fail(&h, "the leaf is not signed by the intermediate");
 
     h = case_a;
+    h.name = "leaf signature with a byte after it";
+    h.chain = "p256-trail-chain";
+    must_fail(&h, "the signature of the leaf is not DER");
+
+    h = case_a;
+    h.name = "leaf signature with a negative INTEGER";
+    h.chain = "p256-neg-chain";
+    must_fail(&h, "the signature of the leaf is not DER");
+
+    h = case_a;
     h.name = "bad CertificateVerify";
     h.key = "p256-other";
     must_fail(&h, "the server does not have the key of its certificate");
