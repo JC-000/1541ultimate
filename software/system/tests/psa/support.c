@@ -99,5 +99,5 @@ void engine_up(int word_bits, int stride_bits)
 
 void engine_absent(void)
 {
-    ecc_psa_driver_attach(NULL);
+    ecc_psa_driver_test_reset();
 }

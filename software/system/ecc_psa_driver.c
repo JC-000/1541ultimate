@@ -15,8 +15,12 @@
  * The status of an operation that the engine could not do right: its status
  * register was wrong, or a check of a result failed. It is an error to the
  * caller, never handed to the built-in code, so that a bad engine is seen. A
- * wrong status register also leaves the fault flag set, and every operation on
- * our curves then answers this until ecc_engine_enable() has passed again.
+ * wrong status register also leaves the fault flag set.
+ *
+ * Once the driver has had a usable engine, every state in which it has none (a
+ * fault, a failed or refused enable, the engine taken away) answers every
+ * operation on our curves with this, until an enable succeeds. Software does the
+ * work only when there never was an engine.
  */
 #define ENGINE_ERROR_STATUS PSA_ERROR_HARDWARE_FAILURE
 
@@ -114,17 +118,32 @@ static const curve_t curves[] = {
 #define CURVES (sizeof(curves) / sizeof(curves[0]))
 
 static field_engine_t *engine;
+static int had_engine; // a usable one has been attached; never cleared
 static unsigned engine_errors;
+
+static int usable(const field_engine_t *fe)
+{
+    return fe && fe->available && fe->tested && !fe->fault;
+}
 
 void ecc_psa_driver_attach(field_engine_t *fe)
 {
-    engine = fe;
-    if (fe) {
+    engine = usable(fe) ? fe : NULL;
+    if (engine) {
+        had_engine = 1;
         for (size_t i = 0; i < CURVES; i++) {
             curves[i].ops->attach(&curves[i], fe);
         }
     }
 }
+
+#ifdef ECC_PSA_DRIVER_TESTING
+void ecc_psa_driver_test_reset(void)
+{
+    engine = NULL;
+    had_engine = 0;
+}
+#endif
 
 unsigned ecc_psa_driver_engine_errors(void)
 {
@@ -133,22 +152,22 @@ unsigned ecc_psa_driver_engine_errors(void)
 
 /*
  * Whether an operation on a key of this type and size is ours. NOT_SUPPORTED:
- * not our curve, or there is no enabled engine. HARDWARE_FAILURE: the engine has
- * failed since it was enabled. No engine access.
+ * not our curve, or there never was an engine. HARDWARE_FAILURE: there was one
+ * and it cannot be used now. No engine access.
  */
 static psa_status_t route(psa_key_type_t type, size_t bits, const curve_t **curve)
 {
-    if (!PSA_KEY_TYPE_IS_ECC(type) || !engine || !engine->available) {
+    if (!PSA_KEY_TYPE_IS_ECC(type) || !had_engine) {
         return PSA_ERROR_NOT_SUPPORTED;
     }
     for (size_t i = 0; i < CURVES; i++) {
         if (PSA_KEY_TYPE_ECC_GET_FAMILY(type) == curves[i].family && bits == curves[i].bits) {
             *curve = &curves[i];
-            if (engine->fault) {
+            if (!usable(engine)) {
                 engine_errors++;
                 return ENGINE_ERROR_STATUS;
             }
-            return engine->tested ? PSA_SUCCESS : PSA_ERROR_NOT_SUPPORTED;
+            return PSA_SUCCESS;
         }
     }
     return PSA_ERROR_NOT_SUPPORTED;

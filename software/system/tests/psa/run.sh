@@ -26,7 +26,7 @@ T=$OUT/tfpsa
 INCLUDES="-I$SYSTEM -I$SYSTEM/mbedtls -I$TESTS -I$HERE -I$MBED/include -I$MBED/library -I$T/include
     -I$T/drivers/builtin/include -I$T/drivers/builtin/src -I$T/core -I$T/dispatch -I$T/extras
     -I$T/platform -I$T/utilities"
-FLAGS="-O2 -g -std=gnu11 -DRUNS_ON_PC -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
+FLAGS="-O2 -g -std=gnu11 -DRUNS_ON_PC -DECC_PSA_DRIVER_TESTING -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
     -DTF_PSA_CRYPTO_CONFIG_FILE=\"u1541_crypto_config.h\" -DMBEDTLS_USER_CONFIG_FILE=\"test_config.h\""
 
 build() { # name, extra flags

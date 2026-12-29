@@ -10,11 +10,13 @@
  * tfpsa_patch/README.md) and goes on to its built-in code when one returns
  * PSA_ERROR_NOT_SUPPORTED.
  *
- * NOT_SUPPORTED, with no output touched, is returned when there is no enabled
- * engine and when the curve, key type or algorithm is not one of ours. Whether
+ * NOT_SUPPORTED, with no output touched, is returned when the driver has never
+ * had a usable engine, when the curve, key type or algorithm is not one of ours,
+ * and for P-384 on an engine whose registers are too narrow for it. Whether
  * software then does the work is a build option of the crypto configuration
  * (U1541_ECC_NO_SOFTWARE_FALLBACK): without the built-in code the caller gets
- * the NOT_SUPPORTED. An engine that fails is an error,
+ * the NOT_SUPPORTED. Once there was an engine, anything that keeps it from being
+ * used (a fault, a failed self test, being taken away) is an error,
  * PSA_ERROR_HARDWARE_FAILURE, never handed to software.
  *
  * Keys are in PSA export format: a private key is the big endian scalar, a
@@ -46,12 +48,18 @@ void ecc_psa_driver_lock(void);
 void ecc_psa_driver_unlock(void);
 
 /*
- * Gives the driver the engine, or takes it away with NULL. 'fe' has been set up
- * by field_engine_init() (and enabled, where the curve code asks for that) and
- * stays valid. Until this is called every entry point returns NOT_SUPPORTED. No
- * engine access; call before the first use of the library, not concurrently.
+ * Gives the driver an engine that ecc_engine_enable() has accepted, or takes it
+ * away with NULL. 'fe' stays valid. An engine that is not enabled is not taken.
+ * Until a usable one has been given every entry point returns NOT_SUPPORTED;
+ * from then on, without a usable one, PSA_ERROR_HARDWARE_FAILURE. No engine
+ * access; call before the first use of the library, not concurrently.
  */
 void ecc_psa_driver_attach(field_engine_t *fe);
+
+#ifdef ECC_PSA_DRIVER_TESTING
+/* Host tests only: forgets that there ever was an engine */
+void ecc_psa_driver_test_reset(void);
+#endif
 
 /* How many operations were failed because of an engine error */
 unsigned ecc_psa_driver_engine_errors(void);
