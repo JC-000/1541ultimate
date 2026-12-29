@@ -8,6 +8,7 @@
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/curve25519.h>
+#include <wolfssl/wolfcrypt/asn.h>
 #include "ecc_engine.h"
 #include "x25519_fe.h"
 #ifndef NO_RSA
@@ -425,6 +426,77 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
         return BAD_FUNC_ARG;
     }
     return 0;
+}
+
+// The fields of a DER certificate, checked against nothing. NULL if it is none
+static DecodedCert *certificate_new(const byte *der, word32 size)
+{
+    DecodedCert *cert = (DecodedCert *)XMALLOC(sizeof(DecodedCert), NULL, DYNAMIC_TYPE_DCERT);
+
+    if (cert) {
+        wc_InitDecodedCert(cert, der, size, NULL);
+        if (wc_ParseCert(cert, CERT_TYPE, NO_VERIFY, NULL) != 0) {
+            wc_FreeDecodedCert(cert);
+            XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
+            cert = NULL;
+        }
+    }
+    return cert;
+}
+
+static void certificate_free(DecodedCert *cert)
+{
+    wc_FreeDecodedCert(cert);
+    XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
+}
+
+// 0 when the key of the certificate is not RSA or is an allowed RSA key
+static int check_rsa_key_of(const DecodedCert *cert)
+{
+    int ret = 0;
+#ifndef NO_RSA
+    if (cert->keyOID == RSAk || cert->keyOID == RSAPSSk) {
+        RsaKey *key = (RsaKey *)XMALLOC(sizeof(RsaKey), NULL, DYNAMIC_TYPE_RSA);
+        word32 index = 0;
+
+        if (!key) {
+            return MEMORY_E;
+        }
+        ret = wc_InitRsaKey(key, NULL);
+        if (ret == 0) {
+            ret = wc_RsaPublicKeyDecode(cert->publicKey, &index, key, cert->pubKeySize);
+            if (ret == 0 && !rsa_key_allowed(key)) {
+                ret = RSA_KEY_SIZE_E;
+            }
+            wc_FreeRsaKey(key);
+        }
+        XFREE(key, NULL, DYNAMIC_TYPE_RSA);
+    }
+#else
+    (void)cert;
+#endif
+    return ret;
+}
+
+int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
+{
+    DecodedCert *cert = certificate_new(der, (word32)size);
+    int ret;
+
+    if (!cert) {
+        return ASN_PARSE_E;
+    }
+    ret = check_rsa_key_of(cert);
+    certificate_free(cert);
+    if (ret == 0) {
+        ret = wolfSSL_CTX_load_verify_buffer(ctx, der, size, WOLFSSL_FILETYPE_ASN1);
+        if (ret == WOLFSSL_SUCCESS) {
+            ret = 0;
+        } else if (ret >= 0) {
+            ret = WOLFSSL_FATAL_ERROR;
+        }
+    }
+    return ret;
 }
 
 const wolf_ecc_stats_t *wolf_ecc_stats(void)

@@ -63,6 +63,11 @@ void wolf_ecc_unregister(void);
 // Device id, TLS 1.3 cipher suite order (ChaCha20 first) and groups of a context
 int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
 
+// Loads a trust anchor (one certificate, DER). Returns 0, or an error: one with an
+// RSA key that the rule above does not allow is refused here (RSA_KEY_SIZE_E).
+// Loaded by the library's own call, such an anchor is taken and verifies nothing.
+int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
+
 const wolf_ecc_stats_t *wolf_ecc_stats(void);
 void wolf_ecc_stats_clear(void);
 
