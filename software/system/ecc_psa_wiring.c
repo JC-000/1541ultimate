@@ -5,6 +5,7 @@
  */
 #include <string.h>
 #include "psa/crypto.h"
+#include "mbedtls/pk.h"
 #include "ecc_psa_driver.h"
 
 // RFC 4754 section 8.1: public key, SHA-256 of "abc", signature r || s
@@ -24,6 +25,9 @@ static const uint8_t sig_s[32] = {
     0x75, 0x94, 0xbb, 0x1e, 0xa0, 0xc8, 0x92, 0x12, 0x74, 0x8b, 0xff, 0x3b, 0x3d, 0x5b, 0x03, 0x15 };
 
 #define P256 PSA_ECC_FAMILY_SECP_R1
+// Of the pinned release: the public key in operations(), two by
+// mbedtls_pk_parse_public_key() and one by mbedtls_pk_verify_ext()
+#define EXPECTED_IMPORTS 4
 
 static psa_status_t operations(void)
 {
@@ -66,20 +70,70 @@ static psa_status_t operations(void)
     return status;
 }
 
-psa_status_t ecc_psa_driver_check_wiring(void)
+// The same signature, verified as certificate and CertificateVerify signatures
+// are: a parsed public key, a DER signature, mbedtls_pk_verify_ext()
+static psa_status_t tls_verify(void)
 {
+    // SubjectPublicKeyInfo of a P-256 key, up to X
+    static const uint8_t spki_head[27] = {
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04 };
+    // r and s both have their top bit set, so each is a 33 byte INTEGER
+    static const uint8_t der_head[5] = { 0x30, 0x46, 0x02, 0x21, 0x00 };
+    static const uint8_t der_middle[3] = { 0x02, 0x21, 0x00 };
+    uint8_t spki[sizeof(spki_head) + sizeof(sig_public)];
+    uint8_t der[sizeof(der_head) + 32 + sizeof(der_middle) + 32];
+    mbedtls_pk_context pk;
+
+    memcpy(spki, spki_head, sizeof(spki_head));
+    memcpy(spki + sizeof(spki_head), sig_public, sizeof(sig_public));
+    memcpy(der, der_head, sizeof(der_head));
+    memcpy(der + 5, sig_r, 32);
+    memcpy(der + 37, der_middle, sizeof(der_middle));
+    memcpy(der + 40, sig_s, 32);
+
+    mbedtls_pk_init(&pk);
+    int ret = mbedtls_pk_parse_public_key(&pk, spki, sizeof(spki));
+    if (!ret) {
+        ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, &pk, MBEDTLS_MD_SHA256, sig_hash,
+                                    sizeof(sig_hash), der, sizeof(der));
+    }
+    mbedtls_pk_free(&pk);
+    return ret ? PSA_ERROR_GENERIC_ERROR : PSA_SUCCESS;
+}
+
+// The calls of the entry points that operations() and tls_verify() make
+static psa_status_t counted_operations(void)
+{
+    static const unsigned expected[ECC_PSA_ENTRIES] = {
+        [ECC_PSA_IMPORT_KEY] = EXPECTED_IMPORTS, [ECC_PSA_GENERATE_KEY] = 1,
+        [ECC_PSA_EXPORT_PUBLIC_KEY] = 1, [ECC_PSA_KEY_AGREEMENT] = 1, [ECC_PSA_VERIFY_HASH] = 2 };
     unsigned before[ECC_PSA_ENTRIES];
     for (int i = 0; i < ECC_PSA_ENTRIES; i++) {
         before[i] = ecc_psa_driver_calls((ecc_psa_entry_t)i);
     }
     psa_status_t status = operations();
+    if (status == PSA_SUCCESS) {
+        status = tls_verify();
+    }
     if (status != PSA_SUCCESS) {
         return status;
     }
     for (int i = 0; i < ECC_PSA_ENTRIES; i++) {
-        if (ecc_psa_driver_calls((ecc_psa_entry_t)i) == before[i]) {
+        if (ecc_psa_driver_calls((ecc_psa_entry_t)i) - before[i] != expected[i]) {
             return PSA_ERROR_GENERIC_ERROR;
         }
     }
     return PSA_SUCCESS;
+}
+
+psa_status_t ecc_psa_driver_check_wiring(void)
+{
+    ecc_psa_driver_refuse(0);
+    // without an engine the calls are counted too, and software does the work
+    psa_status_t status = ecc_psa_driver_ready() ? counted_operations() : PSA_ERROR_BAD_STATE;
+    if (status != PSA_SUCCESS) {
+        ecc_psa_driver_refuse(1);
+    }
+    return status;
 }

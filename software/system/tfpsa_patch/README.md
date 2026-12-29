@@ -99,15 +99,19 @@ library. Do not call `ecc_engine_enable()` on an engine the driver has, and
 never probe for the engine: on an FPGA without it, its address is DRAM.
 
 After `psa_crypto_init()` and a successful enable it calls
-`ecc_psa_driver_check_wiring()` (`../ecc_psa_wiring.c`) and serves no TLS unless
-that returns `PSA_SUCCESS`: a library whose wrappers do not call the driver
-would otherwise do everything in software without a word.
+`ecc_psa_driver_check_wiring()` (`../ecc_psa_wiring.c`), once, before other tasks
+use the library, and serves no TLS unless that returns `PSA_SUCCESS`: a library
+that does not call the driver would otherwise do everything in software without a
+word. The check verifies a signature the way TLS does and counts the calls; on
+failure the driver refuses every operation on our curves. The whole contract of
+the platform file is in `../ecc_psa_driver.h`.
 
 | State of the driver | Operations on our curves |
 |---|---|
 | never had a usable engine (none, or the first enable failed) | NOT_SUPPORTED: software, unless the build has none |
-| engine enabled | on the engine |
+| engine enabled | on the engine; P-384 on a too narrow one in software; the square root of a compressed point in software |
 | after a wrong status register | `PSA_ERROR_HARDWARE_FAILURE` |
+| the start-up check failed | `PSA_ERROR_HARDWARE_FAILURE`, also without an engine, until a check succeeds |
 | an enable failed or was refused, or `ecc_psa_driver_attach(NULL)`, after there was an engine | `PSA_ERROR_HARDWARE_FAILURE` |
 | a later enable succeeded | on the engine |
 

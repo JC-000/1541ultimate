@@ -746,6 +746,40 @@ static void test_states(void)
     state("given again", PSA_SUCCESS);
 }
 
+// What the start-up check and the platform file use
+static void test_refused_and_counts(void)
+{
+    psa_key_attributes_t pair = attributes(KEY_PAIR, 256, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH);
+    uint8_t out[128];
+
+    ecc_psa_driver_test_reset();
+    CHECK(!ecc_psa_driver_ready(), "ready without an engine");
+    unsigned passed = ecc_psa_driver_passed_on();
+    state("never had an engine", NOT_SUPPORTED);
+    // three in all_three(), two imports and one generate
+    CHECK(ecc_psa_driver_passed_on() == passed + 6, "passed on: %u", ecc_psa_driver_passed_on() - passed);
+    ecc_psa_driver_refuse(1);
+    state("refused, never had an engine", HARDWARE);
+    CHECK(ecc_psa_driver_passed_on() == passed + 6, "a refusal counted as passed on");
+    ecc_psa_driver_test_reset();
+    state("reset", NOT_SUPPORTED);
+
+    draws = draws_scripted = 0;
+    fresh_engine(32);
+    CHECK(ecc_psa_driver_ready(), "not ready with an engine");
+    passed = ecc_psa_driver_passed_on();
+    state("given", PSA_SUCCESS);
+    CHECK(ecc_psa_driver_passed_on() == passed, "an operation on the engine counted as passed on");
+    ecc_psa_driver_refuse(1);
+    state("refused", HARDWARE);
+    ecc_psa_driver_refuse(0);
+    state("no longer refused", PSA_SUCCESS);
+    fem_force_status(0xFFFFFFFFu);
+    CHECK(export_key(&pair, s.d, 32, out, 65, "fault") == HARDWARE, "fault");
+    fem_force_status(0);
+    CHECK(!ecc_psa_driver_ready(), "ready after a fault");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -765,6 +799,7 @@ int main(int argc, char **argv)
     }
     test_engine_error();
     test_states();
+    test_refused_and_counts();
     for (int i = 0; i < 3; i++) {
         printf("vector lines run (both widths), %s: KEY %lu, PUB %lu, DH %lu, VER %lu\n",
                i == 0 ? "P-256" : i == 1 ? "P-384" : "X25519",

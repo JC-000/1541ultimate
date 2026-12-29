@@ -67,7 +67,7 @@ output/ecc_psa_driver_test: ecc_psa_driver_test.c field_engine_model.c field_eng
 	@test -n "$(TF_PSA_CRYPTO)" || { echo "set TF_PSA_CRYPTO"; exit 1; }
 	mkdir -p output
 	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) -Dfield_engine_io_read=model_io_read -Dfield_engine_io_write=model_io_write -c field_engine_model.c -o output/field_engine_model_psa.o
-	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) ecc_psa_driver_test.c output/field_engine_model_psa.o $(PSA_DRIVER_SOURCES) -o $@
+	$(CC) $(CFLAGS) -std=c11 -DRUNS_ON_PC -I. -I.. $(PSA_INCLUDES) -DECC_PSA_DRIVER_TESTING ecc_psa_driver_test.c output/field_engine_model_psa.o $(PSA_DRIVER_SOURCES) -o $@
 
 # The driver with several host threads, while the engine is enabled again
 PSA_THREAD_DEPS = ecc_psa_thread_test.c field_engine_model.c field_engine_model.h test_util.h $(PSA_DRIVER_SOURCES) ../ecc_psa_driver.h ../ecc_engine.h ../ecc_fe.h ../x25519_fe.h ../field_engine.h ../field_engine_io.h

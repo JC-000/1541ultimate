@@ -20,8 +20,9 @@
  *
  * Once the driver has had a usable engine, every state in which it has none (a
  * fault, a failed or refused enable, the engine taken away) answers every
- * operation on our curves with this, until an enable succeeds. Software does the
- * work only when there never was an engine.
+ * operation on our curves with this, until an enable succeeds. So does a failed
+ * start-up check, until one succeeds. Software does the work only when there never
+ * was an engine, and for P-384 on an engine too narrow for it.
  */
 #define ENGINE_ERROR_STATUS PSA_ERROR_HARDWARE_FAILURE
 
@@ -123,6 +124,8 @@ static field_engine_t *engine;
 static int had_engine; // a usable one has been taken; never cleared
 static unsigned engine_errors;
 static unsigned calls[ECC_PSA_ENTRIES];
+static int refused; // the start-up check failed; also read without the lock
+static unsigned passed_on;
 
 // Plain loads and stores, which every target has: only the lock holder writes
 #define LOAD(x)     __atomic_load_n(&(x), __ATOMIC_RELAXED)
@@ -170,8 +173,27 @@ void ecc_psa_driver_test_reset(void)
 {
     engine = NULL;
     had_engine = 0;
+    refused = 0;
 }
 #endif
+
+void ecc_psa_driver_refuse(int refuse)
+{
+    STORE(refused, refuse);
+}
+
+int ecc_psa_driver_ready(void)
+{
+    ecc_psa_driver_lock();
+    int ready = usable(engine);
+    ecc_psa_driver_unlock();
+    return ready;
+}
+
+unsigned ecc_psa_driver_passed_on(void)
+{
+    return LOAD(passed_on);
+}
 
 unsigned ecc_psa_driver_engine_errors(void)
 {
@@ -188,6 +210,12 @@ unsigned ecc_psa_driver_calls(ecc_psa_entry_t entry)
 static void entered(ecc_psa_entry_t entry)
 {
     STORE(calls[entry], LOAD(calls[entry]) + 1);
+}
+
+// Without the lock, as entered()
+static void count_passed_on(void)
+{
+    STORE(passed_on, LOAD(passed_on) + 1);
 }
 
 // With the lock held
@@ -213,12 +241,19 @@ static const curve_t *curve_of(psa_key_type_t type, size_t bits)
  * Takes the lock for an operation on 'c'. PSA_SUCCESS: the lock is held and the
  * engine is usable until it is given back. Otherwise the lock is not held:
  * NOT_SUPPORTED, not our curve or there never was an engine (then without
- * taking the lock); HARDWARE_FAILURE, there was one and it cannot be used now.
- * No engine access.
+ * taking the lock); HARDWARE_FAILURE, there was one and it cannot be used now,
+ * or the start-up check failed. No engine access.
  */
 static psa_status_t acquire(const curve_t *c)
 {
-    if (!c || !LOAD(had_engine)) {
+    if (!c) {
+        return PSA_ERROR_NOT_SUPPORTED;
+    }
+    if (LOAD(refused)) {
+        return ENGINE_ERROR_STATUS;
+    }
+    if (!LOAD(had_engine)) {
+        count_passed_on();
         return PSA_ERROR_NOT_SUPPORTED;
     }
     ecc_psa_driver_lock();
@@ -245,7 +280,8 @@ static psa_status_t status_of(ecc_fe_result_t result)
     switch (result) {
     case ECC_FE_OK:
         return PSA_SUCCESS;
-    case ECC_FE_UNAVAILABLE:
+    case ECC_FE_UNAVAILABLE: // P-384 on an engine too narrow for it
+        count_passed_on();
         return PSA_ERROR_NOT_SUPPORTED;
     case ECC_FE_BAD_PUBLIC_KEY:
     case ECC_FE_BAD_PRIVATE_KEY:

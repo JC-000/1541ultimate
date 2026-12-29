@@ -12,12 +12,33 @@
  *
  * NOT_SUPPORTED, with no output touched, is returned when the driver has never
  * had a usable engine, when the curve, key type or algorithm is not one of ours,
- * and for P-384 on an engine whose registers are too narrow for it. Whether
+ * and for P-384 on an engine whose registers are too narrow for it (also after
+ * there was a wider one; the one exception to the rule below). Whether
  * software then does the work is a build option of the crypto configuration
  * (U1541_ECC_NO_SOFTWARE_FALLBACK): without the built-in code the caller gets
  * the NOT_SUPPORTED. Once there was an engine, anything that keeps it from being
  * used (a fault, a failed self test, being taken away) is an error,
- * PSA_ERROR_HARDWARE_FAILURE, never handed to software.
+ * PSA_ERROR_HARDWARE_FAILURE, never handed to software. The same after a failed
+ * ecc_psa_driver_check_wiring().
+ *
+ * In the default build two things run in software with the engine present: that
+ * P-384 case, and the square root of a compressed point in a certificate (the
+ * driver interface has no entry point for it). Importing an X25519 public key is
+ * left to the built-in code too.
+ *
+ * What the platform file of a firmware has to do (none is written yet):
+ *   1. supply the lock below, then psa_crypto_init();
+ *   2. with an FPGA that has the engine, call ecc_psa_driver_enable() and report
+ *      its result;
+ *   3. only after ECC_FE_OK, call ecc_psa_driver_check_wiring(), once, before
+ *      any other task uses the library;
+ *   4. serve no TLS when either of the two failed. The driver refuses its own
+ *      operations after a failed check, but not after a failed first enable
+ *      with no check, and it cannot stop a library that does not call it;
+ *   5. log for every handshake how much ecc_psa_driver_calls() of each entry
+ *      point, ecc_psa_driver_passed_on() and ecc_psa_driver_engine_errors()
+ *      rose. Software operations that do not come through the driver cannot be
+ *      counted in a product build.
  *
  * Keys are in PSA export format: a private key is the big endian scalar, a
  * public key 0x04 || X || Y, a signature r || s, the shared secret X.
@@ -85,12 +106,32 @@ typedef enum {
 unsigned ecc_psa_driver_calls(ecc_psa_entry_t entry);
 
 /*
- * In ecc_psa_wiring.c, which needs the built library. Runs one operation of each
- * kind through the PSA API on P-256 and checks that each reached the driver: a
- * library whose wrappers do not call it does all the work in software without a
- * word. Call after psa_crypto_init() and a successful ecc_psa_driver_enable(),
- * before other tasks use the library, and do not serve TLS unless it returns
- * PSA_SUCCESS. PSA_ERROR_GENERIC_ERROR: an entry point was not reached.
+ * How many operations on our curves the driver did not take and answered
+ * NOT_SUPPORTED because there is no engine for them (none ever, or too narrow):
+ * software does them in the default build.
+ */
+unsigned ecc_psa_driver_passed_on(void);
+
+/* Non zero when the driver has a usable engine now. Takes the driver's lock. */
+int ecc_psa_driver_ready(void);
+
+/* For ecc_psa_driver_check_wiring(): non zero makes every operation on our curves
+ * fail with PSA_ERROR_HARDWARE_FAILURE */
+void ecc_psa_driver_refuse(int refuse);
+
+/*
+ * In ecc_psa_wiring.c, which needs the built library. Fails unless an enable has
+ * succeeded and the engine is usable now. Runs on P-256 one operation of each
+ * kind through the PSA API, and one signature verification the way TLS verifies a
+ * certificate and the handshake signature (mbedtls_pk_parse_public_key(),
+ * mbedtls_pk_verify_ext()), and checks that each entry point was called exactly
+ * as often as this takes: a library that does not call the driver does the work
+ * in software without a word. Call after psa_crypto_init() and a successful
+ * ecc_psa_driver_enable(), before other tasks use the library (the counts are
+ * exact). On failure the driver refuses every operation on our curves, and so
+ * every TLS 1.3 handshake, until a later call succeeds.
+ * PSA_ERROR_BAD_STATE: no usable engine. PSA_ERROR_GENERIC_ERROR: the counts are
+ * not as expected, or the verification failed.
  */
 psa_status_t ecc_psa_driver_check_wiring(void);
 
