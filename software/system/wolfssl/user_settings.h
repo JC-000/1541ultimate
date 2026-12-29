@@ -42,7 +42,9 @@
 #define NO_MAIN_DRIVER
 #define NO_ERROR_STRINGS
 #define WOLFSSL_SMALL_STACK
-#define WOLFSSL_SMALL_CERT_VERIFY
+/* WOLFSSL_SMALL_CERT_VERIFY must stay undefined: with it the signatures of a chain
+ * are checked without the device id of the context (asn.c,
+ * CheckCertSignature_ex). */
 
 /* The application gives the time (UTC seconds). The firmware's time() must not be
  * used on this CPU. */
@@ -64,6 +66,10 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
 
 /* hooks */
 #define WOLF_CRYPTO_CB
+/* For the calls that carry no device id, such as the check of a trust anchor's
+ * own signature (asn.c, ConfirmSelfSignature): wolf_ecc_cb.c takes their public
+ * key operations. */
+#define WOLF_CRYPTO_CB_FIND
 #define WOLF_CRYPTO_CB_ONLY_ECC
 #define WOLF_CRYPTO_CB_ONLY_CURVE25519
 
