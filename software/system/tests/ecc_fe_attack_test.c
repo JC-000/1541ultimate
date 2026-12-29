@@ -149,6 +149,8 @@ static counts_t refused(int op, const input_t *in, const char *what)
     return counts;
 }
 
+static ecc_fe_result_t last_result; // of inject()
+
 // 1 when the operation reported OK with this fault
 static int inject(int op, const input_t *in, fem_fault_t kind, uint64_t n, uint32_t bit)
 {
@@ -156,9 +158,9 @@ static int inject(int op, const input_t *in, fem_fault_t kind, uint64_t n, uint3
     fe.fault = 0;
     ecc.have_p = ecc.have_n = 1; // a refusal drops them, which would move the indices
     fem_fault(kind, n, bit);
-    const ecc_fe_result_t result = run(op, in);
+    last_result = run(op, in);
     fem_fault(FEM_FAULT_NONE, 0, 0);
-    return result == ECC_FE_OK;
+    return last_result == ECC_FE_OK;
 }
 
 typedef struct {
@@ -229,6 +231,95 @@ static void test_fitted_faults(void)
                 CHECK(!left_output, "%s: output not cleared", what);
             }
         }
+    }
+}
+
+// The commands that make u1 and u2 in verify, MUL(T3, T0, T2), T0, T2 and T3 being
+// the registers 9, 11 and 12. 'place' gets their indices for LOSE and RESULT faults.
+static void find_products(const input_t *in, uint64_t place[2])
+{
+    const uint32_t product = FIELD_ENGINE_CMD(FIELD_ENGINE_OP_MUL, 12, 9, 11);
+    int found = 0;
+
+    // well past the point where u1 and u2 are made
+    for (uint64_t n = 0; n < 1500; n++) {
+        inject(VERIFY, in, FEM_FAULT_LOSE, n, 0);
+        if (fem_hit() == product) {
+            if (found < 2) {
+                place[found] = n;
+            }
+            found++;
+        }
+    }
+    CHECK(found == 2, "%d products of u1 and u2 found", found);
+}
+
+// A fault in u1 or u2 must be reported by the check of that product, whatever the
+// signature: no input here depends on what is left in a register. The second part
+// adds a second fault, one flipped zero flag anywhere: each product is checked on
+// two differences computed apart.
+static void test_wrong_products(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    static const char *const names[] = { "u1", "u2" };
+
+    for (int c = 0; c < 2; c++) {
+        const int w = configs[c][0];
+        const struct {
+            fem_fault_t kind;
+            uint32_t bit;
+        } faults[] = { { FEM_FAULT_LOSE, 0 }, { FEM_FAULT_RESULT, 0 }, { FEM_FAULT_RESULT, (uint32_t)w - 1 } };
+        uint64_t place[2] = { 0, 0 };
+        unsigned long reported = 0, pairs = 0;
+
+        start(w, configs[c][1]);
+        prepare(0);
+        find_products(&valid, place);
+        for (int wiped = 0; wiped < 2; wiped++) {
+            prepare(wiped);
+            const char *last = "";
+            for (int k = -1; k < num_forges; k++) {
+                if (k >= 0 && !strcmp(forges[k].kind, last)) {
+                    continue;
+                }
+                const input_t *in = k < 0 ? &valid : &forges[k];
+                const char *name = k < 0 ? "VALID" : in->kind;
+                last = name;
+                for (int u = 0; u < 2; u++) {
+                    for (int i = 0; i < 3; i++) {
+                        fem_restore();
+                        fe.fault = 0;
+                        ecc.have_p = ecc.have_n = 1;
+                        fem_fault(faults[i].kind, place[u], faults[i].bit);
+                        const ecc_fe_result_t result = run(VERIFY, in);
+                        fem_fault(FEM_FAULT_NONE, 0, 0);
+                        CHECK(result == ECC_FE_ENGINE_ERROR, "P-%d w%d %s%s, wrong %s (kind %d, bit %u): result %d",
+                              8 * (int)BYTES, w, name, wiped ? ", wiped" : "", names[u], (int)faults[i].kind,
+                              (unsigned)faults[i].bit, (int)result);
+                        reported += result == ECC_FE_ENGINE_ERROR;
+                    }
+
+                    unsigned long gone_on = 0;
+                    fem_restore(); // the counts too
+                    const uint64_t before = fem_stats()->data_reads;
+                    inject(VERIFY, in, FEM_FAULT_LOSE, place[u], 0);
+                    const uint64_t reads = fem_stats()->data_reads - before;
+                    for (uint64_t n = 0; n < reads; n++) {
+                        fem_flip_flag(n);
+                        inject(VERIFY, in, FEM_FAULT_LOSE, place[u], 0);
+                        fem_flip_flag(UINT64_MAX);
+                        const ecc_fe_result_t result = last_result;
+                        // BAD_PUBLIC_KEY: the flipped flag was that of the first key check
+                        gone_on += result != ECC_FE_ENGINE_ERROR && result != ECC_FE_BAD_PUBLIC_KEY;
+                        pairs++;
+                    }
+                    CHECK(!gone_on, "P-%d w%d %s%s, lost %s and a flipped flag: %lu not reported", 8 * (int)BYTES,
+                          w, name, wiped ? ", wiped" : "", names[u], gone_on);
+                }
+            }
+        }
+        printf("P-%d, %d bit words: %lu wrong u1 or u2 reported; %lu more with a flipped zero flag\n",
+               8 * (int)BYTES, w, reported, pairs);
     }
 }
 
@@ -337,6 +428,7 @@ int main(int argc, char **argv)
             campaign();
         } else {
             test_fitted_faults();
+            test_wrong_products();
         }
     }
     return test_report("ecc_fe_attack_test");

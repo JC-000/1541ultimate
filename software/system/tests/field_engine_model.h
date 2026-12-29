@@ -67,6 +67,10 @@ void fem_fault(fem_fault_t kind, uint64_t n, uint32_t bit);
 // of every status read is 'value' (0 or 1). Off after fem_init().
 void fem_stick_flag(uint64_t n, int value);
 
+// A second fault, independent of the one above: the zero flag is flipped in the n-th
+// (from 0) data read after the call, if that is a status read. Off after fem_init().
+void fem_flip_flag(uint64_t n);
+
 // What the last fault of fem_fault() hit: the command word, or the offset of the
 // read or write
 uint32_t fem_hit(void);

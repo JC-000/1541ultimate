@@ -117,7 +117,9 @@ def signatures(C):
     T = C.mul(7, P)
     line("FORGE F0", 0, z, T[0] % n, T[0] % n * pow(7, -1, n) % n)
     # F1, the MUL of u1 lost: u1 = the second load of Py in Montgomery form
-    # (stale in T3), u2 = b. Any message.
+    # (stale in T3), u2 = b. Any message. That was T3 before the key check used
+    # other registers; what a lost u1 or u2 MUL must give, whatever a register
+    # holds, is in test_wrong_products() of ecc_fe_attack_test.c.
     u1 = P[1] * R % p
     for b in range(2, 100):
         T = C.add(C.mul(u1 % n, C.G), C.mul(b, P))

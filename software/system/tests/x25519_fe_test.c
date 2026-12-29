@@ -448,6 +448,70 @@ static ecc_fe_result_t faulted(const uint8_t *d, const uint8_t *u, fem_fault_t k
     return result;
 }
 
+// The place of the fault the peer was built for: the second write of the word of U0
+// (register 20) with the bit, a24 after u; or the conversion of a24,
+// MUL(15, 20, R^2). UINT64_MAX when the driver has changed.
+static uint64_t a24_fault_place(const uint8_t *d, const attack_peer_t *peer, uint32_t w)
+{
+    const uint32_t stride = w == 32 ? 4 : 5; // as in the configurations
+    const uint32_t wanted = peer->bit < 0
+                                ? FIELD_ENGINE_CMD(FIELD_ENGINE_OP_MUL, 15, 20, FIELD_ENGINE_REG_R2)
+                                : (20u << (stride + 2)) + 4 * ((uint32_t)peer->bit / w);
+    const fem_fault_t kind = peer->bit < 0 ? FEM_FAULT_LOSE : FEM_FAULT_WRITE;
+    uint8_t out[32];
+    int left = peer->bit < 0 ? 1 : 2;
+
+    for (uint64_t n = 0; n < 200; n++) {
+        faulted(d, peer->u, kind, n, 0, out);
+        if (fem_hit() == wanted && !--left) {
+            return n;
+        }
+    }
+    return UINT64_MAX;
+}
+
+// The fault of a24 and, as a second fault, any one zero flag flipped: the check of
+// a24 decides on two differences computed apart, so this gives no wrong value either
+static void test_a24_fault_and_flag(void)
+{
+    static const int configs[][2] = { { 32, 4 }, { 16, 5 } };
+    uint8_t keys[3][32], good[32], out[32];
+
+    keys_by_residue(keys);
+    for (int c = 0; c < 2; c++) {
+        const uint32_t w = (uint32_t)configs[c][0];
+        unsigned long faults = 0, wrong = 0;
+
+        setup(configs[c][0], configs[c][1]);
+        CHECK(x25519_fe_public_key(&x25519, keys[0], out) == ECC_FE_OK, "key");
+        fem_save();
+        for (int p = 0; p < num_attack_peers; p++) {
+            const attack_peer_t *peer = &attack_peers[p];
+            const fem_fault_t kind = peer->bit < 0 ? FEM_FAULT_LOSE : FEM_FAULT_WRITE;
+            const uint32_t bit = peer->bit < 0 ? 0 : (uint32_t)peer->bit % w;
+            const uint64_t place = a24_fault_place(keys[0], peer, w);
+
+            CHECK(place != UINT64_MAX, "w%u, peer %d: place of the fault not found", (unsigned)w, p);
+            for (int i = 0; i < 3; i++) {
+                const ecc_fe_result_t clean = faulted(keys[i], peer->u, FEM_FAULT_NONE, 0, 0, good);
+                fem_restore(); // the counts too
+                const uint64_t before = fem_stats()->data_reads;
+                faulted(keys[i], peer->u, kind, place, bit, out);
+                const uint64_t reads = fem_stats()->data_reads - before + 16; // more when a check passes
+                for (uint64_t n = 0; n < reads; n++) {
+                    fem_flip_flag(n);
+                    const ecc_fe_result_t result = faulted(keys[i], peer->u, kind, place, bit, out);
+                    fem_flip_flag(UINT64_MAX);
+                    wrong += result == ECC_FE_OK && (clean != ECC_FE_OK || memcmp(out, good, 32) != 0);
+                    faults++;
+                }
+            }
+        }
+        printf("%u bit words: %lu faults of a24 with a flipped zero flag, %lu wrong\n", (unsigned)w, faults, wrong);
+        CHECK(!wrong, "w%u: a24 fault and a flipped flag: wrong value reported OK %lu times", (unsigned)w, wrong);
+    }
+}
+
 // A fault of a24 (or of anything else before the ladder) with a peer of small order
 // on the curve that fault makes: no wrong value with OK, and no result that differs
 // between keys
@@ -540,6 +604,7 @@ int main(int argc, char **argv)
     if (getenv("ATTACK_PEERS")) {
         load_attack_peers(getenv("ATTACK_PEERS"));
         test_a24_faults();
+        test_a24_fault_and_flag();
         return test_report("x25519_fe_test");
     }
     if (argc < 2) {
