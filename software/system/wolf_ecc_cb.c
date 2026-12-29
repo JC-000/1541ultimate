@@ -9,11 +9,12 @@
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/curve25519.h>
 #include <wolfssl/wolfcrypt/asn.h>
+#include <wolfssl/error-ssl.h>
+#include <wolfssl/internal.h> // GetCA(), private to the library
 #include "ecc_engine.h"
 #include "x25519_fe.h"
 #ifndef NO_RSA
 #include <wolfssl/wolfcrypt/rsa.h>
-#include <wolfssl/error-ssl.h>
 #endif
 
 #if !defined(WOLF_CRYPTO_CB_ONLY_ECC) || !defined(WOLF_CRYPTO_CB_ONLY_CURVE25519)
@@ -408,26 +409,6 @@ void wolf_ecc_unregister(void)
     wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
 }
 
-int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
-{
-    static const int groups[] = {
-#ifndef WOLF_GLUE_NO_PQ
-        WOLFSSL_X25519MLKEM768,
-#endif
-        WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1
-    };
-    int list[sizeof(groups) / sizeof(groups[0])];
-
-    memcpy(list, groups, sizeof(groups));
-    if (wolfSSL_CTX_SetDevId(ctx, WOLF_ECC_DEVID) != WOLFSSL_SUCCESS ||
-        wolfSSL_CTX_set_cipher_list(ctx, "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:"
-                                         "TLS13-AES256-GCM-SHA384") != WOLFSSL_SUCCESS ||
-        wolfSSL_CTX_set_groups(ctx, list, (int)(sizeof(list) / sizeof(list[0]))) != WOLFSSL_SUCCESS) {
-        return BAD_FUNC_ARG;
-    }
-    return 0;
-}
-
 // The fields of a DER certificate, checked against nothing. NULL if it is none
 static DecodedCert *certificate_new(const byte *der, word32 size)
 {
@@ -497,6 +478,64 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
         }
     }
     return ret;
+}
+
+// Whether the context trusts a CA with the name and the key of this certificate
+static int trusted_anyway(WOLFSSL_CERT_MANAGER *cm, const WOLFSSL_BUFFER_INFO *der)
+{
+    DecodedCert *cert = certificate_new(der->buffer, der->length);
+    Signer *ca;
+    int same;
+
+    if (!cert) {
+        return 0;
+    }
+    ca = GetCA(cm, cert->extSubjKeyId); // by subject key id
+    same = ca && ca->pubKeySize == cert->pubKeySize &&
+           XMEMCMP(ca->publicKey, cert->publicKey, cert->pubKeySize) == 0 &&
+           XMEMCMP(ca->subjectNameHash, cert->subjectHash, sizeof(ca->subjectNameHash)) == 0;
+    certificate_free(cert);
+    return same;
+}
+
+// Called by the library for a certificate it is about to refuse. The one that is
+// passed over: a CA certificate of the server's chain, expired or badly signed,
+// whose name and key are trusted without it, as with the cross certificate of a
+// root that is itself loaded. It vouches for nothing that is not vouched for
+// already. The certificate of the server (depth 0) is never passed over.
+static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
+{
+    int depth = store->error_depth;
+
+    if (preverify) {
+        return 1;
+    }
+    return depth > 0 && depth < store->totalCerts &&
+           (store->error == ASN_AFTER_DATE_E || store->error == ASN_BEFORE_DATE_E ||
+            store->error == ASN_SIG_CONFIRM_E) &&
+           trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
+}
+
+int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
+{
+    static const int groups[] = {
+#ifndef WOLF_GLUE_NO_PQ
+        WOLFSSL_X25519MLKEM768,
+#endif
+        WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1
+    };
+    int list[sizeof(groups) / sizeof(groups[0])];
+
+    memcpy(list, groups, sizeof(groups));
+    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, chain_verify);
+    wolfSSL_CTX_SetCertCbCtx(ctx, wolfSSL_CTX_GetCertManager(ctx));
+    if (wolfSSL_CTX_SetDevId(ctx, WOLF_ECC_DEVID) != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_cipher_list(ctx, "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:"
+                                         "TLS13-AES256-GCM-SHA384") != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_groups(ctx, list, (int)(sizeof(list) / sizeof(list[0]))) != WOLFSSL_SUCCESS) {
+        return BAD_FUNC_ARG;
+    }
+    return 0;
 }
 
 // The library keeps every intermediate it has verified in the context, without its
