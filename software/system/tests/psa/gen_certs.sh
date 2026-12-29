@@ -29,7 +29,13 @@ for set in "p256 prime256v1 sha256" "p384 secp384r1 sha384"; do
     signed "$1-inter" "$2" "$3" "$1-root" ca.ext
     signed "$1-leaf" "$2" "$3" "$1-inter" leaf.ext
     key "$2" "$1-other-key"
-    for c in root wrongroot samenameroot inter leaf; do
+    # a leaf whose public key is a compressed point
+    key "$2" "$1-zip-key"
+    $ssl ec -in "$1-zip-key.pem" -conv_form compressed -out "$1-zip-key.pem" 2>/dev/null
+    $ssl req -new -key "$1-zip-key.pem" -subj "/CN=$1-zip" -out "$1-zip.csr"
+    $ssl x509 -req -in "$1-zip.csr" -CA "$1-inter.pem" -CAkey "$1-inter-key.pem" -"$3" -days 2 \
+        -set_serial 0x$($ssl rand -hex 8) -extfile leaf.ext -out "$1-zip.pem" 2>/dev/null
+    for c in root wrongroot samenameroot inter leaf zip; do
         $ssl x509 -in "$1-$c.pem" -outform DER -out "$1-$c.der"
     done
     for k in leaf-key other-key; do

@@ -10,12 +10,17 @@
  *   tls_test <pki> serve <p256|p384>        that other program, on stdin and stdout
  * These two serve the build without any software ECC, whose library cannot sign.
  */
+// for the one private function that square_root_counted() calls
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "support.h"
 #include "mbedtls/pk.h"
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+#include "mbedtls/private/ecp.h"
+#endif
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 
@@ -419,6 +424,56 @@ static void no_engine(void)
 }
 #endif
 
+// A compressed point needs a square root, which the engine does not do and the
+// driver API has no entry point for. With software ECC in the build the counter
+// must show it; without, the certificate is refused.
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+// The square root by itself: the library function the certificate parser uses
+static void square_root_counted(void)
+{
+    // the base point of P-256, compressed
+    static const char *const G = "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296";
+    unsigned char point[33];
+    mbedtls_ecp_group group;
+    mbedtls_ecp_point p;
+
+    hex_to_bytes(G, point, sizeof(point));
+    mbedtls_ecp_group_init(&group);
+    mbedtls_ecp_point_init(&p);
+    CHECK(mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) == 0, "group");
+    counts_t before = counted;
+    CHECK(mbedtls_ecp_point_read_binary(&group, &p, point, sizeof(point)) == 0, "read point");
+    counts_t delta = counts_since(&before);
+    CHECK(counts_software(&delta) > 0, "a software square root that no counter shows");
+    mbedtls_ecp_point_free(&p);
+    mbedtls_ecp_group_free(&group);
+}
+#endif
+
+static void compressed_keys(void)
+{
+    static const char *const sets[2] = { "p256", "p384" };
+    for (int i = 0; i < 2; i++) {
+        unsigned char der[2048];
+        mbedtls_x509_crt certificate;
+        counts_t before, delta;
+        size_t n = load(sets[i], "zip", der, sizeof(der));
+        mbedtls_x509_crt_init(&certificate);
+        before = counted;
+        int ret = mbedtls_x509_crt_parse_der(&certificate, der, n);
+        delta = counts_since(&before);
+        mbedtls_x509_crt_free(&certificate);
+        printf("%s leaf with a compressed key: parse -0x%04x, %lu software calls\n", sets[i], -ret,
+               counts_software(&delta));
+#ifdef U1541_ECC_NO_SOFTWARE_FALLBACK
+        CHECK(ret != 0, "%s: compressed key accepted", sets[i]);
+#else
+        CHECK(ret == 0, "%s: compressed key -0x%04x", sets[i], -ret);
+        CHECK(counts_software(&delta) > 0, "%s: software arithmetic not counted", sets[i]);
+#endif
+    }
+}
+
 static void dead_trng(void)
 {
     mbedtls_psa_crypto_free();
@@ -520,6 +575,7 @@ int main(int argc, char **argv)
 #ifdef U1541_ECC_NO_SOFTWARE_FALLBACK
         with_peer(argv[3], "p256", MBEDTLS_SSL_IANA_TLS_GROUP_X25519, "root", 0);
 #endif
+        compressed_keys();
         dead_trng();
         return test_report("tls_peer");
     }
@@ -530,6 +586,10 @@ int main(int argc, char **argv)
     negative();
     engine_faults();
     no_engine();
+#endif
+    compressed_keys();
+#ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+    square_root_counted();
 #endif
     dead_trng();
     return test_report("tls");
