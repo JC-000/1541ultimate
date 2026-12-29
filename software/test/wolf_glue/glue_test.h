@@ -28,9 +28,10 @@ static int checks, failures;
     } while (0)
 
 static time_t test_time_offset;
+static int test_time_unset; // the clock was never set: it says 0
 time_t wolf_glue_time(time_t *t)
 {
-    time_t now = time(NULL) + test_time_offset;
+    time_t now = test_time_unset ? 0 : time(NULL) + test_time_offset;
     if (t) {
         *t = now;
     }

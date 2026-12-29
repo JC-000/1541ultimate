@@ -24,6 +24,7 @@ typedef struct {
     int key_share;            // the group of the client's first key share
     const char *host;         // name to check, default localhost
     long clock_ahead;         // seconds, from after the trust anchor is loaded
+    int clock_unset;          // the clock says 0, from after the trust anchor is loaded
 } hs_t;
 
 typedef struct {
@@ -110,6 +111,7 @@ static result_t handshake(const hs_t *h)
     wolf_ecc_stats_clear();
     hello_length = 0;
     test_time_offset = h->clock_ahead;
+    test_time_unset = h->clock_unset;
     operation = 0;
 
     ssl = wolfSSL_new(ctx);
@@ -140,6 +142,7 @@ static result_t handshake(const hs_t *h)
     }
     result.hs = *wolf_ecc_stats();
     test_time_offset = 0;
+    test_time_unset = 0;
     wolfSSL_free(ssl);
     wolfSSL_CTX_free(ctx);
     close(pair[0]);
@@ -423,6 +426,31 @@ static void short_keys(void)
 #endif
 }
 
+// A clock that was never set says 0. Dates are checked all the same: no trust
+// anchor loads, and one that was loaded in time verifies nothing
+static void clock_unset(void)
+{
+    static unsigned char root[8192];
+    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0, "context");
+    test_time_unset = 1;
+    int ret = wolfSSL_CTX_load_verify_buffer(ctx, root, size, WOLFSSL_FILETYPE_ASN1);
+    test_time_unset = 0;
+    printf("  %-34s root load: %d\n", "clock unset", ret);
+    CHECK(ret == ASN_BEFORE_DATE_E, "root load with the clock unset: %d", ret);
+    wolfSSL_CTX_free(ctx);
+
+    hs_t h = case_a;
+    h.name = "clock unset after the load";
+    h.clock_unset = 1;
+    must_fail(&h, "no date of the chain has been reached at 0");
+}
+
 // The device with a fault put in front of one of its operations
 static enum { STUCK_RESULT, BAD_STATUS } fault_kind;
 
@@ -566,6 +594,7 @@ int main(int argc, char **argv)
     cross_signed();
     cross_signed_refusals();
     short_keys();
+    clock_unset();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
     engine_faults(&case_b, "P-384", 5);
     recovery();
