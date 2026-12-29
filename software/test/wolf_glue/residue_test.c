@@ -43,6 +43,7 @@ static __attribute__((noinline)) void plant(void)
     for (int i = 0; i < 32; i++) {
         copy[i] = planted[i];
     }
+    (void)copy[0]; // gcc: a read, or it says the array is not used
 }
 // The end of a thread uses the stack too. What is looked for has to lie below
 // that, so the call is made far down

@@ -32,8 +32,9 @@ printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedK
 
 # A root that names its own key (authority key id) is not checked against itself
 # when it is loaded; one without the extension is
-root() { # name alg digest [authority key id: keyid or none]
-    N=$1; A=$2; H=$3; K=${4:-keyid}
+# "always", or OpenSSL 3.0 leaves it out of a self signed certificate
+root() { # name alg digest [authority key id: keyid:always or none]
+    N=$1; A=$2; H=$3; K=${4:-keyid:always}
     key "$A" "$N.key"
     $O req -x509 -new -key "$N.key" -"$H" -days 3650 -subj "/CN=${SUBJECT:-$N}" \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \

@@ -113,6 +113,8 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     if (child == 0) {
         close(pair[0]);
         dup2(pair[1], 0);
+        // The server exits without freeing. The leaks of the client are still looked for
+        setenv("ASAN_OPTIONS", "detect_leaks=0", 1);
         execl(server_path, server_path, in_certs(h->chain, ".pem"), in_certs(h->key, ".key"), h->server_group,
               (char *)NULL);
         _exit(2);
