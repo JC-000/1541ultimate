@@ -6,6 +6,7 @@
  *   kat_test <p256 vectors> <p384 vectors> <x25519 vectors>
  */
 #include "glue_test.h"
+#include "wolf_gcm.h"
 #include <wolfssl/wolfcrypt/rsa.h>
 #include <wolfssl/error-ssl.h>
 #include "trng_mbedtls.h"
@@ -1135,6 +1136,39 @@ static void gcm_packets(void)
     }
 }
 
+// wolf_gcm_cipher() is in a header: a caller who is not the library gets no
+// decryption against a tag too short to mean anything, or too long
+static void gcm_tag_sizes(void)
+{
+#ifdef WC_AES_BITSLICED
+    static const byte key[16] = { 4 }, iv[12] = { 5 }, sealed[32] = { 6 };
+    static const int sizes[] = { 0, 1, WOLFSSL_MIN_AUTH_TAG_SZ - 1, 17 };
+    byte out[32], tag[32] = { 0 };
+    static wc_CryptoInfo info;
+    Aes aes;
+
+    CHECK(wc_AesInit(&aes, NULL, WOLF_ECC_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, 16) == 0, "key");
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        memset(&info, 0, sizeof(info));
+        info.algo_type = WC_ALGO_TYPE_CIPHER;
+        info.cipher.type = WC_CIPHER_AES_GCM;
+        info.cipher.aesgcm_dec.aes = &aes;
+        info.cipher.aesgcm_dec.out = out;
+        info.cipher.aesgcm_dec.in = sealed;
+        info.cipher.aesgcm_dec.sz = sizeof(out);
+        info.cipher.aesgcm_dec.iv = iv;
+        info.cipher.aesgcm_dec.ivSz = sizeof(iv);
+        info.cipher.aesgcm_dec.authTag = tag;
+        info.cipher.aesgcm_dec.authTagSz = (word32)sizes[i];
+        memset(out, 0xEE, sizeof(out));
+        int ret = wolf_gcm_cipher(&info);
+        CHECK(ret == CRYPTOCB_UNAVAILABLE && out[0] == 0xEE && out[31] == 0xEE, "a tag of %d bytes: %d", sizes[i],
+              ret);
+    }
+    wc_AesFree(&aes);
+#endif
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -1178,6 +1212,7 @@ int main(int argc, char **argv)
     gcm_every_length();
     gcm_overlap();
     gcm_packets();
+    gcm_tag_sizes();
 #ifdef WC_AES_BITSLICED
     CHECK(wolf_ecc_stats()->aes_gcm > gcm_before + 1000, "AES-GCM did not go through the device");
 #else
