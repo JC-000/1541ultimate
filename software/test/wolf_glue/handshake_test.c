@@ -401,6 +401,7 @@ static void cross_signed_bad(const char *root)
         snprintf(name, sizeof(name), "%s, %s", rogue[i].label, root);
         c.name = name;
         c.chain = rogue[i].chain;
+        c.key = "rogue-leaf";
         must_fail(&c, ASN_NO_SIGNER_E, "no trusted root signed it");
         char both[80];
         snprintf(both, sizeof(both), "%s,rogue-root", root);
