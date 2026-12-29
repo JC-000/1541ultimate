@@ -31,6 +31,10 @@
 #define NO_PSK
 #define NO_SESSION_CACHE
 #define NO_CLIENT_CACHE
+/* A server may send certificates that are not on the path to a trusted root,
+ * the cross certificate of a new root among them. Without this every one of them
+ * has to have a known signer. */
+#define WOLFSSL_ALT_CERT_CHAINS
 
 /* platform: all calls on one task, the application does the socket I/O */
 #define SINGLE_THREADED
