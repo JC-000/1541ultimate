@@ -75,6 +75,25 @@ void ecc_psa_driver_attach(field_engine_t *fe);
 void ecc_psa_driver_test_reset(void);
 #endif
 
+/* The entry points, for ecc_psa_driver_calls() */
+typedef enum {
+    ECC_PSA_IMPORT_KEY, ECC_PSA_GENERATE_KEY, ECC_PSA_EXPORT_PUBLIC_KEY, ECC_PSA_KEY_AGREEMENT,
+    ECC_PSA_VERIFY_HASH, ECC_PSA_ENTRIES
+} ecc_psa_entry_t;
+
+/* How often the library has called an entry point, whatever it answered */
+unsigned ecc_psa_driver_calls(ecc_psa_entry_t entry);
+
+/*
+ * In ecc_psa_wiring.c, which needs the built library. Runs one operation of each
+ * kind through the PSA API on P-256 and checks that each reached the driver: a
+ * library whose wrappers do not call it does all the work in software without a
+ * word. Call after psa_crypto_init() and a successful ecc_psa_driver_enable(),
+ * before other tasks use the library, and do not serve TLS unless it returns
+ * PSA_SUCCESS. PSA_ERROR_GENERIC_ERROR: an entry point was not reached.
+ */
+psa_status_t ecc_psa_driver_check_wiring(void);
+
 /* How many operations were failed because of an engine error */
 unsigned ecc_psa_driver_engine_errors(void);
 

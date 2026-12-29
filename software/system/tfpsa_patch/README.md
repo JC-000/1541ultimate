@@ -43,7 +43,7 @@ function, or a warning in the wrappers still stops the script.
 
 The configuration is `../mbedtls/u1541_mbedtls_config.h` and
 `u1541_crypto_config.h`. Add `software/system` to the include path of the
-library, and compile `ecc_psa_driver.c`, `ecc_engine.c`, `ecc_fe.c`,
+library, and compile `ecc_psa_driver.c`, `ecc_psa_wiring.c`, `ecc_engine.c`, `ecc_fe.c`,
 `x25519_fe.c` and `field_engine.c`. The entropy callback is `trng_mbedtls.c`
 with `trng.c`.
 
@@ -63,6 +63,11 @@ engine, calls `ecc_psa_driver_enable()`, at start-up and again after a fault.
 It runs the known answer test and takes the lock, so tasks may be using the
 library. Do not call `ecc_engine_enable()` on an engine the driver has, and
 never probe for the engine: on an FPGA without it, its address is DRAM.
+
+After `psa_crypto_init()` and a successful enable it calls
+`ecc_psa_driver_check_wiring()` (`../ecc_psa_wiring.c`) and serves no TLS unless
+that returns `PSA_SUCCESS`: a library whose wrappers do not call the driver
+would otherwise do everything in software without a word.
 
 | State of the driver | Operations on our curves |
 |---|---|

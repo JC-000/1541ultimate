@@ -53,7 +53,7 @@ build() { # name, extra flags
         $CC $FLAGS $2 $INCLUDES -Wall -Wextra -Werror -finstrument-functions -c "$SYSTEM/$source" \
             -o "$d/${source%.c}.o"
     done
-    for source in "$SYSTEM/ecc_psa_driver.c" "$SYSTEM/ecc_engine.c" "$SYSTEM/field_engine.c" \
+    for source in "$SYSTEM/ecc_psa_driver.c" "$SYSTEM/ecc_psa_wiring.c" "$SYSTEM/ecc_engine.c" "$SYSTEM/field_engine.c" \
             "$SYSTEM/trng.c" "$SYSTEM/trng_mbedtls.c" "$TESTS/field_engine_model.c" \
             "$HERE/support.c" "$HERE/counters.c"; do
         o=$d/$(basename "$source" .c).o
@@ -70,6 +70,20 @@ if [ "$PART" != nosw ]; then
     build fallback ""
     "$OUT/fallback/kat_test" $VECTORS || status=1
     "$OUT/fallback/tls_test" "$OUT/pki" || status=1
+
+    # wrappers without the verify call: the start-up check must tell
+    echo "building the mis-wired library"
+    d=$OUT/miswired
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp -R "$T/core" "$d/core"
+    sed 's/u1541_ecc_transparent_verify_hash(/psa_verify_hash_builtin(/' \
+        "$T/core/psa_crypto_driver_wrappers.h" > "$d/core/psa_crypto_driver_wrappers.h"
+    ! cmp -s "$T/core/psa_crypto_driver_wrappers.h" "$d/core/psa_crypto_driver_wrappers.h"
+    sh -c '$0 -c "$1" -o "$2"' "$CC $FLAGS $(echo $INCLUDES)" "$d/core/psa_crypto.c" "$d/psa_crypto.o"
+    $CC $FLAGS $INCLUDES -Wall -Wextra -Werror "$HERE/tls_test.c" "$d/psa_crypto.o" "$OUT"/fallback/*.o \
+        "$OUT/fallback/libmbed.a" -lpthread -o "$d/tls_test"
+    "$d/tls_test" "$OUT/pki" miswired || status=1
 fi
 if [ "$PART" != fallback ]; then
     [ -x "$OUT/fallback/tls_test" ] || build fallback ""

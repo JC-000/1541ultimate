@@ -122,6 +122,7 @@ static const curve_t curves[] = {
 static field_engine_t *engine;
 static int had_engine; // a usable one has been taken; never cleared
 static unsigned engine_errors;
+static unsigned calls[ECC_PSA_ENTRIES];
 
 // Plain loads and stores, which every target has: only the lock holder writes
 #define LOAD(x)     __atomic_load_n(&(x), __ATOMIC_RELAXED)
@@ -175,6 +176,18 @@ void ecc_psa_driver_test_reset(void)
 unsigned ecc_psa_driver_engine_errors(void)
 {
     return LOAD(engine_errors);
+}
+
+unsigned ecc_psa_driver_calls(ecc_psa_entry_t entry)
+{
+    return LOAD(calls[entry]);
+}
+
+// Without the lock: an increment may be lost between tasks, which does not matter
+// to the start-up check that reads these
+static void entered(ecc_psa_entry_t entry)
+{
+    STORE(calls[entry], LOAD(calls[entry]) + 1);
 }
 
 // With the lock held
@@ -292,6 +305,7 @@ psa_status_t u1541_ecc_transparent_import_key(
     uint8_t *key_buffer, size_t key_buffer_size,
     size_t *key_buffer_length, size_t *bits)
 {
+    entered(ECC_PSA_IMPORT_KEY);
     psa_key_type_t type = psa_get_key_type(attributes);
     int key_pair = PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type);
     size_t size = psa_get_key_bits(attributes);
@@ -361,6 +375,7 @@ psa_status_t u1541_ecc_transparent_generate_key(
     const psa_key_attributes_t *attributes,
     uint8_t *key_buffer, size_t key_buffer_size, size_t *key_buffer_length)
 {
+    entered(ECC_PSA_GENERATE_KEY);
     psa_key_type_t type = psa_get_key_type(attributes);
     const curve_t *c = curve_of(type, psa_get_key_bits(attributes));
     // the lock is not held over the library's generator, which has its own
@@ -395,6 +410,7 @@ psa_status_t u1541_ecc_transparent_export_public_key(
     const uint8_t *key_buffer, size_t key_buffer_size,
     uint8_t *data, size_t data_size, size_t *data_length)
 {
+    entered(ECC_PSA_EXPORT_PUBLIC_KEY);
     psa_key_type_t type = psa_get_key_type(attributes);
     const curve_t *c;
     uint8_t public_key[MAX_PUBLIC];
@@ -445,6 +461,7 @@ psa_status_t u1541_ecc_transparent_key_agreement(
     const uint8_t *peer_key, size_t peer_key_length,
     uint8_t *shared_secret, size_t shared_secret_size, size_t *shared_secret_length)
 {
+    entered(ECC_PSA_KEY_AGREEMENT);
     psa_key_type_t type = psa_get_key_type(attributes);
     const curve_t *c;
     uint8_t secret[MAX_BYTES];
@@ -530,6 +547,7 @@ psa_status_t u1541_ecc_transparent_verify_hash(
     const uint8_t *hash, size_t hash_length,
     const uint8_t *signature, size_t signature_length)
 {
+    entered(ECC_PSA_VERIFY_HASH);
     const curve_t *c;
     psa_key_type_t type = psa_get_key_type(attributes);
     int key_pair = PSA_KEY_TYPE_IS_ECC_KEY_PAIR(type);

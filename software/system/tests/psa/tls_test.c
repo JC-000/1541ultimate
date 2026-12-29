@@ -490,8 +490,16 @@ int main(int argc, char **argv)
         engine_absent();
         return serve(argv[3]);
     }
+    if (argc == 3 && !strcmp(argv[2], "miswired")) {
+        engine_up(32, 4);
+        psa_status_t status = ecc_psa_driver_check_wiring();
+        printf("wiring check of the mis-wired library: %d\n", (int)status);
+        CHECK(status == PSA_ERROR_GENERIC_ERROR, "the missing verify call was not noticed");
+        return test_report("tls_miswired");
+    }
     if (argc == 4 && !strcmp(argv[2], "peer")) {
         engine_up(32, 4);
+        CHECK(ecc_psa_driver_check_wiring() == PSA_SUCCESS, "wiring check");
         with_peer(argv[3], "p256", MBEDTLS_SSL_IANA_TLS_GROUP_X25519, "root", 1);
         with_peer(argv[3], "p384", MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, "root", 1);
         with_peer(argv[3], "p384", MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, "wrongroot", 0);
@@ -503,6 +511,8 @@ int main(int argc, char **argv)
         return test_report("tls_peer");
     }
 #ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
+    engine_up(32, 4);
+    CHECK(ecc_psa_driver_check_wiring() == PSA_SUCCESS, "wiring check");
     positive();
     negative();
     engine_faults();
