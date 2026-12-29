@@ -191,7 +191,10 @@ static int traces_of(const byte *secret, int n)
 
 // What AES-GCM derives from the key, kept here off the scanned stack
 typedef struct {
-    byte schedule[240], h[16], m0[sizeof(((Aes *)0)->gcm.M0)];
+    byte schedule[240], h[16];
+#ifdef GCM_INT_MUL
+    byte m0[sizeof(((Aes *)0)->gcm.M0)];
+#endif
     int schedule_length;
 } aes_secrets_t;
 
@@ -199,12 +202,17 @@ static void secrets_of(aes_secrets_t *s, const Aes *aes, const byte *key, int ke
 {
     s->schedule_length = expand(key, key_length, s->schedule);
     memcpy(s->h, aes->gcm.H, sizeof(s->h));
+#ifdef GCM_INT_MUL
     memcpy(s->m0, &aes->gcm.M0, sizeof(s->m0));
+#endif
 }
 
 static void no_aes_secrets(const aes_secrets_t *s, int bits, const char *after)
 {
-    int h = traces_of(s->h, sizeof(s->h)), m0 = traces_of(s->m0, sizeof(s->m0));
+    int h = traces_of(s->h, sizeof(s->h)), m0 = 0;
+#ifdef GCM_INT_MUL
+    m0 = traces_of(s->m0, sizeof(s->m0));
+#endif
     int keys = traces_of(s->schedule, s->schedule_length);
 
     CHECK(!h && !m0 && !keys, "AES-%d after %s: on the stack H %d, H as GHASH keeps it %d, round keys %d", bits,
