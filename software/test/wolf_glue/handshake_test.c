@@ -31,6 +31,7 @@ typedef struct {
     int error;              // wolfSSL_get_error
     wolf_ecc_stats_t load;  // while the trust anchor was loaded
     wolf_ecc_stats_t hs;    // during the handshake
+    char group[48], cipher[48];
 } result_t;
 
 static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
@@ -40,8 +41,16 @@ static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
     return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
 }
 
+// The first bytes the client sent: its ClientHello
+static unsigned char hello[128];
+static int hello_length;
+
 static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 {
+    if (!hello_length) {
+        hello_length = size < (int)sizeof(hello) ? size : (int)sizeof(hello);
+        memcpy(hello, buffer, (size_t)hello_length);
+    }
     ssize_t n = send(*(int *)ctx, buffer, (size_t)size, 0);
     (void)ssl;
     return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
@@ -99,6 +108,7 @@ static result_t handshake(const hs_t *h)
           "%s: root does not load", h->name);
     result.load = *wolf_ecc_stats();
     wolf_ecc_stats_clear();
+    hello_length = 0;
     test_time_offset = h->clock_ahead;
     operation = 0;
 
@@ -120,6 +130,9 @@ static result_t handshake(const hs_t *h)
             }
             if (!result.ok) {
                 result.error = wolfSSL_get_error(ssl, 0);
+            } else {
+                snprintf(result.group, sizeof(result.group), "%s", wolfSSL_get_curve_name(ssl));
+                snprintf(result.cipher, sizeof(result.cipher), "%s", wolfSSL_get_cipher_name(ssl));
             }
         }
     } else {
@@ -212,6 +225,33 @@ static void good_handshakes(void)
     ops_t og = { 0, 0, 0, 0, 0, 0, 1, 1 };
     must_succeed(&g, &og);
 #endif
+}
+
+// What wolf_ecc_ctx_configure() gives when the application chooses nothing
+static void defaults(void)
+{
+    hs_t h = { "defaults", "p256-root", "p256-chain", "p256-leaf", "any", 0, NULL };
+    result_t r = handshake(&h);
+    printf("  %-34s %s: %s %s\n", h.name, r.ok ? "ok" : "FAILED", r.group, r.cipher);
+    CHECK(r.ok, "%s: error %d", h.name, r.error);
+#ifndef WOLF_GLUE_NO_PQ
+    CHECK(strstr(r.group, "MLKEM768") != NULL, "group %s", r.group);
+#endif
+    // The server chooses the suite. What the client can do is list ChaCha20 first:
+    // record header 5, handshake header 4, version 2, random 32, session id, length 2
+    int at = 5 + 4 + 2 + 32;
+    at += 1 + hello[at] + 2;
+    static const unsigned char order[6] = { 0x13, 0x03, 0x13, 0x01, 0x13, 0x02 };
+    CHECK(at + 6 <= hello_length && !memcmp(hello + at, order, 6), "cipher suite order in the ClientHello");
+    CHECK(at + 6 <= hello_length && hello[at - 1] == 6, "%u bytes of cipher suites", hello[at - 1]);
+    // The other groups are offered too
+    static const struct { const char *server; int ops; } others[] = { { "x25519", 5 }, { "p256", 5 }, { "p384", 5 } };
+    for (int i = 0; i < 3; i++) {
+        h.server_group = others[i].server;
+        h.name = others[i].server;
+        r = handshake(&h);
+        CHECK(r.ok, "offered group %s: error %d", h.name, r.error);
+    }
 }
 
 // A trust anchor without an authority key id has its own signature checked as it
@@ -379,6 +419,7 @@ int main(int argc, char **argv)
     CHECK(wolf_ecc_register(1) == 0, "register");
 
     good_handshakes();
+    defaults();
     self_signature();
     bad_handshakes();
     engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies

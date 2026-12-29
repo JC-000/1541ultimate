@@ -40,11 +40,12 @@ time_t wolf_glue_time(time_t *t)
 // The seed CSR of the TRNG (trng.c reads it through this)
 static int trng_dead;
 static unsigned long trng_reads;
+static unsigned long trng_dies_at; // dead from this read on, when not zero
 uint32_t trng_read_seed(void)
 {
     uint16_t word;
     trng_reads++;
-    if (trng_dead) {
+    if (trng_dead || (trng_dies_at && trng_reads > trng_dies_at)) {
         return (uint32_t)TRNG_DEAD << 30;
     }
     if (getentropy(&word, sizeof(word))) {

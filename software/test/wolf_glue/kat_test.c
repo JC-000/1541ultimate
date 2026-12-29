@@ -6,6 +6,7 @@
  *   kat_test <p256 vectors> <p384 vectors> <x25519 vectors>
  */
 #include "glue_test.h"
+#include "trng_mbedtls.h"
 
 #define TEST_RNG_DEVID 0x7E57
 
@@ -261,6 +262,205 @@ static void x_file(const char *path)
     CHECK(lines > 100, "%s: only %d cases", path, lines);
 }
 
+// The device function on its own: what a caller of the library cannot easily ask
+// for. A good signature of the P-256 vector file is read from 'path'.
+static void device_edges(const char *path)
+{
+    static char text[2048];
+    char kind[8], a[5][401];
+    byte qx[48], qy[48], hash[200], r[48], s[48], der[160], out[48], out2[32];
+    word32 derlen = sizeof(der), length;
+    int expected, hlen = 0, res;
+    ecc_key key, p256, p384;
+    curve25519_key x1, x2;
+    wc_CryptoInfo info;
+    FILE *f = fopen(path, "r");
+
+    while (f && fgets(text, sizeof(text), f)) {
+        if (sscanf(text, "%7s %d %400s %400s %400s %400s %400s", kind, &expected, a[0], a[1], a[2], a[3], a[4]) == 7 &&
+            !strcmp(kind, "VER") && expected == 0 && strlen(a[2]) == 64) {
+            unhex(qx, a[0]);
+            unhex(qy, a[1]);
+            hlen = unhex(hash, a[2]);
+            unhex(r, a[3]);
+            unhex(s, a[4]);
+            break;
+        }
+    }
+    CHECK(hlen == 32, "no signature to work with");
+    if (f) {
+        fclose(f);
+    }
+    wc_ecc_init_ex(&key, NULL, WOLF_ECC_DEVID);
+    CHECK(wc_ecc_import_unsigned(&key, qx, qy, NULL, ECC_SECP256R1) == 0, "import");
+    CHECK(wc_ecc_rs_raw_to_sig(r, 32, s, 32, der, &derlen) == 0, "der");
+
+#define VERIFY(sig_, len_)                                     \
+    do {                                                       \
+        memset(&info, 0, sizeof(info));                        \
+        info.algo_type = WC_ALGO_TYPE_PK;                      \
+        info.pk.type = WC_PK_TYPE_ECDSA_VERIFY;                \
+        info.pk.eccverify.sig = (sig_);                        \
+        info.pk.eccverify.siglen = (len_);                     \
+        info.pk.eccverify.hash = hash;                         \
+        info.pk.eccverify.hashlen = 32;                        \
+        info.pk.eccverify.res = &res;                          \
+        info.pk.eccverify.key = &key;                          \
+        res = 1;                                               \
+        expected = wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL);   \
+    } while (0)
+
+    VERIFY(der, derlen);
+    CHECK(expected == 0 && res == 1, "good signature %d %d", expected, res);
+    // *res is left at 0 by every refusal
+    byte junk[8] = { 0x31, 6, 2, 1, 1, 2, 1, 1 };
+    VERIFY(junk, sizeof(junk));
+    CHECK(expected != 0 && res == 0, "not DER: %d %d", expected, res);
+    // r of 33 significant bytes is longer than the group order
+    byte long_number[33], long_sig[160];
+    word32 long_len = sizeof(long_sig);
+    memset(long_number, 0x11, sizeof(long_number));
+    CHECK(wc_ecc_rs_raw_to_sig(long_number, 33, s, 32, long_sig, &long_len) == 0, "der");
+    VERIFY(long_sig, long_len);
+    CHECK(expected == 0 && res == 0, "long r: %d %d", expected, res);
+    fem_stick_bit(0, 0, 1);
+    VERIFY(der, derlen);
+    // Which error depends on the check that trips first
+    CHECK(expected != 0 && res == 0, "engine fault: %d %d", expected, res);
+    fem_stick_bit(0, 0, -1);
+    CHECK(wolf_ecc_register(1) == 0, "register again");
+    CHECK(wc_CryptoCb_RegisterDevice(TEST_RNG_DEVID, rng_cb, NULL) == ALREADY_E, "test rng kept");
+
+    // ECDH: keys of two curves, and a result buffer that is too short
+    wc_ecc_init_ex(&p256, NULL, WOLF_ECC_DEVID);
+    wc_ecc_init_ex(&p384, NULL, WOLF_ECC_DEVID);
+    memset(next_random, 7, sizeof(next_random));
+    CHECK(wc_ecc_make_key_ex(&vector_rng, 32, &p256, ECC_SECP256R1) == 0, "keygen");
+    CHECK(wc_ecc_make_key_ex(&vector_rng, 48, &p384, ECC_SECP384R1) == 0, "keygen");
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_ECDH;
+    info.pk.ecdh.private_key = &p256;
+    info.pk.ecdh.public_key = &p384;
+    info.pk.ecdh.out = out;
+    info.pk.ecdh.outlen = &length;
+    length = sizeof(out);
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == ECC_BAD_ARG_E, "two curves");
+    info.pk.ecdh.public_key = &p256;
+    length = 31;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == BUFFER_E, "short ECDH buffer");
+
+    // Key generation: the curve from the size alone, and sizes that are not ours
+    ecc_key by_size;
+    wc_ecc_init_ex(&by_size, NULL, WOLF_ECC_DEVID);
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_EC_KEYGEN;
+    info.pk.eckg.rng = &vector_rng;
+    info.pk.eckg.key = &by_size;
+    info.pk.eckg.size = 48;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == 0 && by_size.dp && by_size.dp->id == ECC_SECP384R1,
+          "keygen by size 48");
+    info.pk.eckg.size = 32;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == 0 && by_size.dp && by_size.dp->id == ECC_SECP256R1,
+          "keygen by size 32");
+    info.pk.eckg.size = 66;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "keygen of 66 bytes");
+
+    // X25519: the other byte order, a short buffer, another size
+    wc_curve25519_init_ex(&x1, NULL, WOLF_ECC_DEVID);
+    wc_curve25519_init_ex(&x2, NULL, WOLF_ECC_DEVID);
+    CHECK(wc_curve25519_make_key(&vector_rng, 32, &x1) == 0, "keygen");
+    memset(next_random, 9, sizeof(next_random));
+    CHECK(wc_curve25519_make_key(&vector_rng, 32, &x2) == 0, "keygen");
+    length = 32;
+    CHECK(wc_curve25519_shared_secret_ex(&x1, &x2, out, &length, EC25519_LITTLE_ENDIAN) == 0, "shared");
+    length = 32;
+    CHECK(wc_curve25519_shared_secret_ex(&x1, &x2, out2, &length, EC25519_BIG_ENDIAN) == 0, "shared");
+    int mirrored = 1;
+    for (int i = 0; i < 32; i++) {
+        mirrored &= out[i] == out2[31 - i];
+    }
+    CHECK(mirrored, "big endian is not the reverse");
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_CURVE25519;
+    info.pk.curve25519.private_key = &x1;
+    info.pk.curve25519.public_key = &x2;
+    info.pk.curve25519.out = out;
+    info.pk.curve25519.outlen = &length;
+    info.pk.curve25519.endian = EC25519_LITTLE_ENDIAN;
+    length = 31;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == BUFFER_E, "short X25519 buffer");
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_CURVE25519_KEYGEN;
+    info.pk.curve25519kg.rng = &vector_rng;
+    info.pk.curve25519kg.key = &x1;
+    info.pk.curve25519kg.size = 16;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "X25519 of 16 bytes");
+
+    // What the device does not implement
+    memset(&info, 0, sizeof(info));
+    info.algo_type = WC_ALGO_TYPE_PK;
+    info.pk.type = WC_PK_TYPE_ECDSA_SIGN;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "signing");
+    info.algo_type = WC_ALGO_TYPE_HASH;
+    CHECK(wolf_ecc_cb(WOLF_ECC_DEVID, &info, NULL) == CRYPTOCB_UNAVAILABLE, "hash");
+
+    wc_ecc_free(&key);
+    wc_ecc_free(&p256);
+    wc_ecc_free(&p384);
+    wc_ecc_free(&by_size);
+    wc_curve25519_free(&x1);
+    wc_curve25519_free(&x2);
+}
+
+// A second entropy source that counts what it is asked for
+static int source_calls, source_longest;
+static int source_yes(void)
+{
+    return 1;
+}
+static int source_fetch(uint8_t *buf, size_t len)
+{
+    source_calls++;
+    if ((int)len > source_longest) {
+        source_longest = (int)len;
+    }
+    memset(buf, 0x5A, len);
+    return (int)len;
+}
+
+static void seed_edges(void)
+{
+    static const trng_second_source_t source = { source_yes, source_yes, source_fetch };
+    byte seed[300];
+    int any = 0;
+
+    CHECK(trng_mbedtls_set_second_source(&source) == 0, "second source");
+    memset(seed, 0, sizeof(seed));
+    CHECK(wolf_glue_seed(seed, sizeof(seed)) == 0, "seed");
+    // Every part of a long seed gets bytes of both sources
+    CHECK(source_calls == 3 && source_longest == 128, "%d fetches of up to %d", source_calls, source_longest);
+    for (int i = 260; i < 300; i++) {
+        any |= seed[i];
+    }
+    CHECK(any, "the end of the seed was not written");
+    trng_mbedtls_set_second_source(NULL);
+
+    // The TRNG dies after the first 128 bytes: nothing of the seed remains
+    memset(seed, 0xAA, sizeof(seed));
+    trng_dies_at = trng_reads + 300;
+    CHECK(wolf_glue_seed(seed, sizeof(seed)) == WC_HW_E, "seed with a TRNG that died");
+    any = 0;
+    for (unsigned i = 0; i < sizeof(seed); i++) {
+        any |= seed[i];
+    }
+    CHECK(!any, "bytes of a failed seed are left");
+    trng_dies_at = 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -287,6 +487,9 @@ int main(int argc, char **argv)
         CHECK(s->ec_keygen[i] && s->ecdh[i] && s->verify[i], "curve %d not reached", i);
     }
     CHECK(s->x25519_keygen && s->x25519_shared, "x25519 not reached");
+
+    device_edges(argv[1]);
+    seed_edges();
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();
