@@ -958,6 +958,47 @@ static void gcm_lengths(void)
     }
 }
 
+// An output that starts before the input and overlaps it, through the device as
+// the connections use it: the right result, as with the table AES. One that
+// starts inside the input is refused
+static void gcm_overlap(void)
+{
+    enum { LENGTH = 802, ROOM = 32 };
+    static byte plain[LENGTH], sealed[LENGTH], space[ROOM + LENGTH + ROOM];
+    static const byte key[32] = { 5 }, iv[12] = { 6 }, aad[5] = { 7 };
+    byte tag[16], got_tag[16];
+    Aes aes;
+
+    for (int i = 0; i < LENGTH; i++) {
+        plain[i] = (byte)(i * 11 + 3);
+    }
+    for (int bits = 128; bits <= 256; bits += 128) {
+        CHECK(wc_AesInit(&aes, NULL, WOLF_ECC_DEVID) == 0 && wc_AesGcmSetKey(&aes, key, bits / 8) == 0, "key");
+        CHECK(wc_AesGcmEncrypt(&aes, sealed, plain, LENGTH, iv, 12, tag, 16, aad, 5) == 0, "seal");
+        for (int back = 1; back <= 17; back += (back < 4) ? 1 : 4) {
+            byte *in = space + ROOM, *out = in - back;
+            memcpy(in, plain, LENGTH);
+            CHECK(wc_AesGcmEncrypt(&aes, out, in, LENGTH, iv, 12, got_tag, 16, aad, 5) == 0 &&
+                      !memcmp(out, sealed, LENGTH) && !memcmp(got_tag, tag, 16),
+                  "AES-%d encrypt, out %d before in", bits, back);
+            memcpy(in, sealed, LENGTH);
+            CHECK(wc_AesGcmDecrypt(&aes, out, in, LENGTH, iv, 12, tag, 16, aad, 5) == 0 &&
+                      !memcmp(out, plain, LENGTH), "AES-%d decrypt, out %d before in", bits, back);
+        }
+#ifdef WC_AES_BITSLICED
+        for (int ahead = 1; ahead <= 16; ahead += 5) {
+            byte *in = space + ROOM, *out = in + ahead;
+            memcpy(in, sealed, LENGTH);
+            CHECK(wc_AesGcmDecrypt(&aes, out, in, LENGTH, iv, 12, tag, 16, aad, 5) == BAD_FUNC_ARG &&
+                      !memcmp(in, sealed, LENGTH), "AES-%d decrypt, out %d after in", bits, ahead);
+            CHECK(wc_AesGcmEncrypt(&aes, out, in, LENGTH, iv, 12, got_tag, 16, aad, 5) == BAD_FUNC_ARG &&
+                      !memcmp(in, sealed, LENGTH), "AES-%d encrypt, out %d after in", bits, ahead);
+        }
+#endif
+        wc_AesFree(&aes);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -994,6 +1035,7 @@ int main(int argc, char **argv)
     rsa_rule();
     gcm_published();
     gcm_lengths();
+    gcm_overlap();
 
     wc_FreeRng(&vector_rng);
     wolf_ecc_unregister();
