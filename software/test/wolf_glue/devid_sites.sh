@@ -8,7 +8,8 @@
 #
 # The sources are preprocessed with their includes and conditions but without
 # macro expansion, so code that the configuration leaves out is not listed, and a
-# file that ssl.c includes is. Compare the output with devid_sites.txt: a new
+# file that ssl.c includes is. Comments are taken out here, because gcc leaves
+# them in and clang does not. Compare the output with devid_sites.txt: a new
 # line or a higher count is a place to read before the pinned version is changed.
 set -e
 root=$1
@@ -24,6 +25,30 @@ shift
 for f in "$@"; do
     $cc -w -E -fdirectives-only "$f" || echo "@FAILED $f"
 done | awk -v root="$root/" '
+    # the line without its comments; "comment" lasts over lines
+    function code(s,    out, i, c, two, quote) {
+        if (!comment && !index(s, "/*") && !index(s, "//")) return s
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            two = substr(s, i, 2)
+            if (comment) {
+                if (two == "*/") { comment = 0; i++; out = out " " }
+                continue
+            }
+            if (quote != "") {
+                out = out c
+                if (c == "\\") { out = out substr(s, ++i, 1) }
+                else if (c == quote) quote = ""
+                continue
+            }
+            if (two == "/*") { comment = 1; i++; continue }
+            if (two == "//") break
+            if (c == "\"" || c == "\047") quote = c
+            out = out c
+        }
+        return out
+    }
     # line markers: which file and line the following text is from
     /^# [0-9]+ "/ {
         line = $2 - 1
@@ -36,6 +61,7 @@ done | awk -v root="$root/" '
     /^@FAILED/ { failed = 1; next }
     { line++ }
     !inside { next }
+    { $0 = code($0) }
     # the name before the first ( of the last line that starts in column 0
     /^[A-Za-z_]/ {
         if (index($0, "(")) {
@@ -44,7 +70,8 @@ done | awk -v root="$root/" '
             sub(/.*[ \t*]/, "", name)
             fn[file] = name
         }
-        next
+        # an assignment in column 0 is a site as well
+        if ($0 !~ /[=].*INVALID_DEVID/) next
     }
     /^#[ \t]*define[ \t]+INVALID_DEVID/ { next }
     /INVALID_DEVID|wc_ecc_init(_h)?\(|wc_ecc_key_new\(|wc_curve25519_init\(/ {
