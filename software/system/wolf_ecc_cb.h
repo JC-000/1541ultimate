@@ -133,6 +133,9 @@ typedef struct {
 // library compares it all the same
 #define WOLF_ECC_CHAIN_BAD_DATE 4
 
+// The check of a certificate's own signature that the library makes while it parses one is not made (wolf_ecc_cb.c,
+// self_check()): it carries no trust, so it costs nothing here either.
+//
 // What one handshake may spend on signatures: this many verifications, and this
 // many milliseconds by the estimates of wolf_ecc_cb.c. One more is refused
 // (the verification fails) and 'refused' is set. Zero it for a new handshake

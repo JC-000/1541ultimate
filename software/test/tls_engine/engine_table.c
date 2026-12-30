@@ -2927,6 +2927,76 @@ static void rows_path_length(void)
     refused("two CAs below a renewed key of an uploaded CA of path length 1", &cfg, anchor, VERIFY_NOT_TRUSTED);
 }
 
+// A CA that renewed its key with the cross certificates of RFC 4210: certificates of one name, the new key signed with
+// the old one and the old with the new. Their issuer's name is their own, so a library checks their own signature
+// when it reads them, and that check is made by the wrong key: it carries no trust and costs a verification
+static cert_t *org(const char *cn, key_type_t key, int slot, const cert_t *issuer, long from, long to)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(NULL);
+    return cert_make(cn, key, issuer, NULL, 1, from, to, "SHA256");
+}
+
+// Comes up under BUNDLE with root as the table, and under CUSTOM with root uploaded
+static void connects(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    roots(root, NULL, NULL);
+    bundle(what, cfg, 0);
+    for (int v = V12; v <= V13; v++) {
+        ROW("CUSTOM: %s, 0x%04x", what, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, root, PEER_NORMAL, 0);
+        CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+              c->r.fail_reason, c->r.verify_flags);
+        drop(c);
+    }
+}
+
+#define SENT(leaf_, ...) (&(server_cfg_t){ .leaf = (leaf_), .more = { __VA_ARGS__ } })
+
+static void rows_renewed(void)
+{
+    static const struct { const char *name; key_type_t key, leaf; } kind[] = {
+        { "P-256", KEY_P256, KEY_P256 },
+        { "RSA-2048", KEY_RSA2048, KEY_P256 },
+        { "RSA-4096", KEY_RSA4096, KEY_RSA2048 },
+    };
+    for (unsigned k = 0; k < sizeof(kind) / sizeof(kind[0]); k++) {
+        key_type_t key = kind[k].key;
+        int slot = 20 + 4 * (int)k;
+        char cn[24], in[24], what[96];
+        snprintf(cn, sizeof(cn), "org root %u", k);
+        snprintf(in, sizeof(in), "org int %u", k);
+        cert_t *old = org(cn, key, slot, NULL, -DAY, 2 * DAY);
+        cert_t *nwo = org(cn, key, slot + 1, old, -DAY, 2 * DAY);  // the new key, signed with the old
+        cert_t *neu = org(cn, key, slot + 1, NULL, -DAY, 2 * DAY); // the new root
+        cert_t *own = org(cn, key, slot, neu, -DAY, 2 * DAY);      // the old key, signed with the new
+        cert_t *inter = org(in, key, slot + 2, nwo, -DAY, 2 * DAY);
+        cert_next_key_ids(NULL);
+        cert_t *under_inter = cert_make("org leaf", kind[k].leaf, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_ids(NULL);
+        cert_t *under_new = cert_make("org leaf new", kind[k].leaf, nwo, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_ids(NULL);
+        cert_t *under_old = cert_make("org leaf old", kind[k].leaf, old, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+#define UP(text, root_, ...) do { snprintf(what, sizeof(what), "renewed key, %s: %s", kind[k].name, text); \
+                                  connects(what, __VA_ARGS__, root_); } while (0)
+        UP("leaf, new-with-old", old, SENT(under_new, nwo));
+        UP("leaf, intermediate, new-with-old", old, SENT(under_inter, inter, nwo));
+        UP("leaf, intermediate, new-with-old, the new root trusted", neu, SENT(under_inter, inter, nwo));
+        // Five or more verifications of RSA-4096 are more than a handshake may spend
+        if (key != KEY_RSA4096) {
+            UP("the old root sent too", old, SENT(under_inter, inter, nwo, old));
+            UP("both cross certificates", old, SENT(under_inter, inter, nwo, own));
+            UP("both cross certificates and both roots", old, SENT(under_inter, inter, nwo, own, neu, old));
+            UP("the old root sent, the new one trusted", neu, SENT(under_inter, inter, nwo, old));
+            UP("the new root sent and trusted", neu, SENT(under_inter, inter, neu, nwo));
+        }
+#undef UP
+        (void)under_old;
+    }
+}
+
 // A certificate that names a server by no DNS name is matched by no common name, and a date that is none is refused
 static void rows_leaf_form(void)
 {
@@ -3223,6 +3293,7 @@ int main(void)
     GROUP(rows_undecodable);
     GROUP(rows_table_entry_no_ca);
     GROUP(rows_path_length);
+    GROUP(rows_renewed);
     GROUP(rows_leaf_form);
     GROUP(rows_ca_as_server);
     GROUP(rows_allocations);

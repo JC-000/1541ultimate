@@ -51,7 +51,7 @@ struct server {
 // (slot 2), as real ones do.
 static EVP_PKEY *key_of(key_type_t type, int slot)
 {
-    static EVP_PKEY *keys[KEY_TYPES][16];
+    static EVP_PKEY *keys[KEY_TYPES][48];
     if (!keys[type][slot]) {
         EVP_PKEY *k = NULL;
         switch (type) {
@@ -104,7 +104,7 @@ static const char *forced_skid;
 
 void cert_next_key_slot(int slot)
 {
-    MUST((slot >= 0) && (slot < 16));
+    MUST((slot >= 0) && (slot < 48));
     forced_slot = slot;
 }
 

@@ -384,6 +384,21 @@ static int check_before_draw(WC_RNG *rng)
 
 static wolf_ecc_budget_t *budget;
 
+// The library checks the own signature of a certificate that issued its own name whenever it parses one (a root, or a
+// CA with a renewed key, signed with the old one). The outcome only notes whether the certificate is self-signed, and a
+// failure is no error: no trust hangs on it, and no certificate is accepted for it. Such a check is made without a
+// device id, unlike every check of a path or of a handshake, so while a server's certificates are being handled (in a
+// handshake, or read by this file) a check without one is answered "does not hold", not computed and not counted.
+// wolf_ecc_signed_by() asks for the one verification without a device id that is wanted.
+static int quiet;          // >0: see above
+static int asked;          // wolf_ecc_signed_by()
+static int without_device; // the public key operation under way was asked for without one
+
+static int self_check(void)
+{
+    return without_device && quiet && !asked;
+}
+
 void wolf_ecc_set_budget(wolf_ecc_budget_t *b)
 {
     budget = b;
@@ -432,6 +447,9 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         return ec_ecdh(info->pk.ecdh.private_key, info->pk.ecdh.public_key, info->pk.ecdh.out,
                        info->pk.ecdh.outlen);
     case WC_PK_TYPE_ECDSA_VERIFY:
+        if (self_check()) {
+            return SIG_VERIFY_E;
+        }
         // Estimates for this device, upper figures, the same as for the Mbed TLS engine
         if (!spend((info->pk.eccverify.key->dp && info->pk.eccverify.key->dp->size > 32) ? 100 : 50)) {
             return SIG_VERIFY_E;
@@ -447,6 +465,9 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
     case WC_PK_TYPE_RSA:
         // Every RSA operation of the library comes by here before the software
         // does it. A key that is not allowed gets no further
+        if (info->pk.rsa.type == RSA_PUBLIC_DECRYPT && self_check()) {
+            return SIG_VERIFY_E;
+        }
         if (!rsa_key_allowed(info->pk.rsa.key)) {
             return failed(RSA_KEY_SIZE_E);
         }
@@ -468,6 +489,9 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
 // are sent here too.
 static int find_device(int devId, int algoType)
 {
+    if (algoType == WC_ALGO_TYPE_PK) {
+        without_device = (devId == INVALID_DEVID); // the call that follows is this one (self_check)
+    }
     if (devId == INVALID_DEVID && algoType == WC_ALGO_TYPE_PK) {
         stats.routed++;
         return WOLF_ECC_DEVID;
@@ -514,6 +538,17 @@ void wolf_ecc_unregister(void)
     wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
 }
 
+// wc_ParseCert() of a certificate that nothing is verified about
+static int parse_only(DecodedCert *cert)
+{
+    int ret;
+
+    quiet++;
+    ret = wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL);
+    quiet--;
+    return ret;
+}
+
 // The fields of a DER certificate, checked against nothing. NULL if it is none
 static DecodedCert *certificate_new(const byte *der, word32 size)
 {
@@ -521,7 +556,7 @@ static DecodedCert *certificate_new(const byte *der, word32 size)
 
     if (cert) {
         wc_InitDecodedCert(cert, der, size, NULL);
-        if (wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL) != 0) {
+        if (parse_only(cert) != 0) {
             wc_FreeDecodedCert(cert);
             XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
             cert = NULL;
@@ -584,7 +619,9 @@ static int load_anchor(WOLFSSL_CTX *ctx, const unsigned char *der, long size, in
         }
     }
     if (ret == 0) {
+        quiet++;
         ret = wolfSSL_CTX_load_verify_buffer(ctx, der, size, WOLFSSL_FILETYPE_ASN1);
+        quiet--;
         if (ret == WOLFSSL_SUCCESS) {
             ret = 0;
         } else if (ret >= 0) {
@@ -711,7 +748,7 @@ static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
         return MEMORY_E;
     }
     wc_InitDecodedCert(cert, der->buffer, der->length, NULL);
-    ret = wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL);
+    ret = parse_only(cert);
     if (ret == 0 || ret == ASN_CRIT_EXT_E || ret == KEYUSAGE_E) {
         int usable = 0;
         if (ret == 0) {
@@ -1069,7 +1106,7 @@ int wolf_ecc_ca_check(const unsigned char *der, unsigned int len)
         return MEMORY_E;
     }
     wc_InitDecodedCert(cert, der, len, NULL);
-    ret = wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL);
+    ret = parse_only(cert);
     if (ret == 0) {
         ret = check_rsa_key_of(cert);
     }
@@ -1150,6 +1187,7 @@ int wolf_ecc_names_issuer(const unsigned char *der, unsigned int len, const unsi
 int wolf_ecc_signed_by(const unsigned char *der, unsigned int len, const unsigned char *anchor,
                        unsigned int anchor_len)
 {
+    quiet++; // the load of the anchor
     WOLFSSL_CERT_MANAGER *cm = wolfSSL_CertManagerNew();
     int ret = WOLFSSL_FATAL_ERROR;
 
@@ -1157,10 +1195,13 @@ int wolf_ecc_signed_by(const unsigned char *der, unsigned int len, const unsigne
         ret = wolfSSL_CertManagerLoadCABuffer_ex(cm, anchor, (long)anchor_len, WOLFSSL_FILETYPE_ASN1, 0,
                                                  WOLFSSL_LOAD_FLAG_DATE_ERR_OKAY);
         if (ret == WOLFSSL_SUCCESS) {
+            asked++;
             ret = wolfSSL_CertManagerVerifyBuffer(cm, der, (long)len, WOLFSSL_FILETYPE_ASN1);
+            asked--;
         }
         wolfSSL_CertManagerFree(cm);
     }
+    quiet--;
     // A date error is reported only once the signature has been found good
     return ret == WOLFSSL_SUCCESS || ret == ASN_AFTER_DATE_E || ret == ASN_BEFORE_DATE_E;
 }
@@ -1294,11 +1335,13 @@ static void forget_master_secret(WOLFSSL *ssl)
 
 int wolf_ecc_connect(WOLFSSL *ssl)
 {
+    quiet++;
     int ret = wolfSSL_connect(ssl);
     // anchors_then_verify() has suspended the handshake, and has removed itself: once
     if (ret != WOLFSSL_SUCCESS && wolfSSL_get_error(ssl, ret) == CHAIN_VERIFY_WANT_E) {
         ret = wolfSSL_connect(ssl);
     }
+    quiet--;
     forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
