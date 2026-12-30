@@ -6,6 +6,7 @@
  *   handshake_test <test_server> <certificate directory>
  */
 #include <signal.h>
+#include <spawn.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -19,6 +20,7 @@
 // The cases leave the last members of hs_t at zero
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
+extern char **environ;
 static const char *server_path, *certs;
 
 typedef struct {
@@ -220,17 +222,23 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
         abort();
     }
-    pid_t child = fork();
-    if (child == 0) {
-        close(pair[0]);
-        dup2(pair[1], 0);
-        // The server exits without freeing. The leaks of the client are still looked for
-        setenv("ASAN_OPTIONS", "detect_leaks=0", 1);
-        // A server without a suite list ends the arguments there
-        execl(server_path, server_path, in_certs(h->chain, ".pem"), in_certs(h->key, ".key"), h->server_group,
-              h->server_suites, h->server_client_order ? "client-order" : (char *)NULL, (char *)NULL);
-        _exit(2);
+    // Not fork(): on macOS the handlers that run in a forked child allocate, and
+    // under ASan that now and then aborts the child before it gets to exec
+    // ("os_unfair_lock is corrupt"), which shows as a connection closed
+    pid_t child;
+    posix_spawn_file_actions_t files;
+    // A server without a suite list ends the arguments there
+    char *const arguments[] = { (char *)server_path, (char *)in_certs(h->chain, ".pem"),
+                                (char *)in_certs(h->key, ".key"), (char *)h->server_group,
+                                (char *)h->server_suites, h->server_client_order ? "client-order" : NULL, NULL };
+    // The server exits without freeing. The leaks of the client are still looked for
+    setenv("ASAN_OPTIONS", "detect_leaks=0", 1);
+    if (posix_spawn_file_actions_init(&files) || posix_spawn_file_actions_addclose(&files, pair[0]) ||
+        posix_spawn_file_actions_adddup2(&files, pair[1], 0) ||
+        posix_spawn(&child, server_path, &files, NULL, arguments, environ)) {
+        abort();
     }
+    posix_spawn_file_actions_destroy(&files);
     close(pair[1]);
 
     WOLFSSL *ssl = NULL;
