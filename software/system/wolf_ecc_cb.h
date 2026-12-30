@@ -115,6 +115,9 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 //                 it was the device
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
+// A connection on which a call has failed for good keeps what it had derived
+// until it is freed: wolfSSL_free() it at once.
+//
 // wolfSSL_connect(), wolfSSL_read(), wolfSSL_write(), wolfSSL_shutdown() and
 // wolfSSL_update_keys() of this client: use these. The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
 // GHASH key and round keys on the stack; these clear it on the way out. The task
