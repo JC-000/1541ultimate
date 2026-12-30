@@ -25,7 +25,7 @@ HDRS         = $(wildcard $(SYS)/*.h) $(shell find $(TEST)/stubs -name '*.h')
 
 CASES = order_mbedtls order_wolfssl both_libraries not_built no_trng dead_at_boot silent_at_boot \
         silent_then_good dies_later make_up_each_handshake handshake_without_start no_mutex \
-        init_fails engine_test_fails wiring_fails locks times stack
+        init_fails engine_test_fails wiring_fails locks times stack init_fails_drops_generator
 
 .PHONY: all test clean
 .SECONDARY:
@@ -45,6 +45,7 @@ $(OUTPUT)/detect%/tls_startup_test: $(TEST)/tls_startup_test.c $(TEST)/stubs/snt
 # RUN is put in front of each test binary (a guard, say)
 test: all
 	@status=0; for c in $(CASES); do $(RUN) $(OUTPUT)/detect1/tls_startup_test $$c || status=1; done; \
+	for n in 0 1 2 3 4 5 6; do $(RUN) $(OUTPUT)/detect1/tls_startup_test oom $$n || status=1; done; \
 	$(RUN) $(OUTPUT)/detect0/tls_startup_test no_engine_build || status=1; exit $$status
 
 clean:

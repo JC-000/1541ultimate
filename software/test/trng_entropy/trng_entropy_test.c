@@ -369,6 +369,12 @@ static void test_make_up(void)
     gather();
     src_mode = SRC_GOOD;
     CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 3);
+
+    // the generator that holds bytes of the source is given up: owed again
+    gather();
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 3);
+    trng_mbedtls_generator_dropped();
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 4);
     CHECK(trng_mbedtls_set_second_source(NULL) == 0);
 }
 

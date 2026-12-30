@@ -77,6 +77,7 @@ static int in_order(const char *names)
 struct stub_mutex { int held; int deleted; char name[16]; };
 static struct stub_mutex mutexes[32];
 static int mutex_count, mutex_fail;
+static int mutex_asked, mutex_fail_at = -1; // the N-th creation, from 0, fails once
 static TickType_t ticks;
 static jmp_buf *assert_trap;
 
@@ -88,8 +89,19 @@ void stub_assert_failed(const char *what)
     printf("FAIL: unexpected assert: %s\n", what);
     exit(1);
 }
+static int live_mutexes(void)
+{
+    int n = 0;
+    for (int i = 0; i < mutex_count; i++) {
+        n += !mutexes[i].deleted;
+    }
+    return n;
+}
 SemaphoreHandle_t xSemaphoreCreateMutex(void)
 {
+    if (mutex_asked++ == mutex_fail_at) {
+        return NULL;
+    }
     if (mutex_fail) {
         mutex_fail--;
         return NULL;
@@ -167,6 +179,8 @@ static void (*alt_destroy)(mbedtls_platform_mutex_t *);
 static int (*alt_lock)(mbedtls_platform_mutex_t *);
 static int (*alt_unlock)(mbedtls_platform_mutex_t *);
 static int (*alt_cond_wait)(mbedtls_platform_condition_variable_t *, mbedtls_platform_mutex_t *);
+static mbedtls_platform_mutex_t globals[3], rng_mutex[2];
+static int global_made[3], rng_made[2], psa_up;
 
 void mbedtls_threading_set_alt(int (*init)(mbedtls_platform_mutex_t *), void (*destroy)(mbedtls_platform_mutex_t *),
     int (*lock)(mbedtls_platform_mutex_t *), int (*unlock)(mbedtls_platform_mutex_t *),
@@ -177,11 +191,52 @@ void mbedtls_threading_set_alt(int (*init)(mbedtls_platform_mutex_t *), void (*d
     alt_init = init; alt_destroy = destroy; alt_lock = lock; alt_unlock = unlock; alt_cond_wait = cw;
     CHECK(ci && cd && cs && cb);
     event("set_alt");
+    // as the library: its global mutexes are made here, and a failure is not reported
+    for (int i = 0; i < 3; i++) {
+        global_made[i] = (init(&globals[i]) == 0);
+    }
 }
+void mbedtls_threading_free_alt(void)
+{
+    event("free_alt");
+    for (int i = 0; i < 3; i++) {
+        if (global_made[i]) {
+            alt_destroy(&globals[i]);
+            global_made[i] = 0;
+        }
+    }
+}
+static void psa_drop(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (rng_made[i]) {
+            alt_destroy(&rng_mutex[i]);
+            rng_made[i] = 0;
+        }
+    }
+    psa_up = 0;
+}
+void mbedtls_psa_crypto_free(void)
+{
+    event("psa_crypto_free");
+    psa_drop();
+}
+void trng_mbedtls_generator_dropped(void) { event("generator_dropped"); }
 psa_status_t psa_crypto_init(void)
 {
     CHECK(alt_init != NULL); // the threading functions come first
     event("psa_crypto_init");
+    if (psa_up) {
+        return PSA_SUCCESS;
+    }
+    // the two mutexes of the generator; a failed one is not always reported
+    for (int i = 0; i < 2; i++) {
+        rng_made[i] = (alt_init(&rng_mutex[i]) == 0);
+    }
+    psa_up = 1;
+    if (psa_init_result != PSA_SUCCESS) {
+        psa_drop(); // the library frees what it had
+    }
     return psa_init_result;
 }
 psa_status_t psa_random_reseed(const uint8_t *perso, size_t size)
@@ -255,10 +310,10 @@ static void order_mbedtls(void)
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
     // locks, detection, library, engine, wiring, make-up
     CHECK(in_order("mutex mutex set_alt seed psa_crypto_init driver_enable engine-access wiring_check make_up reseed"));
-    CHECK(count("mutex") == 2);
+    CHECK(count("mutex") == 7);
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK); // once only
     CHECK(count("psa_crypto_init") == 1 && count("driver_enable") == 1 && count("wiring_check") == 1);
-    CHECK(count("set_alt") == 1 && count("mutex") == 2 && count("make_up") == 1);
+    CHECK(count("set_alt") == 1 && count("mutex") == 7 && count("make_up") == 1);
     CHECK(count("wolfSSL_Init") == 0);
 }
 static void order_wolfssl(void)
@@ -275,7 +330,7 @@ static void both_libraries(void)
 {
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
     CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
-    CHECK(count("psa_crypto_init") == 1 && count("wolfSSL_Init") == 1 && count("mutex") == 2);
+    CHECK(count("psa_crypto_init") == 1 && count("wolfSSL_Init") == 1 && count("mutex") == 7);
 }
 static void not_built(void)
 {
@@ -362,7 +417,7 @@ static void no_mutex(void)
     nothing_started();
     CHECK(count("set_alt") == 0);
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(count("mutex") == 2);
+    CHECK(count("mutex") == 7);
 }
 static void init_fails(void)
 {
@@ -429,6 +484,7 @@ static void locks(void)
 
     // the library's mutexes
     mbedtls_platform_mutex_t a, b;
+    int first = mutex_count;
     CHECK(alt_init(&a) == 0 && alt_init(&b) == 0);
     CHECK(alt_lock(&a) == 0 && alt_lock(&b) == 0);
     events[0] = 0;
@@ -436,13 +492,44 @@ static void locks(void)
     CHECK(count("delay") == 1);
     CHECK(alt_unlock(&a) == 0 && alt_unlock(&b) == 0);
     alt_destroy(&a);
-    CHECK(mutexes[2].deleted);
+    CHECK(mutexes[first].deleted);
     alt_destroy(&a); // the library may free twice
     mutex_fail = 1;
     CHECK(alt_init(&a) == MBEDTLS_ERR_THREADING_USAGE_ERROR);
     CHECK(alt_lock(&a) == MBEDTLS_ERR_THREADING_USAGE_ERROR);
     CHECK(alt_unlock(&a) == MBEDTLS_ERR_THREADING_USAGE_ERROR);
 }
+// The N-th mutex creation of the whole start-up fails, once: that open is refused as
+// an internal error, nothing of it stays, and the next open succeeds. Each N is a
+// process of its own, "oom N"; 7 mutexes are made in all.
+#define START_MUTEXES 7
+static int oom_at;
+static void oom(void)
+{
+    mutex_fail_at = oom_at;
+    tls_soft_result_t first = tls_soft_prepare(MB);
+    CHECK(first == TLS_SOFT_FAILED);
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
+    CHECK(live_mutexes() == START_MUTEXES); // none lost on the way
+    for (int i = 0; i < 3; i++) {
+        CHECK(global_made[i]);
+    }
+    CHECK(rng_made[0] && rng_made[1]);
+    if (oom_at >= 5) { // the generator was given up with what psa_crypto_init() made
+        CHECK(count("generator_dropped") == 1);
+    }
+}
+// L4: a failed psa_crypto_init() leaves no generator, so the second source is owed again
+static void init_fails_drops_generator(void)
+{
+    psa_init_result = PSA_ERROR_GENERIC_ERROR;
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(count("generator_dropped") == 1);
+    CHECK(count("psa_crypto_free") == 0); // the library has freed it itself
+}
+
 static void times(void)
 {
     time_t t = 5;
@@ -468,8 +555,14 @@ int main(int argc, char **argv)
         CASE(order_mbedtls), CASE(order_wolfssl), CASE(both_libraries), CASE(not_built), CASE(no_engine_build),
         CASE(no_trng), CASE(dead_at_boot), CASE(silent_at_boot), CASE(silent_then_good), CASE(dies_later),
         CASE(make_up_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
-        CASE(engine_test_fails), CASE(wiring_fails), CASE(locks), CASE(times), CASE(stack),
+        CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(locks), CASE(times), CASE(stack),
     };
+    if (argc == 3 && !strcmp(argv[1], "oom")) {
+        oom_at = atoi(argv[2]);
+        oom();
+        printf("oom %d: %d checks, %d failures\n", oom_at, checks, failures);
+        return failures != 0;
+    }
     for (unsigned i = 0; argc == 2 && i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!strcmp(argv[1], cases[i].name)) {
             cases[i].run();

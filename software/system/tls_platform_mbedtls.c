@@ -16,6 +16,9 @@
 #include "mbedtls/threading.h"
 
 static SemaphoreHandle_t driver_mutex;
+// The library does not report a mutex it could not create, neither from
+// mbedtls_threading_set_alt() nor always from psa_crypto_init()
+static char mutex_missing;
 
 void ecc_psa_driver_lock(void)
 {
@@ -31,6 +34,9 @@ void ecc_psa_driver_unlock(void)
 static int mutex_init(mbedtls_platform_mutex_t *mutex)
 {
     mutex->handle = xSemaphoreCreateMutex();
+    if (!mutex->handle) {
+        mutex_missing = 1;
+    }
     return mutex->handle ? 0 : MBEDTLS_ERR_THREADING_USAGE_ERROR;
 }
 
@@ -86,9 +92,17 @@ mbedtls_ms_time_t mbedtls_ms_time(void)
     return (mbedtls_ms_time_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
 }
 
+int tls_platform_mbedtls_mutex_missing(void)
+{
+    int missing = mutex_missing;
+    mutex_missing = 0;
+    return missing;
+}
+
 // The driver's mutex and the thread functions, which the library needs before
-// psa_crypto_init(). Once: a second mbedtls_threading_set_alt() would make the
-// library's own mutexes again.
+// psa_crypto_init(). Once it has worked: a second mbedtls_threading_set_alt()
+// would make the library's own mutexes again. Without one of those it is taken
+// back, so that the next open makes all of them anew.
 int tls_platform_mbedtls_locks(void)
 {
     static char threading_set;
@@ -100,8 +114,13 @@ int tls_platform_mbedtls_locks(void)
         return -1;
     }
     if (!threading_set) {
+        mutex_missing = 0;
         mbedtls_threading_set_alt(mutex_init, mutex_destroy, mutex_lock, mutex_unlock, condition_nothing,
                                   condition_destroy, condition_nothing, condition_nothing, condition_wait);
+        if (tls_platform_mbedtls_mutex_missing()) {
+            mbedtls_threading_free_alt();
+            return -1;
+        }
         threading_set = 1;
     }
     return 0;

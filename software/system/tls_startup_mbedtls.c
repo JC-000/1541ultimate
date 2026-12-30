@@ -4,9 +4,11 @@
  * The start-up of Mbed TLS with the ECC driver, in the order of ecc_psa_driver.h:
  * the locks, psa_crypto_init(), the driver's enable, the wiring check.
  *
- * Nothing is freed after a failure: mbedtls_psa_crypto_free() is never called (see
- * trng_mbedtls.h), psa_crypto_init() may be repeated, and the driver refuses its
- * operations after a failed check until a later one succeeds.
+ * After a failed check nothing is freed: psa_crypto_init() may be repeated, and the
+ * driver refuses its operations until a later check succeeds. The one exception is
+ * a psa_crypto_init() that succeeded without one of its mutexes: the library cannot
+ * make it later, so it is freed here, before any key exists, and built again at
+ * the next open. Whenever the generator goes, trng_mbedtls.c is told.
  */
 #include <stddef.h>
 #include "tls_startup_lib.h"
@@ -15,14 +17,24 @@
 #include "psa/crypto.h"
 
 int tls_platform_mbedtls_locks(void); // tls_platform_mbedtls.c
+int tls_platform_mbedtls_mutex_missing(void);
 
 static field_engine_t engine;
 
 static tls_soft_result_t init(void)
 {
+    (void)tls_platform_mbedtls_mutex_missing(); // of an earlier time
     psa_status_t status = psa_crypto_init();
-    if (status == PSA_SUCCESS) {
+    int missing = tls_platform_mbedtls_mutex_missing();
+    if (status == PSA_SUCCESS && !missing) {
         return TLS_SOFT_OK;
+    }
+    if (status == PSA_SUCCESS) {
+        mbedtls_psa_crypto_free();
+    } // else the library has freed it already
+    trng_mbedtls_generator_dropped();
+    if (missing) {
+        return TLS_SOFT_FAILED; // whatever the library made of it
     }
     return (status == PSA_ERROR_INSUFFICIENT_ENTROPY) ? TLS_SOFT_NO_ENTROPY : TLS_SOFT_FAILED;
 }

@@ -12,4 +12,5 @@ void mbedtls_threading_set_alt(
     int (*cond_signal)(mbedtls_platform_condition_variable_t *),
     int (*cond_broadcast)(mbedtls_platform_condition_variable_t *),
     int (*cond_wait)(mbedtls_platform_condition_variable_t *, mbedtls_platform_mutex_t *));
+void mbedtls_threading_free_alt(void);
 #endif

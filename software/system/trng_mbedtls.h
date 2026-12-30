@@ -99,6 +99,11 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void);
 // A failed reseed leaves the generator usable.
 int trng_mbedtls_make_up_second_source(void (*reseed)(void));
 
+// The library's generator is gone (a failed psa_crypto_init() frees it, and so does
+// mbedtls_psa_crypto_free()): the next one holds no byte of the source, so the
+// make-up is owed again.
+void trng_mbedtls_generator_dropped(void);
+
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,

@@ -51,6 +51,11 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void)
     return &stats;
 }
 
+void trng_mbedtls_generator_dropped(void)
+{
+    holds_second = 0;
+}
+
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
 {
     const trng_second_source_t *source = second;
