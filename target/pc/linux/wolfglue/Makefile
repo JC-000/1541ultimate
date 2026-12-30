@@ -5,7 +5,8 @@
 #
 #   make test                 fetch the pinned wolfSSL, build, run
 #   make test WOLFSSL_DIR=... use sources that are there already (checked)
-#   make rv32residue          after a change of compiler, flags or wolfSSL
+#   make rv32residue          after a change of compiler, flags or wolfSSL,
+#   make rv32depth            and this one: the reach of the stack scrub
 #
 PATH_SW  = ../../../../software
 GLUE     = $(PATH_SW)/system
@@ -29,7 +30,7 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc noaestables residue residue-build rv32residue nodirect devidsites \
+.PHONY: all test clean fetch nosoftecc noaestables residue residue-build rv32residue rv32depth nodirect devidsites \
     suitesguard
 .SECONDARY:
 
@@ -129,6 +130,14 @@ RV32_OUT ?= $(OUTPUT)/rv32residue
 rv32residue: | fetch
 	@mkdir -p $(OUTPUT)
 	sh $(TEST)/rv32/run.sh $(WOLFSSL_DIR) $(RV32_OUT)
+
+# How far down the stack the connection calls go on rv32, against the servers of
+# this build: the scrub of the wrappers has to reach at least 512 bytes further.
+# Needs what rv32residue needs. RV32_DEPTH_OUT must not exist yet
+RV32_DEPTH_OUT ?= $(OUTPUT)/rv32depth
+rv32depth: all
+	@mkdir -p $(OUTPUT)
+	sh $(TEST)/rv32/depth.sh $(WOLFSSL_DIR) $(RV32_DEPTH_OUT) $(abspath $(RESULT)) $(abspath $(OUTPUT)/certs)
 
 # A file that includes wolf_ecc_cb.h cannot call the wolfSSL functions that leave
 # key material on the stack. The same line compiles when it asks for them

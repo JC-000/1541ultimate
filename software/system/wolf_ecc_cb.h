@@ -34,6 +34,14 @@ extern "C" {
 
 #define WOLF_ECC_DEVID 0x1541
 
+// What wolf_ecc_scrub_stack() clears below its caller. It has to reach further
+// down than any connection call goes: the deepest one measured on rv32 (-Os) is
+// wolf_ecc_read() with a HelloRequest, 4,024 bytes. 'make rv32depth' measures it
+// again and fails when less than 512 bytes are left
+#ifndef WOLF_ECC_SCRUB_BYTES
+#define WOLF_ECC_SCRUB_BYTES 5120
+#endif
+
 enum { WOLF_ECC_P256, WOLF_ECC_P384, WOLF_ECC_CURVES };
 
 // Operations that the engine completed. A signature that was checked and found
@@ -98,7 +106,7 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 // operations of a connection run. Do not call wolfSSL_UseKeyShare() or
 // wolfSSL_NoKeyShares() on the object: a second call for the hybrid makes its
 // keys again and leaks the first ones unwiped.
-// The task needs 4.5 KB of stack below this call, as for the three below.
+// The task needs 5.5 KB of stack below this call, as for the ones below.
 //
 // Returns 0 with the object in *ssl, or an error with NULL there:
 //   BAD_STATE_E   another connection object of the context exists
@@ -110,7 +118,7 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 // wolfSSL_connect(), wolfSSL_read(), wolfSSL_write(), wolfSSL_shutdown() and
 // wolfSSL_update_keys() of this client: use these. The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
 // GHASH key and round keys on the stack; these clear it on the way out. The task
-// needs 4.5 KB of stack below the call. After another call that derives
+// needs 5.5 KB of stack below the call. After another call that derives
 // keys, call wolf_ecc_scrub_stack() from the same function. These also wipe the TLS 1.2 master secret that the library would keep
 // in the session object once a handshake is done.
 // TLS 1.2 renegotiation: every HelloRequest of the server after the handshake is

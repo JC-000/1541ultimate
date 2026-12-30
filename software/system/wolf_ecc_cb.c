@@ -626,14 +626,9 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     return ret;
 }
 
-// Cleared below the caller of a connection call. The AES key setup ends about
-// 2 KB down (rv32 -Os frames); the deepest path of wolfSSL_connect() about
-// 3.8 KB, so the peak of a wrapped call is this scrub itself
-#define SCRUB_BYTES 4096
-
 __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
 {
-    byte below[SCRUB_BYTES];
+    byte below[WOLF_ECC_SCRUB_BYTES];
     wc_ForceZero(below, sizeof(below));
 }
 
