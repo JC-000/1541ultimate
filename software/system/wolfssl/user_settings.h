@@ -31,8 +31,10 @@
   #define HAVE_EXTENDED_MASTER
   /* Sends an empty renegotiation_info and requires the server's; it does not
    * renegotiate. HAVE_SECURE_RENEGOTIATION stays undefined: a HelloRequest is
-   * answered with the no_renegotiation warning */
+   * answered with the no_renegotiation warning. The library does that once;
+   * wolf_ecc_read() sees to the ones after it, and counts them in ex_data */
   #define HAVE_SERVER_RENEGOTIATION_INFO
+  #define HAVE_EX_DATA
 #endif
 #define NO_OLD_TLS
 #define NO_WOLFSSL_SERVER

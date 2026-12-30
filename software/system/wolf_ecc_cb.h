@@ -114,6 +114,15 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 // keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
 // function. These also wipe the TLS 1.2 master secret that the library would keep
 // in the session object once a handshake is done.
+// TLS 1.2 renegotiation: every HelloRequest of the server after the handshake is
+// answered with the no_renegotiation warning and the connection stays up, up to
+// HELLO_REQUESTS_ALLOWED of them. The next one closes it: a fatal
+// unexpected_message alert, and wolf_ecc_read() and wolf_ecc_write() fail with
+// DUPLICATE_MSG_E from then on. This takes the last ex_data slot of the object
+// (MAX_EX_DATA - 1), which the application leaves alone. One in the middle of the
+// first handshake ends it (the library's refusal).
+#define HELLO_REQUESTS_ALLOWED 4
+
 int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);

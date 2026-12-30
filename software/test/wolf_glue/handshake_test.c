@@ -339,6 +339,9 @@ static int fail_skip;
 // Called by connection() when it has its object, and after the handshake
 static void (*after_new)(void), (*after_connect)(void);
 
+// Called by connection() when it is done with the object, the socket still open
+static void (*before_free)(WOLFSSL *ssl);
+
 // wolf_ecc_load_root() of <certs>/<name>.der
 static int load_root(WOLFSSL_CTX *ctx, const char *name)
 {
@@ -495,6 +498,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     result.hs_sent = out.handshakes;
     result.nonces = out.nonces;
     result.nonces_counted_on = out.counted_on;
+    if (before_free && ssl) {
+        before_free(ssl);
+    }
     tamper = TAMPER_NONE;
     test_time_offset = 0;
     test_time_unset = 0;
@@ -1793,22 +1799,66 @@ static void tls12_refused(void)
     CHECK(r.tampered && !r.ok && r.error == VERSION_ERROR, "%s: ok %d, error %d", i.name, r.ok, r.error);
 }
 
-// A HelloRequest after the handshake is answered with the no_renegotiation
-// warning, and no second handshake follows
+// The state of the connection that the HelloRequest rows left, and what a
+// write and a read on it do then
+static struct {
+    int closed, level, code, written, read;
+} after;
+
+static void after_hello_requests(WOLFSSL *ssl)
+{
+    char more[8];
+
+    after.closed = ssl->options.isClosed || ssl->options.fatalAlert;
+    after.level = ssl->alert_history.last_tx.level;
+    after.code = ssl->alert_history.last_tx.code;
+    after.written = wolf_ecc_write(ssl, "more", 4);
+    // A read of a connection that is up would wait for the server
+    after.read = after.closed ? wolf_ecc_read(ssl, more, sizeof(more)) : 0;
+}
+
+// Every HelloRequest after the handshake is refused alike, with the
+// no_renegotiation warning, and the data behind it arrives. No second handshake
+// follows. The fifth one ends the connection, with a fatal alert
 static void tls12_renegotiation(void)
 {
-    hs_t h = { .name = "server sends HelloRequest", .root = "p256-root", .chain = "p256-chain",
-               .key = "p256-leaf", .server12 = "reneg" };
-    result_t r = handshake(&h);
-    printf("  %-34s %s: sent %d alert, %d handshake records; server got alert %d/%d, %d ClientHello\n", h.name,
-           r.ok ? "data" : "closed", r.alerts_sent, r.hs_sent, r.server_alert_level, r.server_alert,
-           r.server_hellos);
-    CHECK(r.alerts_sent == 1 && r.hs_sent == 0, "%s: %d alerts, %d handshake records", h.name, r.alerts_sent,
-          r.hs_sent);
-    CHECK(r.server_alert_level == 1 && r.server_alert == no_renegotiation, "%s: alert %d/%d", h.name,
-          r.server_alert_level, r.server_alert);
-    CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
-    CHECK(done_by_device(&r.hs) == SHARES + 5, "%s: %u device operations", h.name, done_by_device(&r.hs));
+    static const struct { int requests, ok, alerts; } cases[] = {
+        { 1, 1, 1 }, { 2, 1, 2 }, { 4, 1, 4 },
+        // The fifth is warned about too, by the library, before the glue closes
+        { 5, 0, 6 },
+        // And nothing after it is read
+        { 9, 0, 6 },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char options[20], name[40];
+        snprintf(options, sizeof(options), "reneg=%d", cases[i].requests);
+        snprintf(name, sizeof(name), "server sends %d HelloRequest(s)", cases[i].requests);
+        hs_t h = { .name = name, .root = "p256-root", .chain = "p256-chain", .key = "p256-leaf",
+                   .server12 = options };
+        before_free = after_hello_requests;
+        result_t r = handshake(&h);
+        before_free = NULL;
+        printf("  %-34s %s: error %d, sent %d alert, %d handshake records, %d ClientHello\n", h.name,
+               r.ok ? "data" : "closed", r.error, r.alerts_sent, r.hs_sent, r.server_hellos);
+        CHECK(r.ok == cases[i].ok, "%s: ok %d, error %d", h.name, r.ok, r.error);
+        CHECK(r.alerts_sent == cases[i].alerts && r.hs_sent == 0, "%s: %d alerts, %d handshake records", h.name,
+              r.alerts_sent, r.hs_sent);
+        CHECK(r.server_alert_level == 1 && r.server_alert == no_renegotiation, "%s: alert %d/%d", h.name,
+              r.server_alert_level, r.server_alert);
+        CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
+        CHECK(done_by_device(&r.hs) == SHARES + 5, "%s: %u device operations", h.name, done_by_device(&r.hs));
+        if (cases[i].ok) {
+            CHECK(!after.closed && after.written == 4, "%s: not up afterwards (%d)", h.name, after.written);
+        } else {
+            // Closed for good: the alert is out, and every later call fails
+            CHECK(r.error == DUPLICATE_MSG_E, "%s: error %d", h.name, r.error);
+            CHECK(after.level == alert_fatal && after.code == unexpected_message, "%s: last alert %d/%d", h.name,
+                  after.level, after.code);
+            CHECK(after.written < 0 && after.read < 0, "%s: written %d, read %d after the end", h.name,
+                  after.written, after.read);
+        }
+    }
 }
 
 // A server that has TLS 1.3 and is made to answer with 1.2 marks its random
