@@ -77,6 +77,13 @@ int env_verifications(void);
 // Whether a certificate of a CA's own name is left out of the CAs counted against that CA's path length
 int env_passes_renewed_below_limit(void);
 
+// The nth allocation from now on fails (the engine's and the library's, not the server's); 0: none. Returns whether one
+// has failed since the last call, or -1 where this build cannot do that
+int env_fail_allocation(int n);
+// Gives this certificate, cut short at every length and altered in every byte, to the parts that read certificate bytes
+// themselves. 0: they stayed inside it
+int env_fuzz_certificate(const uint8_t *der, int len);
+
 #ifdef __cplusplus
 }
 #endif

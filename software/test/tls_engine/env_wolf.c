@@ -11,6 +11,8 @@
 #include "trng.h"
 #include "trng_mbedtls.h"
 #include "wolf_ecc_cb.h"
+#include "roots_wolf.h"
+#include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/wolfcrypt/rsa.h>
 #include "table_env.h"
 #include "table_server.h"
@@ -261,4 +263,66 @@ int env_verifications(void)
 int env_passes_renewed_below_limit(void)
 {
     return 1;
+}
+
+static int allocations_left, allocation_failed;
+
+static int fail_now(void)
+{
+    if (allocations_left && !--allocations_left) {
+        allocation_failed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void *failing_malloc(size_t n)
+{
+    return fail_now() ? NULL : malloc(n);
+}
+
+static void *failing_realloc(void *p, size_t n)
+{
+    return fail_now() ? NULL : realloc(p, n);
+}
+
+int env_fail_allocation(int n)
+{
+    int was = allocation_failed;
+    wolfSSL_SetAllocators(failing_malloc, free, failing_realloc);
+    allocation_failed = 0;
+    allocations_left = n;
+    return was;
+}
+
+// Each copy is of its exact length, so that the address sanitizer sees a read past it
+static int issuer_inside(const uint8_t *der, int len)
+{
+    uint8_t *copy = malloc(len ? (size_t)len : 1);
+    size_t n = 0;
+    memcpy(copy, der, (size_t)len);
+    const uint8_t *name = roots_wolf_issuer(copy, (size_t)len, &n);
+    int bad = name && ((name < copy) || (n > (size_t)len) || (name + n > copy + len));
+    free(copy);
+    return bad;
+}
+
+int env_fuzz_certificate(const uint8_t *der, int len)
+{
+    static const uint8_t values[] = { 0x00, 0x01, 0x30, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x84, 0xFF };
+    uint8_t altered[4096];
+    int bad = 0;
+    for (int n = 0; n <= len; n++) {
+        bad += issuer_inside(der, n);
+    }
+    for (int i = 0; i < len; i++) {
+        for (unsigned k = 0; k < sizeof(values); k++) {
+            memcpy(altered, der, (size_t)len);
+            altered[i] = values[k];
+            for (int n = i; n <= len; n += (len - i < 64) ? 1 : (len - i) / 16) {
+                bad += issuer_inside(altered, n);
+            }
+        }
+    }
+    return bad;
 }

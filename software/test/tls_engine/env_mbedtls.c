@@ -273,3 +273,16 @@ int env_passes_renewed_below_limit(void)
 {
     return 0;
 }
+
+int env_fail_allocation(int n)
+{
+    (void)n;
+    return -1;
+}
+
+int env_fuzz_certificate(const uint8_t *der, int len)
+{
+    (void)der;
+    (void)len;
+    return 0;
+}

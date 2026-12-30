@@ -2956,6 +2956,134 @@ static void rows_leaf_form(void)
     }
 }
 
+// The server shows the certificate of the trusted CA, or an older issue of it, as its own: nothing that is passed over
+// above the server's certificate is passed over there
+static void rows_ca_as_server(void)
+{
+    static const struct { const char *name, *md; long from, to; uint32_t bits; } own[] = {
+        { "a SHA-1 self-signed CA", "SHA1", -DAY, 2 * DAY, VERIFY_BAD_MD },
+        { "an expired issue of the CA", "SHA256", -10 * DAY, -DAY, VERIFY_EXPIRED },
+        { "an issue of the CA not yet valid", "SHA256", 10 * DAY, 20 * DAY, VERIFY_FUTURE },
+    };
+    for (unsigned i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        cert_next_key_slot(13);
+        cert_t *ca = cert_make("shown ca", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_slot(13);
+        SHAPE(.key_usage = "critical,digitalSignature,keyCertSign"); // a server has to be able to sign with it
+        server_cfg_t cfg = { .leaf = cert_make("shown ca", KEY_P256, NULL, "leaf.test", 1, own[i].from, own[i].to,
+                                               own[i].md) };
+        roots(ca, NULL, NULL);
+        char what[80];
+        snprintf(what, sizeof(what), "%s as the server's certificate", own[i].name);
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, 0x%04x", what, v);
+            server_cfg_t one = cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags & own[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, own[i].bits);
+        }
+    }
+    ROW("SET_CA refused: a server certificate");
+    uint8_t der[4096], reject = 0xAA;
+    int n = cert_der(leaf256, der, sizeof(der));
+    int ret = tls_set_ca(der, n, 7, &reject);
+    CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "ret %d reject %u", ret, reject);
+}
+
+// Every allocation of a handshake that must be refused fails in turn: none of them may bring it up
+static void sweep(const char *what, const server_cfg_t *cfg, const cert_t *ca, int trust)
+{
+    roots(ca, NULL, NULL);
+    for (int v = V12; v <= V13; v++) {
+        int n = 1, up = 0, failed = 1;
+        ROW("allocations failing: %s, %s, 0x%04x", what, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        if (trust == TLS_TRUST_CUSTOM) {
+            set_ca(ca, 7);
+        }
+        for (; failed && (n < 4000); n++) {
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = &conns[0];
+            server_free(c->srv);
+            memset(c, 0, sizeof(*c));
+            c->tag = ++next_tag;
+            c->srv = server_new(&one);
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            uint8_t reason = 0;
+            env_fail_allocation(n);
+            if (open_raw(0, c->tag, &o, &reason) == ESP_OK) {
+                pump(c);
+            }
+            failed = env_fail_allocation(0);
+            up += c->r.state == TLS_STATE_ESTABLISHED;
+            tls_close_all();
+        }
+        CHECK(!up, "%d of %d came up", up, n - 1);
+        CHECK(n < 4000, "the sweep did not end");
+    }
+}
+
+static void rows_allocations(void)
+{
+    if (env_fail_allocation(0) < 0) {
+        return;
+    }
+    cert_t *root = cert_make("sweep root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *stale = cert_make("sweep inter", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *beside = cert_make("sweep beside", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .leaf = cert_make("sweep leaf", KEY_P256, stale, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"),
+                         .inter = stale, .more = { beside } };
+    sweep("an expired intermediate", &cfg, root, TLS_TRUST_CUSTOM);
+    sweep("an expired intermediate", &cfg, root, TLS_TRUST_BUNDLE);
+    SHAPE(.key_usage = "critical,digitalSignature");
+    cert_t *no_sign = cert_make("sweep no sign", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 2", KEY_P256, no_sign, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256"), .inter = no_sign };
+    sweep("an intermediate without keyCertSign", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_eku("codeSigning");
+    cert_t *purpose = cert_make("sweep signing", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 3", KEY_P256, purpose, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256"), .inter = purpose };
+    sweep("an intermediate for code signing", &cfg, root, TLS_TRUST_CUSTOM);
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep mail", KEY_P256, root, "email:a@leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256") };
+    sweep("a name of the common name only, beside an e-mail address", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_not_after("20991330000000Z");
+    cfg.leaf = cert_make("sweep month", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    sweep("month 13", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_key_slot(2);
+    cert_t *limit_root = with_ids("sweep limit root", 1, NULL, NULL, NULL);
+    cert_t *s = with_ids("sweep limited", 2, limit_root, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *renewed = with_ids("sweep limited", 3, s, NULL, NULL);
+    cert_t *x = with_ids("sweep x", 4, renewed, NULL, NULL);
+    cert_t *y = with_ids("sweep y", 5, x, NULL, NULL);
+    cfg = (server_cfg_t){ .leaf = with_ids("sweep deep", 6, y, NULL, "leaf.test"), .more = { y, x, renewed, s } };
+    sweep("a path length under a renewed key", &cfg, limit_root, TLS_TRUST_CUSTOM);
+    SHAPE(.key_usage = "critical,digitalSignature");
+    cert_t *entry = cert_make("sweep entry", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 4", KEY_P256, entry, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    sweep("a table entry without keyCertSign", &cfg, entry, TLS_TRUST_BUNDLE);
+
+    ROW("after the allocation sweeps");
+    conn_t *c = custom(&(server_cfg_t){ .version_min = V13, .version_max = V13, .leaf = leaf256, .inter = inter256 },
+                       root256, PEER_NORMAL, 0);
+    CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u", c->r.state);
+    drop(c);
+}
+
+// The bytes of a server's certificate, cut short and altered, given to what reads them before the library does
+static void rows_hostile_bytes(void)
+{
+    uint8_t der[4096];
+    int n = cert_der(leaf256, der, sizeof(der));
+    ROW("issuer lookup on hostile bytes");
+    CHECK(env_fuzz_certificate(der, n) == 0, "out of bounds");
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -3006,6 +3134,9 @@ int main(void)
     GROUP(rows_table_entry_no_ca);
     GROUP(rows_path_length);
     GROUP(rows_leaf_form);
+    GROUP(rows_ca_as_server);
+    GROUP(rows_allocations);
+    GROUP(rows_hostile_bytes);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
