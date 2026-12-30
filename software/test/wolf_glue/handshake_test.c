@@ -248,7 +248,9 @@ static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 // clear whose message is of type 1. Everything after the ServerHello is type 23
 static void read_hellos(result_t *result)
 {
-    for (int at = 0; at + 6 <= hello_length; at += 5 + be16(hello + at + 3)) {
+    // Up to the ChangeCipherSpec: what follows it in TLS 1.2 is encrypted and
+    // still of type 22, with anything as its first byte
+    for (int at = 0; at + 6 <= hello_length && hello[at] != 20; at += 5 + be16(hello + at + 3)) {
         if (hello[at] != 22 || hello[at + 5] != 1) {
             continue;
         }
@@ -1526,7 +1528,11 @@ static void signature_case(size_t i, int bad)
     if (bad) {
         CHECK(r.tampered, "%s: nothing was altered", h.name);
         CHECK(!r.ok, "%s: succeeded with an altered signature", h.name);
-        CHECK(r.error == VERIFY_SIGN_ERROR, "%s: error %d", h.name, r.error);
+        // RSA: the padding of what the altered signature opens to is checked
+        // first. ECDSA: the device says no
+        int refusal = signatures[i].sig == ecc_dsa_sa_algo ? VERIFY_SIGN_ERROR
+                      : signatures[i].sig == rsa_sa_algo ? RSA_PAD_E : BAD_PADDING_E;
+        CHECK(r.error == refusal, "%s: error %d", h.name, r.error);
         CHECK(r.hs.error == 0, "%s: device error %d", h.name, r.hs.error);
     } else {
         CHECK(r.ok, "%s: error %d", h.name, r.error);
@@ -1598,12 +1604,14 @@ static void tls12_refused(void)
         CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
     }
 
-    // A client certificate that is asked for is not there to give
+    // A client certificate that is asked for, even as an option: this build
+    // (WOLFSSL_NO_CLIENT_AUTH) does not send the empty Certificate message that
+    // TLS 1.2 wants then, so the handshake fails
     hs_t c = { .name = "server asks for a certificate", .root = "p256-root", .chain = "p256-chain",
                .key = "p256-leaf", .server12 = "clientcert" };
     result_t r = handshake(&c);
-    printf("  %-34s %s: error %d\n", c.name, r.ok ? "ok, none sent" : "refused", r.error);
-    CHECK(r.ok, "%s: error %d", c.name, r.error);
+    printf("  %-34s %s: error %d\n", c.name, r.ok ? "ACCEPTED" : "refused", r.error);
+    CHECK(!r.ok && r.error == FATAL_ERROR && r.server_hellos == 1, "%s: ok %d, error %d", c.name, r.ok, r.error);
 
     hs_t i = { .name = "no renegotiation_info", .root = "p256-root", .chain = "p256-chain", .key = "p256-leaf",
                .server12 = "groups=X25519", .tamper = TAMPER_RENEG_INFO };

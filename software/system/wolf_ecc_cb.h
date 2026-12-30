@@ -65,8 +65,10 @@ int wolf_ecc_register(int available);
 int wolf_ecc_recover(void);
 void wolf_ecc_unregister(void);
 
-// Device id, TLS 1.3 cipher suite order (ChaCha20 first), groups and verify
-// callback of a context. The callback passes over one kind of certificate only: an
+// Device id, cipher suites (TLS 1.3, then TLS 1.2 with ECDHE and AEAD; ChaCha20
+// first in each), groups and verify callback of a context. TLS 1.2 is only
+// offered by a context of wolfTLS_client_method(); one of
+// wolfTLSv1_3_client_method() stays at 1.3. The callback passes over one kind of certificate only: an
 // expired or badly signed CA certificate in the server's chain whose name and key
 // a trusted CA has anyway, such as a cross certificate when both roots are loaded.
 // Do not put another verify callback in its place.
