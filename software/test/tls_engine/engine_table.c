@@ -23,6 +23,7 @@
 #define VERIFY_KEY_USAGE     0x0800u
 #define VERIFY_EXT_KEY_USAGE 0x1000u
 
+#define LIST_WORK_MAX_PARSES 40 // of six certificates
 #define V12 0x0303
 #define V13 0x0304
 
@@ -3401,6 +3402,62 @@ static void rows_ca_upload_keys(void)
     }
 }
 
+// ---- what else one Certificate message costs ----
+
+// Lists inside the limits, made to make the engine read the certificates again and again: CAs of a trusted root's name,
+// with its key or with others, none of their signatures good. Every certificate may be read a few times, not once for
+// each pair of them
+static void rows_list_work(void)
+{
+    cert_next_key_slot(30);
+    cert_t *root = cert_make("work root", KEY_RSA2048, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_slot(31);
+    cert_t *stranger = cert_make("work root", KEY_RSA2048, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    static const int with_root_key[] = { 4, 1, 0 };
+    for (unsigned k = 0; k < sizeof(with_root_key) / sizeof(with_root_key[0]); k++) {
+        server_cfg_t cfg = { 0 };
+        for (int i = 0; i < 5; i++) {
+            cert_next_key_slot((i < with_root_key[k]) ? 30 : 32 + i);
+            cfg.more[i] = cert_make("work root", KEY_RSA2048, stranger, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        cfg.leaf = cert_make("work leaf", KEY_P256, stranger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        roots(root, NULL, NULL);
+        uint8_t pin[32];
+        cert_spki_sha256(cfg.leaf, pin);
+        for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+            static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+            if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+                continue;
+            }
+            for (int v = V12; v <= V13; v++) {
+                ROW("list work: %d CAs of the root's name with its key, %d with others, %s, 0x%04x", with_root_key[k],
+                    5 - with_root_key[k], mode[trust], v);
+                set_ca(root, 7);
+                server_cfg_t one = cfg;
+                one.version_min = one.version_max = v;
+                open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+                env_count_verifications();
+                env_count_parses();
+                conn_t *c = start(&one, &o, PEER_NORMAL);
+                pump(c);
+                int parses = env_parses(), verifications = env_verifications();
+                if (trust == TLS_TRUST_PIN) {
+                    CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+                } else {
+                    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                }
+                CHECK(parses <= LIST_WORK_MAX_PARSES, "%d certificate parses", parses);
+                CHECK(verifications <= 16, "%d verifications", verifications); // the budget
+                if (trust == TLS_TRUST_BUNDLE && v == V13) {
+                    printf("rows_list_work: %d with the root's key, BUNDLE: %d parses, %d verifications\n",
+                           with_root_key[k], parses, verifications);
+                }
+                drop(c);
+            }
+        }
+    }
+}
+
 // The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
 // as by the modulus: 65537 at most (what certificates use; 3 is met too), and 2048 to 4096 bits, for every key in every
 // mode
@@ -3768,6 +3825,7 @@ int main(void)
     GROUP(rows_ca_purpose);
     GROUP(rows_name_constraint_forms);
     GROUP(rows_ca_upload_keys);
+    GROUP(rows_list_work);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);
     tls_close_all();

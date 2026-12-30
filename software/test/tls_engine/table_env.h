@@ -68,6 +68,9 @@ int env_caps_chain(void);
 // Counts the signature verifications from now on; env_verifications() gives the number, -1 where this build cannot tell
 void env_count_verifications(void);
 int env_verifications(void);
+// Counts from now on how often a certificate is read (parsed) by the client; env_parses() gives the number
+void env_count_parses(void);
+int env_parses(void);
 
 // Whether a certificate of a CA's own name is left out of the CAs counted against that CA's path length
 int env_passes_renewed_below_limit(void);

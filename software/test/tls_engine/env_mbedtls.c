@@ -12,6 +12,7 @@
 #include "mbedtls/platform_time.h"
 #include "mbedtls/threading.h"
 #include "psa/crypto.h"
+#include "mbedtls/x509_crt.h"
 #include "tls_port.h"
 #include "trng.h"
 #include "trng_mbedtls.h"
@@ -243,13 +244,45 @@ int env_caps_chain(void)
     return 1; // tls_verify_guard.c
 }
 
+// The two counters: run_port.sh renames the guard's verification and the parser's library call to these
+static int verifications, parses;
+
+psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
+                                  size_t hash_length, const uint8_t *signature, size_t signature_length);
+psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
+                                  size_t hash_length, const uint8_t *signature, size_t signature_length)
+{
+    verifications++;
+    return psa_verify_hash(key, alg, hash, hash_length, signature, signature_length);
+}
+
+int test_parse_der_with_ext_cb(mbedtls_x509_crt *chain, const unsigned char *buf, size_t buflen, int make_copy,
+                               mbedtls_x509_crt_ext_cb_t cb, void *p_ctx);
+int test_parse_der_with_ext_cb(mbedtls_x509_crt *chain, const unsigned char *buf, size_t buflen, int make_copy,
+                               mbedtls_x509_crt_ext_cb_t cb, void *p_ctx)
+{
+    parses++;
+    return mbedtls_x509_crt_parse_der_with_ext_cb(chain, buf, buflen, make_copy, cb, p_ctx);
+}
+
 void env_count_verifications(void)
 {
+    verifications = 0;
 }
 
 int env_verifications(void)
 {
-    return -1;
+    return verifications;
+}
+
+void env_count_parses(void)
+{
+    parses = 0;
+}
+
+int env_parses(void)
+{
+    return parses;
 }
 
 int env_passes_renewed_below_limit(void)

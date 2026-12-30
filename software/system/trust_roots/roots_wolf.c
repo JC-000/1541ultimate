@@ -30,7 +30,15 @@ static const uint8_t *element(const uint8_t *p, const uint8_t *end, uint8_t *tag
     return p + n;
 }
 
-const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_len)
+// What the choice of roots compares of a certificate, read from its DER once: the issuer and subject Name and the
+// SubjectPublicKeyInfo, each with its header. The library has read the certificates by then; reading them with it again
+// for every pair of them would cost more than a handshake's signatures
+typedef struct {
+    const uint8_t *issuer, *subject, *spki;
+    size_t issuer_len, subject_len, spki_len;
+} fields_t;
+
+static int fields_of(const uint8_t *der, size_t len, fields_t *f)
 {
     const uint8_t *content, *p, *next, *end;
     uint8_t tag;
@@ -39,7 +47,7 @@ const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_le
     // Certificate, then TBSCertificate: two sequences, each entered
     if (!element(der, der + len, &tag, &content, &n) || (tag != 0x30) ||
         !element(content, content + n, &tag, &content, &n) || (tag != 0x30)) {
-        return NULL;
+        return 0;
     }
     p = content;
     end = content + n;
@@ -49,18 +57,61 @@ const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_le
         next = element(p, end, &tag, &content, &n);
     }
     if (!next || (tag != 0x02)) { // serialNumber
-        return NULL;
+        return 0;
     }
     p = element(next, end, &tag, &content, &n); // signature
     if (!p || (tag != 0x30)) {
-        return NULL;
+        return 0;
     }
     next = element(p, end, &tag, &content, &n); // issuer
     if (!next || (tag != 0x30)) {
+        return 0;
+    }
+    f->issuer = p;
+    f->issuer_len = (size_t)(next - p);
+    p = element(next, end, &tag, &content, &n); // validity
+    if (!p || (tag != 0x30)) {
+        return 0;
+    }
+    next = element(p, end, &tag, &content, &n); // subject
+    if (!next || (tag != 0x30)) {
+        return 0;
+    }
+    f->subject = p;
+    f->subject_len = (size_t)(next - p);
+    p = element(next, end, &tag, &content, &n); // subjectPublicKeyInfo
+    if (!p || (tag != 0x30)) {
+        return 0;
+    }
+    f->spki = next;
+    f->spki_len = (size_t)(p - next);
+    return 1;
+}
+
+const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_len)
+{
+    fields_t f;
+    if (!fields_of(der, len, &f)) {
         return NULL;
     }
-    *name_len = (size_t)(next - p);
-    return p;
+    *name_len = f.issuer_len;
+    return f.issuer;
+}
+
+static int names(const fields_t *child, const fields_t *parent)
+{
+    return (child->issuer_len == parent->subject_len) && !memcmp(child->issuer, parent->subject, child->issuer_len);
+}
+
+static int same_key(const fields_t *a, const fields_t *b)
+{
+    return (a->spki_len == b->spki_len) && !memcmp(a->spki, b->spki, a->spki_len);
+}
+
+int roots_wolf_names_issuer(const uint8_t *der, size_t len, const uint8_t *parent, size_t parent_len)
+{
+    fields_t child, ca;
+    return fields_of(der, len, &child) && fields_of(parent, parent_len, &ca) && names(&child, &ca);
 }
 
 // ROOTS_WOLF_* of one certificate of the table
@@ -107,34 +158,24 @@ int roots_wolf_dated_signer(const root_table_t *table, const uint8_t *der, size_
     return issuers_of(table, der, len, 1);
 }
 
-// Whether the server sent a certificate that carries the name this one gives as its issuer, with a key other than the
-// root's (spki): a second CA of the root's name
-static int has_namesake(const WOLFSSL_BUFFER_INFO *certs, int count, int of, const uint8_t spki[32])
+// Whether this root is to be an anchor for the certificate 'of' of sent[], which names it. Where its name is its own,
+// yes. Where other CAs carry the name too (shared: other roots; or one the server sent, with another key) only when it
+// signed, its own copy not counted
+static int wanted(const WOLFSSL_BUFFER_INFO *certs, const fields_t *sent, int count, int of, int shared,
+                  const uint8_t *root, size_t len)
 {
-    for (int j = 0; j < count; j++) {
-        uint8_t other[32];
-        if (wolf_ecc_names_issuer(certs[of].buffer, certs[of].length, certs[j].buffer, certs[j].length) &&
-            (wolf_ecc_spki_sha256(certs[j].buffer, certs[j].length, other) == 0) &&
-            memcmp(other, spki, sizeof(other))) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-// Whether this root is to be an anchor for the certificate that names it. Where its name is its own, yes. Where other
-// CAs carry the name too (shared: other roots; or one the server sent) only when it signed, its own copy not counted
-static int wanted(const WOLFSSL_BUFFER_INFO *certs, int count, int of, int shared, const uint8_t *root, size_t len)
-{
-    uint8_t spki[32], own[32];
-    if (wolf_ecc_spki_sha256(root, (unsigned)len, spki) != 0) {
+    fields_t anchor;
+    if (!fields_of(root, len, &anchor)) {
         return !shared; // not read: the load says what it is
     }
-    if (!shared && !has_namesake(certs, count, of, spki)) {
+    int namesake = shared;
+    for (int j = 0; !namesake && (j < count); j++) {
+        namesake = names(&sent[of], &sent[j]) && !same_key(&sent[j], &anchor);
+    }
+    if (!namesake) {
         return 1;
     }
-    if (wolf_ecc_names_issuer(certs[of].buffer, certs[of].length, certs[of].buffer, certs[of].length) &&
-        (wolf_ecc_spki_sha256(certs[of].buffer, certs[of].length, own) == 0) && !memcmp(own, spki, sizeof(own))) {
+    if (names(&sent[of], &sent[of]) && same_key(&sent[of], &anchor)) {
         return 0;
     }
     return wolf_ecc_signed_by(certs[of].buffer, certs[of].length, root, (unsigned)len);
@@ -145,11 +186,19 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
     roots_wolf_t *r = (roots_wolf_t *)arg;
     unsigned added[2 * WOLF_ECC_CHAIN_MAX_CERTS]; // entries of the table that have been given to the library
     unsigned n_added = 0;
+    fields_t sent[WOLF_ECC_CHAIN_MAX_CERTS];
 
+    if (count > WOLF_ECC_CHAIN_MAX_CERTS) {
+        return 0; // the glue refuses such a list before this: no anchor, so nothing is accepted
+    }
     for (int i = 0; i < count; i++) {
-        size_t name_len = 0;
-        const uint8_t *name = roots_wolf_issuer(certs[i].buffer, certs[i].length, &name_len);
-        unsigned first = 0, n = name ? root_table_find_subject(r->table, name, name_len, &first) : 0;
+        if (!fields_of(certs[i].buffer, certs[i].length, &sent[i])) {
+            memset(&sent[i], 0, sizeof(sent[i])); // names nothing, and is named by nothing
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        unsigned first = 0,
+                 n = sent[i].issuer ? root_table_find_subject(r->table, sent[i].issuer, sent[i].issuer_len, &first) : 0;
         r->named = r->named || n;
         // Every root of that name; where the name has more than one bearer, only one that signed (wanted()). One that is loaded already, for another
         // certificate, is not added twice. A root out of its dates is not an anchor (the library's load refuses it),
@@ -165,7 +214,7 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
             if (a < n_added) {
                 continue; // no load, and no signature to check for it again
             }
-            if (!wanted(certs, count, i, n > 1, der, len)) {
+            if (!wanted(certs, sent, count, i, n > 1, der, len)) {
                 continue;
             }
             int ret = wolf_ecc_add_anchor(der, (long)len);

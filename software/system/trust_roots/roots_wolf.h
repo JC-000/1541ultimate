@@ -42,4 +42,7 @@ int roots_wolf_dated_signer(const root_table_t *table, const uint8_t *der, size_
 // when the bytes are no certificate. Reads nothing outside der[0..len)
 const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_len);
 
+// Whether the issuer Name of der is the subject Name of parent, byte for byte. Cheap: neither is parsed by the library
+int roots_wolf_names_issuer(const uint8_t *der, size_t len, const uint8_t *parent, size_t parent_len);
+
 #endif

@@ -209,7 +209,7 @@ static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int co
                 return;
             }
         }
-        if (wolf_ecc_names_issuer(c->buffer, c->length, s->anchor, s->anchor_len)) {
+        if (roots_wolf_names_issuer(c->buffer, c->length, s->anchor, (size_t)s->anchor_len)) {
             s->anchor_named = 1;
             // With the anchor left out for its dates the library has not tried this signature, and a namesake's is
             // not the anchor's. Checked after the handshake call (tls_classify), not this deep in it
@@ -221,7 +221,7 @@ static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int co
         }
         int next = 0;
         for (int i = 1; (i < count) && !next; i++) {
-            if ((i != at) && wolf_ecc_names_issuer(c->buffer, c->length, certs[i].buffer, certs[i].length)) {
+            if ((i != at) && roots_wolf_names_issuer(c->buffer, c->length, certs[i].buffer, certs[i].length)) {
                 next = i;
             }
         }

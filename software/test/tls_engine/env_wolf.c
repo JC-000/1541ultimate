@@ -13,6 +13,7 @@
 #include "wolf_ecc_cb.h"
 #include "roots_wolf.h"
 #include <wolfssl/wolfcrypt/memory.h>
+#include <wolfssl/wolfcrypt/asn.h>
 #include <wolfssl/wolfcrypt/rsa.h>
 #include "table_env.h"
 #include "table_server.h"
@@ -250,6 +251,8 @@ int env_passes_renewed_below_limit(void)
 }
 
 static int allocations_left, allocation_failed;
+// The library and the glue allocate one DecodedCert for every certificate they read
+static int parses;
 
 static int fail_now(void)
 {
@@ -262,12 +265,24 @@ static int fail_now(void)
 
 static void *failing_malloc(size_t n)
 {
+    parses += (n == sizeof(DecodedCert));
     return fail_now() ? NULL : malloc(n);
 }
 
 static void *failing_realloc(void *p, size_t n)
 {
     return fail_now() ? NULL : realloc(p, n);
+}
+
+void env_count_parses(void)
+{
+    wolfSSL_SetAllocators(failing_malloc, free, failing_realloc);
+    parses = 0;
+}
+
+int env_parses(void)
+{
+    return parses;
 }
 
 int env_fail_allocation(int n)
