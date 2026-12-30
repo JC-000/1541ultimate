@@ -18,6 +18,7 @@
 #define VERIFY_NOT_TRUSTED 0x08u
 #define VERIFY_FUTURE      0x200u
 #define VERIFY_BAD_MD      0x4000u
+#define VERIFY_BAD_KEY       0x10000u
 #define VERIFY_KEY_USAGE     0x0800u
 #define VERIFY_EXT_KEY_USAGE 0x1000u
 
@@ -868,6 +869,36 @@ static void rows_names_and_use(void)
     }
 }
 
+static void rows_weak_and_forged(void)
+{
+    cert_t *namesake = cert_make("root256", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *forged = cert_make("forged", KEY_P256, namesake, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *weak = cert_make("weak", KEY_RSA1024, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    struct { const char *name; const cert_t *leaf; uint32_t bits; } t[] = {
+        { "an expired leaf under a namesake of the CA", forged, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "a leaf with an RSA key of 1024 bits", weak, VERIFY_BAD_KEY },
+        { "a leaf signed with SHA-1", sha1, VERIFY_BAD_MD },
+    };
+    // A server's own certificate uploaded as the CA
+    cert_next_key_usage("critical,keyCertSign,digitalSignature");
+    cert_t *own = cert_make("own", KEY_P256, NULL, "leaf.test", 1, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("%s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+        ROW("the server's own certificate as the CA, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, own);
+        conn_t *c = custom(&cfg, own, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, own);
+        drop(c);
+    }
+}
+
 // A server that asks for a client certificate gets an empty answer, never a certificate
 static void rows_client_certificate(void)
 {
@@ -1595,6 +1626,7 @@ int main(void)
     GROUP(rows_ca_dates);
     GROUP(rows_same_key_intermediate);
     GROUP(rows_names_and_use);
+    GROUP(rows_weak_and_forged);
     GROUP(rows_client_certificate);
     GROUP(rows_pin);
     GROUP(rows_bundle);

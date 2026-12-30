@@ -1606,14 +1606,13 @@ static void tls12_refused(void)
         CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
     }
 
-    // A client certificate that is asked for, even as an option: this build
-    // (WOLFSSL_NO_CLIENT_AUTH) does not send the empty Certificate message that
-    // TLS 1.2 wants then, so the handshake fails
+    // A client certificate asked for as an option: an empty Certificate message
+    // answers it, and the connection goes on
     hs_t c = { .name = "server asks for a certificate", .root = "p256-root", .chain = "p256-chain",
                .key = "p256-leaf", .server12 = "clientcert" };
     result_t r = handshake(&c);
-    printf("  %-34s %s: error %d\n", c.name, r.ok ? "ACCEPTED" : "refused", r.error);
-    CHECK(!r.ok && r.error == FATAL_ERROR && r.server_hellos == 1, "%s: ok %d, error %d", c.name, r.ok, r.error);
+    printf("  %-34s %s: error %d\n", c.name, r.ok ? "accepted" : "REFUSED", r.error);
+    CHECK(r.ok && r.server_hellos == 1, "%s: ok %d, error %d", c.name, r.ok, r.error);
 
     hs_t i = { .name = "no renegotiation_info", .root = "p256-root", .chain = "p256-chain", .key = "p256-leaf",
                .server12 = "groups=X25519", .tamper = TAMPER_RENEG_INFO };
