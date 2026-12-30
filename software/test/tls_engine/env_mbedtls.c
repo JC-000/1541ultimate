@@ -183,11 +183,6 @@ int env_takes_same_key_intermediate(void)
     return 1;
 }
 
-int env_takes_top_level_wildcard(void)
-{
-    return 1;
-}
-
 // DNS names and addresses (system/tls_x509_rules.h)
 int env_has_all_name_forms(void)
 {

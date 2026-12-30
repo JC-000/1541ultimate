@@ -252,6 +252,10 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
 #ifdef TLS_ENGINE_PORT
     if (s->trust != TLS_TRUST_PIN) {
         tls_x509_rules(&s->rules, crt, depth, trusted, flags);
+        if ((depth == 0) && s->ssl.MBEDTLS_PRIVATE(hostname) &&
+            tls_x509_only_top_wildcard(crt, s->ssl.MBEDTLS_PRIVATE(hostname))) {
+            *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+        }
     }
 #endif
     return 0;
@@ -970,6 +974,12 @@ int tls_set_ca(const uint8_t *der, int der_len, uint16_t ca_tag, uint8_t *reject
     ca->tag = ca_tag;
     ca->refs = 1;
     int ret = tls_crt_parse_der(&ca->crt, der, der_len);
+#ifdef TLS_ENGINE_PORT
+    if (ret == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE) {
+        *reject = TLS_CA_REJECT_CURVE; // a curve the library was built without, as the wolfSSL engine names it
+        ret = ESP_ERR_INVALID_ARG;
+    } else
+#endif
     if (ret == 0) {
         *reject = tls_ca_reject(&ca->crt);
         if (*reject != TLS_CA_REJECT_NONE) {

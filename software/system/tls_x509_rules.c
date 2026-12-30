@@ -294,6 +294,41 @@ static int within_constraints(tls_x509_rules_t *rules, const mbedtls_x509_crt *c
     return !found;
 }
 
+// ---- the server's name ---------------------------------------------------------
+
+static int same_name(const unsigned char *p, size_t len, const char *host)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (!host[i] || lower(p[i]) != lower((unsigned char)host[i])) {
+            return 0;
+        }
+    }
+    return !host[len];
+}
+
+int tls_x509_only_top_wildcard(const mbedtls_x509_crt *crt, const char *host)
+{
+    // A wildcard stands for one label: only a name of two labels can be covered by one directly under the top
+    const char *dot = strchr(host, '.');
+    if (!dot || strchr(dot + 1, '.')) {
+        return 0;
+    }
+    if (crt->ext_types & MBEDTLS_X509_EXT_SUBJECT_ALT_NAME) {
+        for (const mbedtls_x509_sequence *alt = &crt->subject_alt_names; alt; alt = alt->next) {
+            if (alt->buf.tag == DNS_NAME && same_name(alt->buf.p, alt->buf.len, host)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    for (const mbedtls_x509_name *part = &crt->subject; part; part = part->next) {
+        if (OID_IS(&part->oid, MBEDTLS_OID_AT_CN) && same_name(part->val.p, part->val.len, host)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 // ---- parsing ------------------------------------------------------------------
 
 static uint32_t unreadable; // verify bits of the last certificate that made a list fail, 0: none

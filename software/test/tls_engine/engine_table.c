@@ -895,6 +895,7 @@ static void rows_names_and_use(void)
 {
     cert_t *wild = cert_make("wild", KEY_P256, root256, "*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *top = cert_make("top wild", KEY_P256, root256, "*.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *top_and = cert_make("top and", KEY_P256, root256, "DNS:*.test,DNS:leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *part = cert_make("part", KEY_P256, root256, "le*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *cn_only = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
     cert_next_eku("clientAuth");
@@ -909,7 +910,8 @@ static void rows_names_and_use(void)
         { "a wildcard over the first label", wild, NULL, "leaf.sub.test", 1, 0 },
         { "a wildcard does not cover two labels", wild, NULL, "a.leaf.sub.test", 0, VERIFY_NAME },
         { "a wildcard inside a label", part, NULL, "leaf.sub.test", 0, VERIFY_NAME },
-        { "a wildcard under a top level name", top, NULL, "leaf.test", env_takes_top_level_wildcard(), VERIFY_NAME },
+        { "a wildcard under a top level name", top, NULL, "leaf.test", 0, VERIFY_NAME },
+        { "a wildcard under a top level name, the name itself beside it", top_and, NULL, "leaf.test", 1, 0 },
         { "the name in the common name only", cn_only, NULL, "leaf.test", 1, 0 },
         { "a certificate for client authentication only", client_only, NULL, "leaf.test", 0, VERIFY_EXT_KEY_USAGE },
         { "a certificate for server authentication", server_use, NULL, "leaf.test", 1, 0 },
@@ -3376,6 +3378,23 @@ static void rows_name_constraint_forms(void)
     }
 }
 
+// The curve reject reason for a CA on a curve neither engine verifies with
+static void rows_ca_upload_curves(void)
+{
+    static const struct { const char *name; key_type_t key; } ca[] = {
+        { "secp521r1", KEY_P521 }, { "brainpoolP256r1", KEY_BP256 },
+    };
+    for (unsigned i = 0; i < sizeof(ca) / sizeof(ca[0]); i++) {
+        ROW("SET_CA: a root on %s", ca[i].name);
+        cert_t *top = cert_make("curve root", ca[i].key, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        uint8_t der[4096], reject = 0xAA;
+        int len = cert_der(top, der, sizeof(der));
+        int ret = tls_set_ca(der, len, 7, &reject);
+        CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_CURVE, "ret %d reject %u", ret, reject);
+        tls_close_all();
+    }
+}
+
 // SET_CA takes no CA whose key no handshake may use: the reject reason of a short key, for every RSA rule
 static void rows_ca_upload_keys(void)
 {
@@ -3825,6 +3844,7 @@ int main(void)
     GROUP(rows_ca_purpose);
     GROUP(rows_name_constraint_forms);
     GROUP(rows_ca_upload_keys);
+    GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);

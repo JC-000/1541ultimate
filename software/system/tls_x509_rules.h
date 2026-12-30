@@ -53,6 +53,10 @@ uint32_t tls_x509_take_unreadable(void);
 // Whether a certificate holds an RSA key that is not used (2048-4096 bits, exponent 3..65537), from the DER alone
 int tls_x509_rsa_out_of_range(const unsigned char *der, size_t len);
 
+// Whether the certificate covers 'host' by nothing but a wildcard directly under a top level name ("*.test"), which
+// the wolfSSL engine, as browsers, does not take. For a certificate the library has matched with the name
+int tls_x509_only_top_wildcard(const mbedtls_x509_crt *crt, const char *host);
+
 // Adds verify bits for what the certificate at 'depth' breaks. trusted: the library found no fault of trust with it
 // (before the engine's own handling of the bit)
 void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int depth, int trusted, uint32_t *flags);

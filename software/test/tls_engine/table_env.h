@@ -27,8 +27,6 @@ const env_hello_t *env_hello(int only13);
 uint16_t env_group(int version);
 // Whether an intermediate that has the public key of the trusted CA is taken for a certificate of its own
 int env_takes_same_key_intermediate(void);
-// Whether a wildcard directly under a top level name ("*.test") covers names there
-int env_takes_top_level_wildcard(void);
 // Whether name constraints on e-mail addresses, URIs and the other forms beside DNS names and addresses are evaluated
 int env_has_all_name_forms(void);
 // Whether a TLS 1.3 server with a secp521r1 key is answered by an alert (the signature algorithm is not offered), and

@@ -111,12 +111,6 @@ int env_takes_same_key_intermediate(void)
     return 0;
 }
 
-// wolfSSL refuses a wildcard with one label after it, as browsers do for public suffixes
-int env_takes_top_level_wildcard(void)
-{
-    return 0;
-}
-
 int env_has_all_name_forms(void)
 {
     return 1;
