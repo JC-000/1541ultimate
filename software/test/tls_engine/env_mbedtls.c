@@ -165,6 +165,11 @@ int env_takes_short_rsa_pin(void)
     return 1; // PIN clears every verify flag, the weak key one too
 }
 
+int env_has_name_constraints(void)
+{
+    return 0; // Mbed TLS 4.1 does not read the extension
+}
+
 int env_has_bundle(void)
 {
     return 1;

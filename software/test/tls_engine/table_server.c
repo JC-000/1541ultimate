@@ -63,7 +63,17 @@ static void add_ext(X509 *x, X509 *issuer, int nid, const char *value)
 }
 
 static long forced_serial = -1;
-static const char *forced_eku, *forced_ku;
+static const char *forced_eku, *forced_ku, *forced_bc, *forced_nc;
+
+void cert_next_constraints(const char *value)
+{
+    forced_bc = value;
+}
+
+void cert_next_name_constraints(const char *value)
+{
+    forced_nc = value;
+}
 
 void cert_next_key_usage(const char *ku)
 {
@@ -99,7 +109,13 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     X509_set_issuer_name(c->x, issuer ? X509_get_subject_name(issuer->x) : name);
     MUST(X509_set_pubkey(c->x, c->key));
     X509 *signer = issuer ? issuer->x : c->x;
-    add_ext(c->x, signer, NID_basic_constraints, is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
+    add_ext(c->x, signer, NID_basic_constraints,
+            forced_bc ? forced_bc : is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
+    forced_bc = NULL;
+    if (forced_nc) {
+        add_ext(c->x, signer, NID_name_constraints, forced_nc);
+        forced_nc = NULL;
+    }
     add_ext(c->x, signer, NID_key_usage,
             forced_ku ? forced_ku : is_ca ? "critical,keyCertSign" : "critical,digitalSignature");
     forced_ku = NULL;

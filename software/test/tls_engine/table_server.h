@@ -19,6 +19,8 @@ cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const ch
                   long to_s, const char *md);
 void cert_next_serial(long serial); // the next cert_make() takes this serial number, 0 included
 void cert_next_eku(const char *eku); // the next cert_make() adds this extendedKeyUsage, "clientAuth" for one
+void cert_next_constraints(const char *value); // the next cert_make() takes this basicConstraints instead of its own
+void cert_next_name_constraints(const char *value); // the next cert_make() adds this nameConstraints
 void cert_next_key_usage(const char *ku); // the next cert_make() takes this keyUsage instead of its own
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);

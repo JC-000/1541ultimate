@@ -845,6 +845,41 @@ static void rows_same_key_intermediate(void)
     }
 }
 
+// Name constraints: wolfSSL enforces them; Mbed TLS does not read the extension, so it ignores one that is not
+// critical and cannot parse a certificate with a critical one
+static void rows_name_constraints(void)
+{
+    cert_next_name_constraints("permitted;DNS:example.org");
+    cert_t *bound = cert_make("inter constrained", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *outside = cert_make("outside", KEY_P256, bound, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_name_constraints("critical,permitted;DNS:leaf.test");
+    cert_t *strict = cert_make("inter constrained critical", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inside = cert_make("inside", KEY_P256, strict, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("a name outside the issuer's name constraints, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, outside);
+        cfg.inter = bound;
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (env_has_name_constraints()) {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+        } else {
+            expect_up(c, v, 0, env_group(v), v == V12, outside);
+            drop(c);
+        }
+        ROW("a name inside critical name constraints, 0x%04x", v);
+        cfg = server_of(v, inside);
+        cfg.inter = strict;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (env_has_name_constraints()) {
+            expect_up(c, v, 0, env_group(v), v == V12, inside);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_NONE);
+        }
+    }
+}
+
 // What a certificate is good for and which names it covers. Each row says whether the engine of tls_engine.c takes it
 static void rows_names_and_use(void)
 {
@@ -1143,6 +1178,13 @@ static void rows_pin(void)
     cert_t *under_not_ca = cert_make("under it", KEY_P256, not_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *namesake = cert_make("root256", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
     cert_t *forged = cert_make("forged", KEY_P256, namesake, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_next_constraints("critical,CA:TRUE,pathlen:0");
+    cert_t *short_path = cert_make("inter pathlen", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter_below = cert_make("inter below", KEY_P384, short_path, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *too_deep = cert_make("too deep", KEY_P256, inter_below, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    cert_next_name_constraints("permitted;DNS:example.org");
+    cert_t *bound = cert_make("inter constrained", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *outside = cert_make("outside", KEY_P256, bound, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
     cert_next_eku("clientAuth");
     cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
@@ -1152,20 +1194,22 @@ static void rows_pin(void)
     cert_t *wrong_usage = cert_make("usage", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *weak = cert_make("weak", KEY_RSA1024, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
 
-    struct { const char *name; const cert_t *leaf, *inter; long clock; } up[] = {
-        { "wrong name, unknown root", leaf_wrong_name, NULL, 0 },
-        { "an expired certificate", leaf_expired, NULL, 0 },
-        { "a certificate not yet valid", leaf_future, NULL, 0 },
-        { "a good certificate, the clock two years on", leaf256, inter256, 730 },
-        { "a self-signed certificate", self, NULL, 0 },
-        { "no intermediate sent", leaf256, NULL, 0 },
-        { "an expired intermediate", under_old, old_inter, 0 },
-        { "an issuer that is not a CA", under_not_ca, not_ca, 0 },
-        { "a forged signature under a CA's name, expired", forged, NULL, 0 },
-        { "a certificate signed with SHA-1", sha1, NULL, 0 },
-        { "a certificate for server authentication", server_use, NULL, 0 },
-        { "an RSA leaf", leaf_rsa, NULL, 0 },
-        { "a P-384 leaf", leaf384, NULL, 0 },
+    struct { const char *name; const cert_t *leaf, *inter; long clock; const cert_t *inter2; } up[] = {
+        { "wrong name, unknown root", leaf_wrong_name, NULL, 0, NULL },
+        { "an expired certificate", leaf_expired, NULL, 0, NULL },
+        { "a certificate not yet valid", leaf_future, NULL, 0, NULL },
+        { "a good certificate, the clock two years on", leaf256, inter256, 730, NULL },
+        { "a self-signed certificate", self, NULL, 0, NULL },
+        { "no intermediate sent", leaf256, NULL, 0, NULL },
+        { "an expired intermediate", under_old, old_inter, 0, NULL },
+        { "an issuer that is not a CA", under_not_ca, not_ca, 0, NULL },
+        { "a forged signature under a CA's name, expired", forged, NULL, 0, NULL },
+        { "a certificate signed with SHA-1", sha1, NULL, 0, NULL },
+        { "a chain longer than an issuer allows", too_deep, inter_below, 0, short_path },
+        { "a name outside the issuer's name constraints", outside, bound, 0, NULL },
+        { "a certificate for server authentication", server_use, NULL, 0, NULL },
+        { "an RSA leaf", leaf_rsa, NULL, 0, NULL },
+        { "a P-384 leaf", leaf384, NULL, 0, NULL },
     };
     for (int v = V12; v <= V13; v++) {
         for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
@@ -1173,6 +1217,7 @@ static void rows_pin(void)
             env_set_clock(now + (uint32_t)(up[i].clock * DAY));
             server_cfg_t cfg = server_of(v, up[i].leaf);
             cfg.inter = up[i].inter;
+            cfg.more[0] = up[i].inter2;
             conn_t *c = pinned(&cfg, up[i].leaf, PEER_NORMAL);
             expect_up(c, v, 0, env_group(v), v == V12, up[i].leaf);
             CHECK(stats_of(c, NULL).time_source == TLS_TIME_SNTP, "time source %u", stats_of(c, NULL).time_source);
@@ -1292,25 +1337,43 @@ static void rows_multi_fault(void)
     cert_t *under_twin = cert_make("under twin", KEY_P256, twin_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *old_ca_name = cert_make("old ca leaf", KEY_P256, old_ca, "other.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *old_ca_old = cert_make("old ca leaf", KEY_P256, old_ca, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
-    struct { const char *name; const cert_t *ca, *leaf, *inter; uint32_t bits; } t[] = {
-        { "untrusted and the wrong name", root256, other_name, NULL, VERIFY_NOT_TRUSTED | VERIFY_NAME },
-        { "untrusted and expired", root256, other_old, NULL, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
-        { "expired and the wrong name", root256, old_name, NULL, VERIFY_EXPIRED | VERIFY_NAME },
+    cert_next_eku("clientAuth");
+    cert_t *client_other = cert_make("untrusted", KEY_P256, other_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_old = cert_make("client old", KEY_P256, root256, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_name = cert_make("client name", KEY_P256, root256, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_constraints("critical,CA:TRUE,pathlen:0");
+    cert_t *short_path = cert_make("inter pathlen", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter_below = cert_make("inter below", KEY_P384, short_path, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *too_deep = cert_make("too deep", KEY_P256, inter_below, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    struct { const char *name; const cert_t *ca, *leaf, *inter; uint32_t bits; const cert_t *inter2; } t[] = {
+        { "untrusted and for client authentication", root256, client_other, NULL,
+          VERIFY_NOT_TRUSTED | VERIFY_EXT_KEY_USAGE, NULL },
+        { "expired and for client authentication", root256, client_old, NULL,
+          VERIFY_EXPIRED | VERIFY_EXT_KEY_USAGE, NULL },
+        { "the wrong name and for client authentication", root256, client_name, NULL,
+          VERIFY_NAME | VERIFY_EXT_KEY_USAGE, NULL },
+        { "a chain longer than an issuer allows", root256, too_deep, inter_below, VERIFY_NOT_TRUSTED, short_path },
+        { "untrusted and the wrong name", root256, other_name, NULL, VERIFY_NOT_TRUSTED | VERIFY_NAME, NULL },
+        { "untrusted and expired", root256, other_old, NULL, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED, NULL },
+        { "expired and the wrong name", root256, old_name, NULL, VERIFY_EXPIRED | VERIFY_NAME, NULL },
         { "untrusted, expired and the wrong name", root256, other_old_name, NULL,
-          VERIFY_NOT_TRUSTED | VERIFY_EXPIRED | VERIFY_NAME },
-        { "an expired intermediate", root256, good, old_inter, VERIFY_EXPIRED },
-        { "an intermediate not yet valid", root256, early, early_inter, VERIFY_FUTURE },
-        { "an expired intermediate and the wrong name", root256, bad_name, old_inter, VERIFY_EXPIRED | VERIFY_NAME },
-        { "an expired intermediate and untrusted", other_root, good, old_inter, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
-        { "an expired CA with a namesake that signed the leaf", old_ca, under_twin, NULL, VERIFY_NOT_TRUSTED },
-        { "an expired CA and the wrong name", old_ca, old_ca_name, NULL, VERIFY_EXPIRED | VERIFY_NAME },
-        { "an expired CA and an expired leaf", old_ca, old_ca_old, NULL, VERIFY_EXPIRED },
+          VERIFY_NOT_TRUSTED | VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired intermediate", root256, good, old_inter, VERIFY_EXPIRED, NULL },
+        { "an intermediate not yet valid", root256, early, early_inter, VERIFY_FUTURE, NULL },
+        { "an expired intermediate and the wrong name", root256, bad_name, old_inter, VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired intermediate and untrusted", other_root, good, old_inter, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED, NULL },
+        { "an expired CA with a namesake that signed the leaf", old_ca, under_twin, NULL, VERIFY_NOT_TRUSTED, NULL },
+        { "an expired CA and the wrong name", old_ca, old_ca_name, NULL, VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired CA and an expired leaf", old_ca, old_ca_old, NULL, VERIFY_EXPIRED, NULL },
     };
     for (int v = V12; v <= V13; v++) {
         for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
             ROW("CUSTOM: %s, 0x%04x", t[i].name, v);
             server_cfg_t cfg = server_of(v, t[i].leaf);
             cfg.inter = t[i].inter;
+            cfg.more[0] = t[i].inter2;
             conn_t *c = custom(&cfg, t[i].ca, PEER_NORMAL, 0);
             expect_failed(c, TLS_FAIL_CERT_VERIFY);
             CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
@@ -1843,6 +1906,7 @@ int main(void)
     GROUP(rows_ca_dates);
     GROUP(rows_same_key_intermediate);
     GROUP(rows_names_and_use);
+    GROUP(rows_name_constraints);
     GROUP(rows_weak_and_forged);
     GROUP(rows_client_certificate);
     GROUP(rows_pin);
