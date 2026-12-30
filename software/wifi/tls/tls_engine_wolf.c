@@ -5,7 +5,7 @@
  * Needs, from the start-up code: wolfSSL_Init() and wolf_ecc_register(); from the build: software/system/tls_port
  * (tls_port_wolf.c, tls_port_time_us()) and wolf_glue_time().
  *
- * Trust mode CUSTOM only. BUNDLE and PIN answer ESP_ERR_NOT_SUPPORTED. */
+ * Trust modes CUSTOM and PIN. BUNDLE answers ESP_ERR_NOT_SUPPORTED. */
 #include <string.h>
 #include <stdlib.h>
 #include "esp_err.h"
@@ -47,7 +47,9 @@ typedef struct {
     WOLFSSL_CTX *ctx;          // one per session: the glue allows one connection object per context
     WOLFSSL *ssl;
     uint16_t tag;
+    uint8_t trust;
     uint8_t opts;
+    wolf_ecc_pin_t pin;        // PIN: the glue's verify callback fills it
     uint8_t anchor[TLS_CA_MAX_LEN]; // the CUSTOM CA this session was opened with
     int anchor_len;
     uint32_t anchor_dates;     // VERIFY_EXPIRED or VERIFY_FUTURE: the anchor was not loaded for its dates
@@ -118,6 +120,58 @@ static int tls_bio_recv(WOLFSSL *ssl, char *buf, int len, void *ctx)
     return len;
 }
 
+static uint32_t verify_bits_of(int faults)
+{
+    uint32_t bits = 0;
+    if (faults & WOLF_ECC_CERT_NAME) {
+        bits |= VERIFY_NAME;
+    }
+    if (faults & WOLF_ECC_CERT_EXPIRED) {
+        bits |= VERIFY_EXPIRED;
+    }
+    if (faults & WOLF_ECC_CERT_FUTURE) {
+        bits |= VERIFY_FUTURE;
+    }
+    if (faults & WOLF_ECC_CERT_KEY_USAGE) {
+        bits |= VERIFY_KEY_USAGE;
+    }
+    if (faults & WOLF_ECC_CERT_EXT_KEY_USAGE) {
+        bits |= VERIFY_EXT_KEY_USAGE;
+    }
+    return bits;
+}
+
+// Follows the issuer names from the server's certificate towards the anchor, through what the server sent: the dates
+// of the issuers on the way count, as in tls_engine.c, and anchor_named says whether the way ends at the anchor
+static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int count)
+{
+    int at = 0;
+    for (int step = 0; step < count; step++) {
+        const WOLFSSL_BUFFER_INFO *c = &certs[at];
+        if (wolf_ecc_names_issuer(c->buffer, c->length, s->anchor, s->anchor_len)) {
+            // With the anchor left out for its dates the library has not tried the signature: a namesake's is not
+            // the anchor's
+            s->anchor_named = !s->anchor_dates ||
+                              wolf_ecc_signed_by(c->buffer, c->length, s->anchor, s->anchor_len);
+            return;
+        }
+        int next = 0;
+        for (int i = 1; (i < count) && !next; i++) {
+            if ((i != at) && wolf_ecc_names_issuer(c->buffer, c->length, certs[i].buffer, certs[i].length)) {
+                next = i;
+            }
+        }
+        if (!next) {
+            return;
+        }
+        at = next;
+        int faults = wolf_ecc_cert_faults(certs[at].buffer, certs[at].length, NULL);
+        if (faults > 0) {
+            s->cert_flags |= verify_bits_of(faults & (WOLF_ECC_CERT_EXPIRED | WOLF_ECC_CERT_FUTURE));
+        }
+    }
+}
+
 // The glue's certificate observer: what the Ultimate is told about the server's certificate. It cannot change a verdict.
 static void cert_seen(void *arg, int accepted, int error, int depth, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
@@ -136,22 +190,12 @@ static void cert_seen(void *arg, int accepted, int error, int depth, const WOLFS
     }
     s->cert_error = error ? error : VERIFY_CERT_ERROR;
 
-    // The library stops at the first thing wrong. What the certificate shows by itself is added to it
+    // The library stops at the first thing wrong. What the certificates show by themselves is added to it
     int faults = wolf_ecc_cert_faults(certs[0].buffer, certs[0].length, s->name);
-    if (faults & WOLF_ECC_CERT_NAME) {
-        s->cert_flags |= VERIFY_NAME;
+    if (faults > 0) {
+        s->cert_flags |= verify_bits_of(faults);
     }
-    if (faults & WOLF_ECC_CERT_EXPIRED) {
-        s->cert_flags |= VERIFY_EXPIRED;
-    }
-    if (faults & WOLF_ECC_CERT_FUTURE) {
-        s->cert_flags |= VERIFY_FUTURE;
-    }
-    for (int i = 0; i < count; i++) {
-        if (wolf_ecc_names_issuer(certs[i].buffer, certs[i].length, s->anchor, s->anchor_len)) {
-            s->anchor_named = 1;
-        }
-    }
+    note_path(s, certs, count);
 }
 
 // The verify bits of a refused certificate, from the library's error and from what cert_seen() added
@@ -273,14 +317,17 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     }
     memset(s, 0, sizeof(*s));
     s->tag = tag;
+    s->trust = p->trust;
     s->opts = p->opts;
     s->alert_out = TLS_ALERT_NONE;
     s->stats.state = TLS_STATE_HANDSHAKING;
-    s->stats.time_source = TLS_TIME_SNTP;
-    s->stats.esp_time = (uint32_t)tls_port_now();
+    s->stats.time_source = tls_clock_source(); // NONE only with PIN
+    s->stats.esp_time = (s->stats.time_source == TLS_TIME_NONE) ? 0 : (uint32_t)tls_port_now();
     memcpy(s->name, p->sni, p->sni_len);
-    memcpy(s->anchor, custom_ca, custom_ca_len);
-    s->anchor_len = custom_ca_len;
+    if (p->trust == TLS_TRUST_CUSTOM) {
+        memcpy(s->anchor, custom_ca, custom_ca_len);
+        s->anchor_len = custom_ca_len;
+    }
 
     int ret = 0;
     s->sh = (uint8_t *)XMALLOC(TLS_SH_MAX, NULL, DYNAMIC_TYPE_TMP_BUFFER);
@@ -298,6 +345,8 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     if (ret == 0) {
         wolfSSL_CTX_SetIORecv(s->ctx, tls_bio_recv);
         wolfSSL_CTX_SetIOSend(s->ctx, tls_bio_send);
+    }
+    if ((ret == 0) && (p->trust == TLS_TRUST_CUSTOM)) {
         // With no anchor loaded every chain is refused: the library has no signer for it
         ret = wolf_ecc_load_root(s->ctx, s->anchor, s->anchor_len);
         if (ret == ASN_AFTER_DATE_E) {
@@ -317,10 +366,15 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     if (ret == 0) {
         wolfSSL_SetIOReadCtx(s->ssl, s);
         wolfSSL_SetIOWriteCtx(s->ssl, s);
-        if ((wolfSSL_UseSNI(s->ssl, WOLFSSL_SNI_HOST_NAME, s->name, (word16)p->sni_len) != WOLFSSL_SUCCESS) ||
-            (wolfSSL_check_domain_name(s->ssl, s->name) != WOLFSSL_SUCCESS)) {
+        if (p->sni_len && // only PIN goes without a name, and PIN does not check one
+            ((wolfSSL_UseSNI(s->ssl, WOLFSSL_SNI_HOST_NAME, s->name, (word16)p->sni_len) != WOLFSSL_SUCCESS) ||
+             ((p->trust != TLS_TRUST_PIN) && (wolfSSL_check_domain_name(s->ssl, s->name) != WOLFSSL_SUCCESS)))) {
             ret = ESP_ERR_NO_MEM;
         }
+    }
+    if ((ret == 0) && (p->trust == TLS_TRUST_PIN)) {
+        memcpy(s->pin.pin, p->pin, TLS_PIN_LEN);
+        ret = wolf_ecc_connection_pin(s->ssl, &s->pin);
     }
     if (ret != 0) {
         ESP_LOGW(TAG, "Open failed: %d", ret);
@@ -361,9 +415,8 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
         *reason = TLS_OPEN_REASON_NO_CUSTOM_CA;
         return ESP_ERR_INVALID_STATE;
     }
-    // WP7: PIN (certificate checks off, the leaf key pinned) is not implemented. Refused here, before anything is made.
-    // WP8: BUNDLE (the root table of system/trust_roots) likewise.
-    if (p->trust != TLS_TRUST_CUSTOM) {
+    // WP8: BUNDLE (the root table of system/trust_roots) is not implemented. Refused here, before anything is made.
+    if (p->trust == TLS_TRUST_BUNDLE) {
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -496,6 +549,14 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         r->fail_reason = TLS_FAIL_NONE; // the engine: a certificate would look forged (wolf_ecc_cb.h)
     } else if (s->sh_version && !s->sh_supported_versions && s->sh_sentinel) {
         r->fail_reason = TLS_FAIL_DOWNGRADE;
+    } else if (s->pin.error) {
+        r->fail_reason = s->pin.mismatch ? TLS_FAIL_PIN_MISMATCH : TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = verify_bits_of(s->pin.usage);
+        if (s->pin.mismatch) {
+            r->verify_flags |= VERIFY_NOT_TRUSTED;
+        } else if (!r->verify_flags) {
+            r->verify_flags = (s->pin.error == RSA_KEY_SIZE_E) ? VERIFY_BAD_KEY : VERIFY_NOT_TRUSTED;
+        }
     } else if (s->cert_error) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = verify_flags_of(s);
@@ -532,6 +593,11 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     s->stats.group = (uint16_t)wolf_ecc_group(s->ssl);
     // As tls_engine.c reports it: the extended master secret of a TLS 1.2 session, 0 for TLS 1.3
     s->stats.ems = (s->stats.tls_version == 0x0303) && wolf_ecc_ems(s->ssl);
+    if (s->trust == TLS_TRUST_PIN) {
+        // Not left to the callback alone: the key that was compared is compared again
+        s->leaf_seen = s->pin.leaf_seen && !memcmp(s->pin.spki, s->pin.pin, TLS_PIN_LEN);
+        memcpy(s->stats.spki_sha256, s->pin.spki, TLS_PIN_LEN);
+    }
     if ((s->stats.group == 0) || !s->leaf_seen) {
         // Neither is ever so once ESTABLISHED. A server certificate that was not shown to cert_seen() cannot be
         // known to have been checked: fail closed

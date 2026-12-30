@@ -1186,6 +1186,19 @@ static void rows_pin(void)
     cert_t *bound = cert_make("inter constrained", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
     cert_t *outside = cert_make("outside", KEY_P256, bound, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    // Under an intermediate that is sent, the library gets past "no signer" and reports what else it finds
+    cert_t *old_leaf = cert_make("old under inter", KEY_P256, inter256, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *new_leaf = cert_make("new under inter", KEY_P256, inter256, "leaf.test", 0, 9 * DAY, 90 * DAY, "SHA256");
+    cert_t *namesake_inter = cert_make("inter256", KEY_P384, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *bad_sig = cert_make("bad under inter", KEY_P256, namesake_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1_under = cert_make("sha1 under inter", KEY_P256, inter256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    // Further odd things among the certificates sent along
+    cert_t *old_not_ca = cert_make("inter old not a ca", KEY_P256, root256, NULL, 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *weak_inter = cert_make("inter weak", KEY_RSA1024, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_weak = cert_make("under weak inter", KEY_P256, weak_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1_inter = cert_make("inter sha1", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cert_t *under_sha1 = cert_make("under sha1 inter", KEY_P256, sha1_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_root = cert_make("old root sent", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
     cert_next_eku("clientAuth");
     cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cert_next_eku("serverAuth");
@@ -1205,10 +1218,18 @@ static void rows_pin(void)
         { "an issuer that is not a CA", under_not_ca, not_ca, 0, NULL },
         { "a forged signature under a CA's name, expired", forged, NULL, 0, NULL },
         { "a certificate signed with SHA-1", sha1, NULL, 0, NULL },
+        { "an expired leaf under its intermediate", old_leaf, inter256, 0, NULL },
+        { "a leaf not yet valid under its intermediate", new_leaf, inter256, 0, NULL },
+        { "a signature the intermediate sent does not verify", bad_sig, inter256, 0, NULL },
+        { "a leaf signed with SHA-1 under its intermediate", sha1_under, inter256, 0, NULL },
         { "a chain longer than an issuer allows", too_deep, inter_below, 0, short_path },
         { "a name outside the issuer's name constraints", outside, bound, 0, NULL },
         { "a certificate for server authentication", server_use, NULL, 0, NULL },
         { "an RSA leaf", leaf_rsa, NULL, 0, NULL },
+        { "an expired certificate that is no CA sent along", leaf256, old_not_ca, 0, NULL },
+        { "an intermediate with an RSA key of 1024 bits", under_weak, weak_inter, 0, NULL },
+        { "an intermediate signed with SHA-1", under_sha1, sha1_inter, 0, NULL },
+        { "an unrelated expired root sent along", leaf256, inter256, 0, old_root },
         { "a P-384 leaf", leaf384, NULL, 0, NULL },
     };
     for (int v = V12; v <= V13; v++) {

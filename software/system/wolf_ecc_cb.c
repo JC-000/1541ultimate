@@ -6,6 +6,7 @@
 #include <string.h>
 #define WOLF_ECC_ALLOW_DIRECT_CALLS // the wrappers are here
 #include "wolf_ecc_cb.h"
+#include <wolfssl/wolfcrypt/random.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/curve25519.h>
@@ -333,6 +334,22 @@ static int rsa_key_allowed(RsaKey *key)
 }
 #endif
 
+// A connection's generator is seeded once, when the object is made, and would go on from that seed when the TRNG has
+// stopped. So it is reseeded before every draw (prediction resistance), and the draw fails when that cannot be done.
+// The library sends each draw here first; unavailable: the generator then makes the bytes itself
+#define RESEED_BYTES 32
+static int reseed_before_draw(WC_RNG *rng)
+{
+    byte seed[RESEED_BYTES];
+    int ret = wolf_glue_seed(seed, sizeof(seed));
+
+    if (ret == 0) {
+        ret = wc_RNG_DRBG_Reseed(rng, seed, sizeof(seed));
+    }
+    wc_ForceZero(seed, sizeof(seed));
+    return (ret == 0) ? CRYPTOCB_UNAVAILABLE : RNG_FAILURE_E;
+}
+
 int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
     (void)devId;
@@ -347,8 +364,11 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         }
         return ret;
     }
+    if (info->algo_type == WC_ALGO_TYPE_RNG) {
+        return reseed_before_draw(info->rng.rng);
+    }
     if (info->algo_type != WC_ALGO_TYPE_PK) {
-        return CRYPTOCB_UNAVAILABLE; // hashes, other ciphers and the RNG stay in software
+        return CRYPTOCB_UNAVAILABLE; // hashes, other ciphers and the seed stay in software
     }
     switch (info->pk.type) {
     case WC_PK_TYPE_EC_KEYGEN:
@@ -544,6 +564,49 @@ static int chain_accepts(int preverify, WOLFSSL_X509_STORE_CTX *store)
            trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
 }
 
+// The certificate of the server (depth 0) is compared with the pin whatever the library says about it, so the callback
+// is needed for a good one too (WOLFSSL_ALWAYS_VERIFY_CB).
+//
+// One finding is passed over, ASN_NO_SIGNER_E: "no trusted issuer". With no root loaded it is what the library says
+// about every chain (and, with WOLFSSL_ALT_CERT_CHAINS, it keeps to itself for an issuer and adds that issuer to
+// nothing), so no certificate here ever gets a signer and no later check of signature, dates or constraints is
+// reached. Whatever else comes (a key the rules of this file refuse, no memory, a certificate that cannot be read)
+// stays a failure
+static int pin_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
+{
+    wolf_ecc_pin_t *p = (wolf_ecc_pin_t *)store->userCtx;
+    int allowed = preverify || store->error == ASN_NO_SIGNER_E;
+
+    if (!p) {
+        return 0;
+    }
+    if (store->error_depth == 0) {
+        const WOLFSSL_BUFFER_INFO *leaf = (store->totalCerts > 0) ? &store->certs[0] : NULL;
+        int hashed = leaf && wolf_ecc_spki_sha256(leaf->buffer, leaf->length, p->spki) == 0;
+        int faults = leaf ? wolf_ecc_cert_faults(leaf->buffer, leaf->length, NULL) : -1;
+
+        p->mismatch = !hashed || XMEMCMP(p->spki, p->pin, sizeof(p->pin)) != 0;
+        p->usage = (faults < 0) ? 0 : (faults & (WOLF_ECC_CERT_KEY_USAGE | WOLF_ECC_CERT_EXT_KEY_USAGE));
+        // faults < 0: not read, so nothing is known about its usage
+        allowed = allowed && !p->mismatch && faults >= 0 && !p->usage;
+        p->leaf_seen = (unsigned char)allowed;
+    }
+    if (!allowed && !p->error) {
+        p->error = (!preverify && store->error) ? store->error : VERIFY_CERT_ERROR;
+    }
+    return allowed;
+}
+
+int wolf_ecc_connection_pin(WOLFSSL *ssl, wolf_ecc_pin_t *state)
+{
+    if (!ssl || !state) {
+        return BAD_FUNC_ARG;
+    }
+    wolfSSL_set_verify(ssl, WOLFSSL_VERIFY_PEER, pin_verify);
+    wolfSSL_SetCertCbCtx(ssl, state);
+    return 0;
+}
+
 static wolf_ecc_cert_observer_t cert_observer;
 static void *cert_observer_arg;
 
@@ -614,7 +677,7 @@ int wolf_ecc_cert_faults(const unsigned char *der, unsigned int len, const char 
     int faults = 0;
 
     if (!cert) {
-        return 0;
+        return -1;
     }
     if (name && CheckHostName(cert, name, XSTRLEN(name), 0, 0) != 0) {
         faults |= WOLF_ECC_CERT_NAME;
@@ -624,6 +687,13 @@ int wolf_ecc_cert_faults(const unsigned char *der, unsigned int len, const char 
     }
     if (!date_holds(cert->beforeDate, ASN_BEFORE)) {
         faults |= WOLF_ECC_CERT_FUTURE;
+    }
+    // (wolfSSL's extKeyUsage is the key usage extension, extExtKeyUsage the extended one)
+    if (cert->extKeyUsageSet && !(cert->extKeyUsage & KEYUSE_DIGITAL_SIG)) {
+        faults |= WOLF_ECC_CERT_KEY_USAGE;
+    }
+    if (cert->extExtKeyUsageSet && !(cert->extExtKeyUsage & (EXTKEYUSE_ANY | EXTKEYUSE_SERVER_AUTH))) {
+        faults |= WOLF_ECC_CERT_EXT_KEY_USAGE;
     }
     certificate_free(cert);
     return faults;
@@ -643,6 +713,24 @@ int wolf_ecc_names_issuer(const unsigned char *der, unsigned int len, const unsi
         certificate_free(cert);
     }
     return same;
+}
+
+int wolf_ecc_signed_by(const unsigned char *der, unsigned int len, const unsigned char *anchor,
+                       unsigned int anchor_len)
+{
+    WOLFSSL_CERT_MANAGER *cm = wolfSSL_CertManagerNew();
+    int ret = WOLFSSL_FATAL_ERROR;
+
+    if (cm) {
+        ret = wolfSSL_CertManagerLoadCABuffer_ex(cm, anchor, (long)anchor_len, WOLFSSL_FILETYPE_ASN1, 0,
+                                                 WOLFSSL_LOAD_FLAG_DATE_ERR_OKAY);
+        if (ret == WOLFSSL_SUCCESS) {
+            ret = wolfSSL_CertManagerVerifyBuffer(cm, der, (long)len, WOLFSSL_FILETYPE_ASN1);
+        }
+        wolfSSL_CertManagerFree(cm);
+    }
+    // A date error is reported only once the signature has been found good
+    return ret == WOLFSSL_SUCCESS || ret == ASN_AFTER_DATE_E || ret == ASN_BEFORE_DATE_E;
 }
 
 int wolf_ecc_spki_sha256(const unsigned char *der, unsigned int len, unsigned char out[32])

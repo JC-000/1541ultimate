@@ -138,6 +138,24 @@ typedef void (*wolf_ecc_cert_observer_t)(void *arg, int accepted, int error, int
                                          const WOLFSSL_BUFFER_INFO *certs, int count);
 void wolf_ecc_set_cert_observer(wolf_ecc_cert_observer_t observer, void *arg);
 
+// PIN: the key of the server's own certificate is its identity. For one connection, after wolf_ecc_connection_new()
+// and before the first wolf_ecc_connect(), this takes the place of the context's verify callback. It accepts the
+// server's certificate only when SHA-256 of its SubjectPublicKeyInfo is pin[] and its key usage and extended key usage
+// allow a TLS server, and then although no root vouches for it (ASN_NO_SIGNER_E, the one finding passed over);
+// anything else the library reports stays a failure. No name is to be checked (no wolfSSL_check_domain_name()), and
+// no root needs to be loaded. The library still checks that the server holds the key: the handshake signature.
+// The caller sets pin[] and zeroes the rest; *state must live as long as the connection object. After a handshake that
+// succeeded, require leaf_seen: a certificate that the callback never saw was not compared
+typedef struct {
+    unsigned char pin[32];
+    unsigned char spki[32]; // of the server's certificate
+    unsigned char leaf_seen; // it was accepted
+    unsigned char mismatch;  // another key than pin[]
+    unsigned char usage;     // WOLF_ECC_CERT_KEY_USAGE | WOLF_ECC_CERT_EXT_KEY_USAGE
+    int error;               // why the certificate was refused, 0: it was not
+} wolf_ecc_pin_t;
+int wolf_ecc_connection_pin(WOLFSSL *ssl, wolf_ecc_pin_t *state);
+
 // For an application that reports on certificates. None of these verifies
 // anything, and none may be taken as a reason to accept.
 
@@ -147,11 +165,18 @@ void wolf_ecc_set_cert_observer(wolf_ecc_cert_observer_t observer, void *arg);
 enum { WOLF_ECC_CA_OK, WOLF_ECC_CA_RSA_SHORT, WOLF_ECC_CA_CURVE, WOLF_ECC_CA_NOT_CA };
 int wolf_ecc_ca_check(const unsigned char *der, unsigned int len);
 // What is wrong with a server certificate by itself: a set of WOLF_ECC_CERT_*.
-// name NULL: not asked. The time is wolf_glue_time()
+// name NULL: not asked. The time is wolf_glue_time(). -1: not read
 #define WOLF_ECC_CERT_NAME    1
 #define WOLF_ECC_CERT_EXPIRED 2
 #define WOLF_ECC_CERT_FUTURE  4
+// Key usage without digitalSignature, extended key usage without serverAuth: an extension that is absent allows both
+#define WOLF_ECC_CERT_KEY_USAGE     8
+#define WOLF_ECC_CERT_EXT_KEY_USAGE 16
 int wolf_ecc_cert_faults(const unsigned char *der, unsigned int len, const char *name);
+// Whether the anchor's key verifies the signature of the certificate, the dates of both aside: 1, or 0 also when it
+// cannot be found out. For a chain that was refused because its anchor is out of date
+int wolf_ecc_signed_by(const unsigned char *der, unsigned int len, const unsigned char *anchor,
+                       unsigned int anchor_len);
 // Whether the issuer name of a certificate is the subject name of an anchor
 int wolf_ecc_names_issuer(const unsigned char *der, unsigned int len,
                           const unsigned char *anchor, unsigned int anchor_len);
