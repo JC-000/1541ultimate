@@ -14,6 +14,9 @@ void env_set_clock(uint32_t unix_time);  // what the one clock answers; 0: not s
 void env_entropy(int alive);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
+// The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.
+// Called only when env_has_bundle()
+void env_set_roots(const uint8_t *const der[], const int len[], int count);
 // Whether a ClientHello that also offers TLS 1.3 can offer ecdsa+SHA-512 (0x0603) without secp521r1
 int env_offers_ecdsa_sha512(void);
 // Whether the ClientHello offers a hybrid post-quantum group (and then maybe a share of it)

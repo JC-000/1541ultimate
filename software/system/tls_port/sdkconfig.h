@@ -11,5 +11,5 @@
 #ifdef MBEDTLS_HAVE_TIME_DATE
 #define CONFIG_MBEDTLS_HAVE_TIME_DATE 1
 #endif
-#define CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 0 // no ESP-IDF bundle: BUNDLE answers ESP_ERR_NOT_SUPPORTED
+#define CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 0 // no ESP-IDF bundle: BUNDLE uses software/system/trust_roots
 #endif

@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <time.h>
+#include "root_table.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,6 +12,9 @@ extern "C" {
 
 // UTC seconds from sntp_utc_now(), 0 while it is not set. Never time().
 time_t tls_port_now(void);
+
+// The roots trust mode BUNDLE verifies against (tls_port_roots.c): the table of software/system/trust_roots
+const root_table_t *tls_port_roots(void);
 
 // Microseconds for the handshake time; only differences are used. Given by the platform.
 int64_t tls_port_time_us(void);
