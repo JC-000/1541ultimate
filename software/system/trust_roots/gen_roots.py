@@ -98,6 +98,10 @@ def certificates(text):
             body.append(line)
     if body is not None:
         raise Bad("the last block has no end")
+    # A block whose first line is indented, quoted or misspelled would otherwise pass as a comment
+    marked = text.count(b"BEGIN CERTIFICATE")
+    if marked != len(ders):
+        raise Bad("%d lines say BEGIN CERTIFICATE, %d certificates were read" % (marked, len(ders)))
     if not ders:
         raise Bad("no certificate")
     if len(set(ders)) != len(ders):
