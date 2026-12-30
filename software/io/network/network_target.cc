@@ -25,6 +25,11 @@
 #include "trng.h"
 #endif
 
+// TLS in software computes its handshakes on the worker, and asks for more (tls_soft.mk)
+#ifndef NET_WORKER_STACK_BYTES
+#define NET_WORKER_STACK_BYTES (configMINIMAL_STACK_SIZE * sizeof(StackType_t))
+#endif
+
 NetworkTarget net(3);
 
 Message c_net_message_identification = { 34, true, (uint8_t *)"ULTIMATE-II NETWORK INTERFACE V1.0" };
@@ -200,7 +205,7 @@ bool NetworkTarget :: start_worker(void)
         if (!queue) {
             return false;
         }
-        if (xTaskCreate(NetworkTarget :: worker_task, "UCI Network", configMINIMAL_STACK_SIZE, this,
+        if (xTaskCreate(NetworkTarget :: worker_task, "UCI Network", NET_WORKER_STACK_BYTES / sizeof(StackType_t), this,
                         PRIO_NETSERVICE, &worker) != pdPASS) {
             vQueueDelete(queue);
             queue = NULL;
