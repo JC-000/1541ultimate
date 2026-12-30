@@ -42,6 +42,7 @@ _Static_assert(TLS_OUT_BUF_SIZE > TLS_STEP_IN_MAX + TLS_RECORD_ROOM, "one step o
 #define VERIFY_FUTURE       0x00000200u
 #define VERIFY_KEY_USAGE     0x00000800u
 #define VERIFY_EXT_KEY_USAGE 0x00001000u
+#define VERIFY_OTHER        0x00000100u // a certificate list over the limits of wolf_ecc_cb.h
 #define VERIFY_BAD_MD       0x00004000u
 #define VERIFY_BAD_KEY      0x00010000u
 #define VERIFY_NEVER_RAN    0xFFFFFFFFu
@@ -55,6 +56,7 @@ typedef struct {
     wolf_ecc_pin_t pin;        // PIN: the glue's verify callback fills it
     roots_wolf_t roots;        // BUNDLE: what the table gave
     wolf_ecc_anchors_t anchors;
+    wolf_ecc_budget_t budget;  // the signatures of this handshake
     uint8_t anchor[TLS_CA_MAX_LEN]; // the CUSTOM CA this session was opened with
     int anchor_len;
     uint32_t anchor_dates;     // VERIFY_EXPIRED or VERIFY_FUTURE: the anchor was not loaded for its dates
@@ -638,6 +640,14 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         r->fail_reason = TLS_FAIL_NONE; // the engine: a certificate would look forged (wolf_ecc_cb.h)
     } else if (s->sh_version && !s->sh_supported_versions && s->sh_sentinel) {
         r->fail_reason = TLS_FAIL_DOWNGRADE;
+    } else if ((s->anchors.refused == WOLF_ECC_CHAIN_TOO_LONG) || (err == MAX_CHAIN_ERROR) ||
+               (s->pin.error == MAX_CHAIN_ERROR)) {
+        // MAX_CHAIN_ERROR: more certificates than the library holds
+        r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = VERIFY_OTHER;
+    } else if (s->budget.refused) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY; // a signature was not checked: more work than a handshake may cost
+        r->verify_flags = VERIFY_NOT_TRUSTED;
     } else if (s->pin.error) {
         r->fail_reason = s->pin.mismatch ? TLS_FAIL_PIN_MISMATCH : TLS_FAIL_CERT_VERIFY;
         r->verify_flags = verify_bits_of(s->pin.usage);
@@ -675,6 +685,7 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     tls_rng_gate_take_refusal(); // one left by an earlier session is not this one's
     wolf_ecc_stats_clear();
     wolf_ecc_set_cert_observer(cert_seen, s);
+    wolf_ecc_set_budget(&s->budget);
     int64_t start = esp_timer_get_time();
     int ret = wolf_ecc_connect(s->ssl);
     s->stats.handshake_us += (uint32_t)(esp_timer_get_time() - start);
@@ -683,11 +694,14 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     if (ret != WOLFSSL_SUCCESS) {
         int err = wolfSSL_get_error(s->ssl, ret);
         if ((err == WOLFSSL_ERROR_WANT_READ) || (err == WOLFSSL_ERROR_WANT_WRITE)) {
+            wolf_ecc_set_budget(NULL);
             return 0;
         }
-        tls_classify(s, err, r);
+        tls_classify(s, err, r); // may check signatures: still counted
+        wolf_ecc_set_budget(NULL);
         return tls_error(err);
     }
+    wolf_ecc_set_budget(NULL);
     s->stats.tls_version = (wolfSSL_GetVersion(s->ssl) == WOLFSSL_TLSV1_3) ? 0x0304 : 0x0303;
     s->stats.ciphersuite = (uint16_t)wolfSSL_get_current_cipher_suite(s->ssl);
     s->stats.group = (uint16_t)wolf_ecc_group(s->ssl);

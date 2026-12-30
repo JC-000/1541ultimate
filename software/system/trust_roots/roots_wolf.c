@@ -143,6 +143,8 @@ static int wanted(const WOLFSSL_BUFFER_INFO *certs, int count, int of, int share
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     roots_wolf_t *r = (roots_wolf_t *)arg;
+    unsigned added[2 * WOLF_ECC_CHAIN_MAX_CERTS]; // entries of the table that have been given to the library
+    unsigned n_added = 0;
 
     for (int i = 0; i < count; i++) {
         size_t name_len = 0;
@@ -156,12 +158,23 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
         for (unsigned k = first; k < first + n; k++) {
             size_t len;
             const uint8_t *der = root_table_der(r->table, k, &len);
+            unsigned a = 0;
+            while ((a < n_added) && (added[a] != k)) {
+                a++;
+            }
+            if (a < n_added) {
+                continue; // no load, and no signature to check for it again
+            }
             if (!wanted(certs, count, i, n > 1, der, len)) {
                 continue;
             }
             int ret = wolf_ecc_add_anchor(der, (long)len);
             if (ret == MEMORY_E) {
                 return ret;
+            }
+            // Refused (out of its dates): not to be tried again either
+            if (n_added < sizeof(added) / sizeof(added[0])) {
+                added[n_added++] = k;
             }
         }
     }

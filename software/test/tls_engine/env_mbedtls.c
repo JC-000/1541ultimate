@@ -264,3 +264,17 @@ int env_checks_ca_purpose(void)
 {
     return 0;
 }
+
+int env_caps_chain(void)
+{
+    return 0;
+}
+
+void env_count_verifications(void)
+{
+}
+
+int env_verifications(void)
+{
+    return -1;
+}

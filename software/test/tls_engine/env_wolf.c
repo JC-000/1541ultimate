@@ -11,6 +11,7 @@
 #include "trng.h"
 #include "trng_mbedtls.h"
 #include "wolf_ecc_cb.h"
+#include <wolfssl/wolfcrypt/rsa.h>
 #include "table_env.h"
 #include "table_server.h"
 
@@ -224,4 +225,45 @@ int env_takes_any_extra(void)
 int env_checks_ca_purpose(void)
 {
     return 1;
+}
+
+int env_caps_chain(void)
+{
+    return 1;
+}
+
+// The glue's device with a counter in front of it: the signature verifications it is given
+static int verifications;
+
+static int counting_cb(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    int verification =
+        (info->algo_type == WC_ALGO_TYPE_PK) &&
+        ((info->pk.type == WC_PK_TYPE_ECDSA_VERIFY) ||
+         ((info->pk.type == WC_PK_TYPE_RSA) && ((info->pk.rsa.type == RSA_PUBLIC_DECRYPT) ||
+                                                (info->pk.rsa.type == RSA_PUBLIC_ENCRYPT))));
+    int ret = wolf_ecc_cb(devId, info, ctx);
+    if (verification && (ret != SIG_VERIFY_E)) { // one that the budget refused was not done
+        verifications++;
+    }
+    return ret;
+}
+
+void env_count_verifications(void)
+{
+    static int in_front;
+    verifications = 0;
+    if (!in_front) {
+        wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+        if (wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, counting_cb, NULL) != 0) {
+            printf("env: no counting device\n");
+            exit(2);
+        }
+        in_front = 1;
+    }
+}
+
+int env_verifications(void)
+{
+    return verifications;
 }

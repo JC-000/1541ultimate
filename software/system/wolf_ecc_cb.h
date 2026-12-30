@@ -109,7 +109,31 @@ typedef struct {
     int (*choose)(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count);
     void *arg;
     WOLFSSL_CTX *ctx;
+    int refused; // why the handshake was refused here: WOLF_ECC_CHAIN_*, 0: it was not
 } wolf_ecc_anchors_t;
+
+// A server's certificate list may hold this many certificates and bytes of them
+// (the longest of the 38 public servers looked at: 4 and 6,577), for a
+// connection with anchors or a pin. A longer one is refused before any
+// signature in it is checked
+#define WOLF_ECC_CHAIN_MAX_CERTS 6
+#define WOLF_ECC_CHAIN_MAX_BYTES 12288
+#define WOLF_ECC_CHAIN_TOO_LONG  1
+
+// What one handshake may spend on signatures: this many verifications, and this
+// many milliseconds by the estimates of wolf_ecc_cb.c. One more is refused
+// (the verification fails) and 'refused' is set. Zero it for a new handshake
+#define WOLF_ECC_VERIFY_MAX_COUNT   16
+#define WOLF_ECC_VERIFY_MAX_COST_MS 5000
+typedef struct {
+    uint16_t verifications;
+    uint16_t cost_ms;
+    uint8_t refused;
+} wolf_ecc_budget_t;
+// The verifications from now on are counted there, those of the certificate
+// calls of this file included. NULL: none is counted or refused. One for all
+// connections: set it around the calls of one handshake
+void wolf_ecc_set_budget(wolf_ecc_budget_t *budget);
 
 // After wolf_ecc_connection_new(ctx, &ssl), before the handshake. 0, or an error:
 // then free the connection

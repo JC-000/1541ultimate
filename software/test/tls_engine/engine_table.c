@@ -17,6 +17,7 @@
 #define VERIFY_NAME        0x04u
 #define VERIFY_NOT_TRUSTED 0x08u
 #define VERIFY_FUTURE      0x200u
+#define VERIFY_OTHER       0x100u
 #define VERIFY_BAD_MD      0x4000u
 #define VERIFY_BAD_KEY       0x10000u
 #define VERIFY_KEY_USAGE     0x0800u
@@ -1383,8 +1384,10 @@ static void rows_bundle_chains(void)
     cert_t *root = cert_make("deep root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     server_cfg_t cfg;
     roots(root, NULL, NULL);
+    deep_chain(&cfg, root, 5);
+    bundle("five intermediates", &cfg, 0);
     deep_chain(&cfg, root, 6);
-    bundle("six intermediates", &cfg, 0);
+    bundle("six intermediates", &cfg, env_caps_chain() ? VERIFY_OTHER : 0);
     deep_chain(&cfg, root, 10);
     bundle_never_up("ten intermediates", &cfg);
     cfg.more[9] = NULL;
@@ -2528,7 +2531,11 @@ static void rows_trust(void)
     for (int i = 0; i < 8; i++) {
         cfg.more[i] = deep[7 - i];
     }
-    refused_or_failed("nine intermediates", &cfg, root, 0xFFFFFFFFu);
+    if (env_caps_chain()) {
+        refused("nine intermediates", &cfg, root, VERIFY_OTHER);
+    } else {
+        refused_or_failed("nine intermediates", &cfg, root, 0xFFFFFFFFu);
+    }
 
     static const struct { const char *name; cert_shape_t shape; } upload[] = {
         { "keyUsage without keyCertSign", { .key_usage = "critical,digitalSignature" } },
@@ -2737,6 +2744,143 @@ static void rows_unneeded(void)
     }
 }
 
+// ---- how much one Certificate message can cost ----
+
+static int worst_verifications;
+
+// A list that is refused for its size (bits 0x100) or not (want: the verify bits, 0: comes up), with the number of
+// signatures that were checked until then
+static void sized(const char *what, const server_cfg_t *cfg, const cert_t *root, uint32_t want, int most)
+{
+    uint8_t pin[32];
+    cert_spki_sha256(cfg->leaf, pin);
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+        static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("size: %s, %s, 0x%04x", what, mode[trust], v);
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            env_count_verifications();
+            conn_t *c = start(&one, &o, PEER_NORMAL);
+            pump(c);
+            int n = env_verifications();
+            if (!want) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                      c->r.fail_reason, c->r.verify_flags);
+            } else {
+                expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                CHECK(c->r.verify_flags == want, "verify 0x%x, want 0x%x", c->r.verify_flags, want);
+            }
+            CHECK((n < 0) || (n <= most), "%d verifications, at most %d", n, most);
+            if (n > worst_verifications) {
+                worst_verifications = n;
+            }
+            drop(c);
+        }
+    }
+}
+
+// A list made to cost: whatever comes of it, no more signatures are checked than a handshake may
+static void hostile(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("cost: %s, %s, 0x%04x", what, trust ? "CUSTOM" : "BUNDLE", v);
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            env_count_verifications();
+            conn_t *c = start(&one, &o, PEER_NORMAL);
+            pump(c);
+            int n = env_verifications();
+            CHECK(n <= 16, "%d verifications, at most 16", n);
+            worst_verifications = (n > worst_verifications) ? n : worst_verifications;
+            drop(c);
+        }
+    }
+}
+
+// count certificates above the server's: a ladder of CAs below the root
+static void ladder(server_cfg_t *cfg, const cert_t *root, int count, key_type_t key, int padding)
+{
+    const cert_t *ca = root;
+    *cfg = (server_cfg_t){ 0 };
+    for (int i = 0; i < count; i++) {
+        char cn[24];
+        snprintf(cn, sizeof(cn), "ladder %d", i);
+        if (padding) {
+            cert_next_padding(padding);
+        }
+        cert_next_key_slot(1 + i); // no two on a way up with one key
+        ca = cert_make(cn, key, ca, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cfg->more[count - 1 - i] = ca;
+    }
+    cfg->leaf = cert_make("ladder leaf", KEY_P256, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+}
+
+static void rows_size(void)
+{
+    cert_t *root = cert_make("size root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg;
+    worst_verifications = 0;
+    // The server's certificate counts: five above it are six
+    ladder(&cfg, root, 5, KEY_P256, 0);
+    sized("six certificates", &cfg, root, 0, 8);
+    if (env_caps_chain()) {
+        ladder(&cfg, root, 6, KEY_P256, 0);
+        sized("seven certificates", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 10, KEY_P256, 0);
+        sized("eleven certificates", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 3, KEY_P256, 4300);
+        sized("over 12,288 bytes", &cfg, root, VERIFY_OTHER, 0);
+    }
+    ladder(&cfg, root, 3, KEY_P256, 3000);
+    sized("under 12,288 bytes", &cfg, root, 0, 8);
+
+    // Many CAs of one name, the root's, with keys of their own: every one is a possible issuer of every other
+    cert_t *named_root = cert_make("many", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ 0 };
+    for (int i = 0; i < 5; i++) {
+        cert_next_key_slot(11 + i);
+        cfg.more[i] = cert_make("many", KEY_P256, named_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    cfg.leaf = cert_make("many leaf", KEY_P256, named_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of the root's name beside the path", &cfg, named_root);
+    cert_next_key_slot(4);
+    cert_t *forger = cert_make("many", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of the root's name, the leaf signed by none of them", &cfg, named_root);
+    refused("five CAs of the root's name, the leaf signed by none of them", &cfg, named_root, VERIFY_NOT_TRUSTED);
+    // The same where the root is out of date: every certificate that names it is asked for its signature
+    cert_t *old_root = cert_make("many", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of an expired root's name", &cfg, old_root);
+
+    // RSA-4096, 850 ms each on the device: five verifications fit into 5,000 ms, a sixth does not
+    cert_t *big = cert_make("big root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    ladder(&cfg, big, 3, KEY_RSA4096, 0);
+    sized("three RSA-4096 CAs", &cfg, big, 0, 5);
+    if (env_caps_chain()) {
+        ladder(&cfg, big, 5, KEY_RSA4096, 0);
+        hostile("five RSA-4096 CAs", &cfg, big);
+        refused("five RSA-4096 CAs: more than a handshake may cost", &cfg, big, VERIFY_NOT_TRUSTED);
+    }
+    if (worst_verifications) {
+        printf("rows_size: at most %d verifications in one handshake\n", worst_verifications);
+    }
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2782,6 +2926,7 @@ int main(void)
     GROUP(rows_trust);
     GROUP(rows_server_names);
     GROUP(rows_unneeded);
+    GROUP(rows_size);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

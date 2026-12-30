@@ -129,6 +129,13 @@ void cert_next_serial(long serial)
     forced_serial = serial;
 }
 
+static int next_padding;
+
+void cert_next_padding(int bytes)
+{
+    next_padding = bytes;
+}
+
 cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const char *san, int is_ca, long from_s,
                   long to_s, const char *md)
 {
@@ -184,6 +191,18 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
         }
     }
     forced_ids = 0;
+    if (next_padding) {
+        static char pad[8192];
+        int n = (next_padding < (int)sizeof(pad) - 1) ? next_padding : (int)sizeof(pad) - 1;
+        memset(pad, 'p', (size_t)n);
+        pad[n] = 0;
+        X509_EXTENSION *e = X509V3_EXT_conf_nid(NULL, NULL, NID_netscape_comment, pad);
+        if (!e || !X509_add_ext(c->x, e, -1)) {
+            abort();
+        }
+        X509_EXTENSION_free(e);
+        next_padding = 0;
+    }
     if (!mine.v1 && san) {
         char value[300];
         // "DNS:", "IP:" or "email:" already there: taken as it is

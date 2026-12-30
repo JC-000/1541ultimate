@@ -72,6 +72,12 @@ int env_takes_any_extra(void);
 // Whether an intermediate restricted by its extended key usage to another purpose than server authentication is refused
 int env_checks_ca_purpose(void);
 
+// Whether a certificate list of more than 6 certificates or 12,288 bytes is refused (93, 0x100)
+int env_caps_chain(void);
+// Counts the signature verifications from now on; env_verifications() gives the number, -1 where this build cannot tell
+void env_count_verifications(void);
+int env_verifications(void);
+
 #ifdef __cplusplus
 }
 #endif

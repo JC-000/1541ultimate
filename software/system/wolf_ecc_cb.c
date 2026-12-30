@@ -382,6 +382,29 @@ static int check_before_draw(WC_RNG *rng)
     return (ret == 0) ? CRYPTOCB_UNAVAILABLE : RNG_FAILURE_E;
 }
 
+static wolf_ecc_budget_t *budget;
+
+void wolf_ecc_set_budget(wolf_ecc_budget_t *b)
+{
+    budget = b;
+}
+
+// Takes a verification of this cost from the budget. 0: it is used up
+static int spend(unsigned cost_ms)
+{
+    if (!budget) {
+        return 1;
+    }
+    if (budget->verifications >= WOLF_ECC_VERIFY_MAX_COUNT ||
+        budget->cost_ms + cost_ms > WOLF_ECC_VERIFY_MAX_COST_MS) {
+        budget->refused = 1;
+        return 0;
+    }
+    budget->verifications++;
+    budget->cost_ms += (uint16_t)cost_ms;
+    return 1;
+}
+
 int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
 {
     (void)devId;
@@ -409,6 +432,10 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         return ec_ecdh(info->pk.ecdh.private_key, info->pk.ecdh.public_key, info->pk.ecdh.out,
                        info->pk.ecdh.outlen);
     case WC_PK_TYPE_ECDSA_VERIFY:
+        // Estimates for this device, upper figures, the same as for the Mbed TLS engine
+        if (!spend((info->pk.eccverify.key->dp && info->pk.eccverify.key->dp->size > 32) ? 100 : 50)) {
+            return SIG_VERIFY_E;
+        }
         return ec_verify(info->pk.eccverify.sig, info->pk.eccverify.siglen, info->pk.eccverify.hash,
                          info->pk.eccverify.hashlen, info->pk.eccverify.res, info->pk.eccverify.key);
     case WC_PK_TYPE_CURVE25519_KEYGEN:
@@ -422,6 +449,12 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         // does it. A key that is not allowed gets no further
         if (!rsa_key_allowed(info->pk.rsa.key)) {
             return failed(RSA_KEY_SIZE_E);
+        }
+        if (info->pk.rsa.type == RSA_PUBLIC_DECRYPT || info->pk.rsa.type == RSA_PUBLIC_ENCRYPT) {
+            int bits = mp_count_bits(&info->pk.rsa.key->n);
+            if (!spend((bits <= 2048) ? 220 : (bits <= 3072) ? 480 : 850)) {
+                return SIG_VERIFY_E;
+            }
         }
         return CRYPTOCB_UNAVAILABLE;
 #endif
@@ -708,6 +741,16 @@ static void mark_path(const WOLFSSL_BUFFER_INFO *certs, int count, node_t *nodes
 // Cuts the certificate list that the library holds down to the path, in the
 // order sent. It is the library's own state, reached through its private header:
 // anything not as expected fails the handshake
+static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
+{
+    uint32_t bytes = 0;
+
+    for (int i = 0; i < count && i < WOLF_ECC_CHAIN_MAX_CERTS; i++) {
+        bytes += certs[i].length;
+    }
+    return count > WOLF_ECC_CHAIN_MAX_CERTS || bytes > WOLF_ECC_CHAIN_MAX_BYTES;
+}
+
 static int keep_path_only(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     ProcPeerCertArgs *args = ssl->async ? (ProcPeerCertArgs *)ssl->async->args : NULL;
@@ -755,7 +798,14 @@ static int anchors_then_verify(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, i
     wolf_ecc_anchors_t *anchors = (wolf_ecc_anchors_t *)ctx;
     int ret;
 
-    if (!anchors || keep_path_only(ssl, certs, count) != 0) {
+    if (!anchors) {
+        return CHAIN_VERIFY_CB_E;
+    }
+    if (chain_too_long(certs, count)) {
+        anchors->refused = WOLF_ECC_CHAIN_TOO_LONG;
+        return CHAIN_VERIFY_CB_E;
+    }
+    if (keep_path_only(ssl, certs, count) != 0) {
         return CHAIN_VERIFY_CB_E;
     }
     ret = 0;
@@ -835,6 +885,10 @@ static int pin_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
     int allowed = preverify || store->error == ASN_NO_SIGNER_E;
 
     if (!p) {
+        return 0;
+    }
+    if (chain_too_long(store->certs, store->totalCerts)) {
+        p->error = MAX_CHAIN_ERROR;
         return 0;
     }
     if (store->error_depth == 0) {
