@@ -82,6 +82,12 @@ static void add_ext(X509 *x, X509 *issuer, int nid, const char *value)
 }
 
 static long forced_serial = -1;
+static const char *next_not_after;
+
+void cert_next_not_after(const char *value)
+{
+    next_not_after = value;
+}
 static const char *forced_eku, *forced_ku, *forced_bc, *forced_nc;
 
 void cert_next_constraints(const char *value)
@@ -154,6 +160,11 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     forced_serial = -1;
     X509_gmtime_adj(X509_getm_notBefore(c->x), from_s);
     X509_gmtime_adj(X509_getm_notAfter(c->x), to_s);
+    if (next_not_after) { // taken as it is, whatever it says
+        MUST(ASN1_STRING_set(X509_getm_notAfter(c->x), next_not_after, -1));
+        X509_getm_notAfter(c->x)->type = V_ASN1_GENERALIZEDTIME;
+        next_not_after = NULL;
+    }
     X509_NAME *name = X509_get_subject_name(c->x);
     MUST(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0));
     X509_set_issuer_name(c->x, issuer ? X509_get_subject_name(issuer->x) : name);

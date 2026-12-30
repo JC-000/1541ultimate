@@ -129,6 +129,9 @@ typedef struct {
 // The server's certificate has alternative names and no DNS name among them: the
 // library would then match its common name
 #define WOLF_ECC_CHAIN_NO_DNS_NAME 3
+// A certificate on the way has a date that is none, a month 13 say: the
+// library compares it all the same
+#define WOLF_ECC_CHAIN_BAD_DATE 4
 
 // What one handshake may spend on signatures: this many verifications, and this
 // many milliseconds by the estimates of wolf_ecc_cb.c. One more is refused

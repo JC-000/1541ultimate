@@ -37,6 +37,7 @@ typedef struct {
     int v1;                                              // an X.509 v1 certificate, without extensions
 } cert_shape_t;
 void cert_next_shape(const cert_shape_t *shape);
+void cert_next_not_after(const char *value); // the next cert_make() takes this GeneralizedTime, valid or not
 void cert_next_padding(int bytes); // the next cert_make() adds a comment of this many bytes
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);

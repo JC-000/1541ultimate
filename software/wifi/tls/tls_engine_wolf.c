@@ -658,6 +658,9 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         // MAX_CHAIN_ERROR: more certificates than the library holds
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_OTHER;
+    } else if (s->anchors.refused == WOLF_ECC_CHAIN_BAD_DATE) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = VERIFY_NEVER_RAN; // as for a certificate that cannot be read
     } else if (s->anchors.refused == WOLF_ECC_CHAIN_NO_DNS_NAME) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_NAME;

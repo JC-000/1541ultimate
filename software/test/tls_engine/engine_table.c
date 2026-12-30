@@ -2919,7 +2919,7 @@ static void rows_path_length(void)
     refused("two CAs below a renewed key of an uploaded CA of path length 1", &cfg, anchor, VERIFY_NOT_TRUSTED);
 }
 
-// A certificate that names a server by no DNS name is matched by no common name
+// A certificate that names a server by no DNS name is matched by no common name, and a date that is none is refused
 static void rows_leaf_form(void)
 {
     server_cfg_t cfg = { 0 };
@@ -2937,6 +2937,22 @@ static void rows_leaf_form(void)
         conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
         CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
         drop(c);
+    }
+    static const char *const dates[] = { "20991330000000Z", "20990100000000Z", "20990132000000Z", "20990101240000Z",
+                                         "20990101006000Z", "2099010100000aZ" };
+    for (unsigned i = 0; i < sizeof(dates) / sizeof(dates[0]); i++) {
+        char what[80];
+        snprintf(what, sizeof(what), "a server certificate with notAfter %s", dates[i]);
+        cert_next_not_after(dates[i]);
+        cfg.leaf = cert_make("bad date", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, 0x%04x", what, v);
+            server_cfg_t one = cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+            CHECK(c->r.state == TLS_STATE_FAILED, "state %u", c->r.state);
+            drop(c);
+        }
     }
 }
 

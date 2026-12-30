@@ -639,9 +639,43 @@ typedef struct {
     unsigned char has_path_length;
     uint16_t path_length;
     unsigned char no_dns_name; // alternative names, none of them a DNS name
+    unsigned char bad_date;
 } node_t;
 
 static int date_holds(const byte *date, int which);
+
+// Whether a certificate date (a tag, a length of one byte, YYMMDDHHMMSSZ or
+// YYYYMMDDHHMMSSZ) names a time that there is. The library reads it without looking
+static int date_formed(const byte *date)
+{
+    static const byte low[5] = { 1, 1, 0, 0, 0 };
+    static const byte high[5] = { 12, 31, 23, 59, 60 }; // month, day, hour, minute, second
+    const byte *d;
+    unsigned year;
+
+    if (!date) {
+        return 0;
+    }
+    year = (date[0] == ASN_UTC_TIME) ? 2 : 4;
+    if ((date[0] != ASN_UTC_TIME && date[0] != ASN_GENERALIZED_TIME) || date[1] != year + 11 ||
+        date[2 + year + 10] != 'Z') {
+        return 0;
+    }
+    d = date + 2;
+    for (unsigned i = 0; i < year + 10; i++) {
+        if (d[i] < '0' || d[i] > '9') {
+            return 0;
+        }
+    }
+    d += year;
+    for (int i = 0; i < 5; i++, d += 2) {
+        int value = (d[0] - '0') * 10 + (d[1] - '0');
+        if (value < low[i] || value > high[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 // Whether a certificate could stand on a path: a CA for this purpose, within its
 // dates, with a key and a signature this client takes. 1, 0, or an error
@@ -652,6 +686,7 @@ static int usable_issuer(const DecodedCert *cert)
     if ((cert->version >= 2 && !cert->isCA) ||
         (cert->extKeyUsageSet && !(cert->extKeyUsage & KEYUSE_KEY_CERT_SIGN)) ||
         (cert->extExtKeyUsageSet && !(cert->extExtKeyUsage & (EXTKEYUSE_ANY | EXTKEYUSE_SERVER_AUTH))) ||
+        !date_formed(cert->afterDate) || !date_formed(cert->beforeDate) ||
         !date_holds(cert->afterDate, ASN_AFTER) || !date_holds(cert->beforeDate, ASN_BEFORE) ||
         cert->signatureOID == CTC_SHAwRSA || cert->signatureOID == CTC_SHAwECDSA ||
         cert->signatureOID == CTC_MD5wRSA) {
@@ -681,6 +716,7 @@ static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
         int usable = 0;
         if (ret == 0) {
             usable = usable_issuer(cert);
+            node->bad_date = !date_formed(cert->beforeDate) || !date_formed(cert->afterDate);
         }
         XMEMCPY(node->subject, cert->subjectHash, KEYID_SIZE);
         XMEMCPY(node->issuer, cert->issuerHash, KEYID_SIZE);
@@ -844,8 +880,15 @@ static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const
     }
     if (ret == 0) {
         mark_path(certs, count, nodes);
-        ret = (anchors->name_checked && nodes[0].no_dns_name) ? WOLF_ECC_CHAIN_NO_DNS_NAME
-                                                              : check_path_lengths(anchors, nodes, count);
+        for (int i = 0; i < count; i++) {
+            if (nodes[i].kept && nodes[i].bad_date) {
+                ret = WOLF_ECC_CHAIN_BAD_DATE;
+            }
+        }
+        if (ret == 0) {
+            ret = (anchors->name_checked && nodes[0].no_dns_name) ? WOLF_ECC_CHAIN_NO_DNS_NAME
+                                                                  : check_path_lengths(anchors, nodes, count);
+        }
     }
     if (ret == 0) {
         int n = 0;
