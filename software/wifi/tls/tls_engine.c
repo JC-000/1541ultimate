@@ -102,6 +102,9 @@ typedef struct {
     uint8_t pin[TLS_PIN_LEN];
     uint8_t pin_mismatch;
     uint8_t bundle_rejected;
+#ifdef TLS_ENGINE_PORT
+    uint8_t no_root;           // BUNDLE: a certificate of the chain found no root within its dates
+#endif
     uint8_t ems_checked;
     tls_session_stats_t stats;
     int in_off;
@@ -138,7 +141,10 @@ static const int tls_ciphersuites[] = {
 // 2048-8192 (an 8192-bit modexp on the ESP32). mbedTLS keeps the pointer, so static.
 static const uint16_t tls_groups[] = {
     MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+#ifndef TLS_ENGINE_PORT // in the port secp521r1 is compiled in to verify signatures only, in software
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+#endif
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE
 };
 
@@ -204,6 +210,21 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
             *flags = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
         }
         break;
+#ifdef TLS_ENGINE_PORT
+    case TLS_TRUST_BUNDLE:
+        // The table gives only roots within their dates (roots_mbedtls.h). A chain that only another one completes is
+        // reported as expired, not as untrusted. Certificates come here from the top down, the leaf (with the server's
+        // whole list behind it) last, so "not trusted" is held until then; the results are ORed together
+        if (*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
+            *flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+            s->no_root = 1;
+        }
+        if ((depth == 0) && s->no_root) {
+            uint32_t dated = roots_mbedtls_out_of_date(tls_port_roots(), crt);
+            *flags |= dated ? dated : MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+        }
+        break;
+#endif
     default: // CUSTOM: mbedTLS's own chain verification against the uploaded CA
         break;
     }
@@ -257,6 +278,11 @@ static int tls_psa_ready(void)
             ESP_LOGE(TAG, "psa_crypto_init: %d", (int)status);
             return 0;
         }
+#ifdef TLS_ENGINE_PORT
+        if (!tls_port_psa_ready()) {
+            return 0;
+        }
+#endif
         psa_ready = 1;
     }
     return 1;

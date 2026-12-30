@@ -79,6 +79,8 @@ class GenRoots(unittest.TestCase):
             "twice the same root": self.blocks[0] + self.blocks[0],
             "a key among the roots": self.blocks[0] + b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
             "a block without its end": self.blocks[0] + b"-----BEGIN CERTIFICATE-----\nAAAA\n",
+            "an indented block": self.blocks[0] + b"".join(b"  " + l + b"\n" for l in self.blocks[1].split(b"\n")),
+            "misspelled dashes": self.blocks[0] + self.blocks[1].replace(b"-----", b"----"),
         }
         for name, data in cases.items():
             r = run(self.pem(data))

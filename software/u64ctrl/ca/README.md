@@ -45,5 +45,6 @@ If the test fails only because the list is older than `MAX_AGE_DAYS` and `refres
 has not changed for that long: confirm that with `refresh.py` (curl's copy is the committed one), then raise
 `MAX_AGE_DAYS` in the test.
 
-The module checks no revocation (no OCSP, CRL or CRLite) and no certificate dates (`CONFIG_MBEDTLS_HAVE_TIME_DATE` is
-unset), so a root Mozilla removes stays trusted until a firmware with a newer list is flashed.
+The module checks no revocation (no OCSP, CRL or CRLite), so a root Mozilla removes stays trusted until a firmware with
+a newer list is flashed. It checks the dates of the server's certificates (`CONFIG_MBEDTLS_HAVE_TIME_DATE`) but not of
+the bundle's roots, of which the bundle keeps name and key only.

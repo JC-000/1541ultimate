@@ -30,6 +30,13 @@ void cert_next_key_ids(const char *skid);
 int cert_der_subject(const uint8_t *der, int len, int *n);
 // Bytes allocated and not freed, the server's included; 0 in a build without AddressSanitizer
 size_t server_heap_live(void);
+// The next cert_make() takes these in place of its own. NULL: as usual; "": the extension is left out
+typedef struct {
+    const char *constraints, *key_usage, *ext_key_usage; // OpenSSL's syntax
+    int unknown_critical;                                // adds a critical extension nobody knows
+    int v1;                                              // an X.509 v1 certificate, without extensions
+} cert_shape_t;
+void cert_next_shape(const cert_shape_t *shape);
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 
@@ -74,5 +81,14 @@ int server_renegotiate(server_t *s);
 int server_client_hellos(const server_t *s);   // how many the server has received
 int server_got_no_renegotiation(const server_t *s);
 int server_got_client_cert(const server_t *s); // whether the client sent a certificate
+
+// The two below change what the server signed, which a server cannot be told to do with SHA-1. flight is what it sent in
+// answer to the ClientHello (hello: that record), *len its length, room for max. hash: "SHA1" or "SHA256". 0: not found
+// TLS 1.2: signs the ServerKeyExchange again, with the leaf's key
+int server_resign_key_exchange(const cert_t *leaf, const char *hash, const uint8_t *hello, uint8_t *flight, int *len,
+                               int max);
+// TLS 1.3 with TLS_AES_128_GCM_SHA256: signs CertificateVerify again and renews the Finished that follows it
+int server_resign_certificate_verify(const server_t *s, const cert_t *leaf, const char *hash, const uint8_t *hello,
+                                     int hello_len, uint8_t *flight, int *len, int max);
 
 #endif

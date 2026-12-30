@@ -82,14 +82,10 @@ void env_init(void)
     }
 }
 
+// Only the TRNG: what notices its loss is the product's own setting (tls_port_psa_ready())
 void env_entropy(int alive)
 {
     dead_trng = !alive;
-    // A dead source shows only at a reseed: ask for one before every draw while it is dead
-    if (psa_random_set_prediction_resistance(!alive) != PSA_SUCCESS) {
-        // The generator is not set up yet: its first seed will find the source dead
-        return;
-    }
 }
 
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own
@@ -175,6 +171,26 @@ int env_finds_twin_without_key_id(void)
     return 1;
 }
 
+int env_verifies_p521(void)
+{
+    return 1;
+}
+
+int env_names_chain_faults(void)
+{
+    return 1;
+}
+
+int env_parses_unknown_critical(void)
+{
+    return 0;
+}
+
+int env_names_ca_fault(void)
+{
+    return 1;
+}
+
 int env_has_bundle(void)
 {
     return 1;
@@ -182,7 +198,7 @@ int env_has_bundle(void)
 
 int env_offers_ecdsa_sha512(void)
 {
-    return 0; // Mbed TLS ties 0x0603 to secp521r1 while TLS 1.3 is offered (ssl_misc.h, sig_alg_is_supported)
+    return 1; // secp521r1 is compiled in, for verification
 }
 
 int env_has_hybrid(void)
@@ -190,11 +206,12 @@ int env_has_hybrid(void)
     return 0; // Mbed TLS 4.1 has no ML-KEM
 }
 
-// What Mbed TLS 4.1.2 offers with this configuration when TLS 1.3 and 1.2 are both allowed: ECDSA on P-256 and P-384,
-// RSA-PSS and PKCS#1 v1.5 with SHA-2. No 0x0603 (see above)
+// What Mbed TLS 4.1.2 offers with this configuration when TLS 1.3 and 1.2 are both allowed: ECDSA on P-256, P-384
+// and P-521,
+// RSA-PSS and PKCS#1 v1.5 with SHA-2
 int env_sigalgs(const uint16_t **list)
 {
-    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
+    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0603, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
     *list = algs;
     return (int)(sizeof(algs) / sizeof(algs[0]));
 }
