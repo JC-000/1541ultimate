@@ -30,7 +30,9 @@ extern "C" {
 // many, and at most this much estimated time on the device. A verification past either limit is not computed; it counts
 // as a bad signature.
 #define TLS_VERIFY_MAX_COUNT   16
-#define TLS_VERIFY_MAX_COST_MS 5000
+// What else the same call does: the parsing of a list within the limits (up to about 0.5 s, many subject alternative
+// names) and the key exchange. So 4.5 s of signatures keeps it under 5 s.
+#define TLS_VERIFY_MAX_COST_MS 4500
 
 // The estimates, upper figures for the CPU at 100 MHz: RSA in software, the two curves in the field engine
 #define TLS_VERIFY_COST_RSA2048_MS 220

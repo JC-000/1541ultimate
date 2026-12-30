@@ -1409,6 +1409,13 @@ static void test_verify_bounds(void)
         }
     }
 
+    // RSA-3072 reaches the time limit, not the count: with the parsing of the list on top, one call stays under 5 s
+    cert_t *old3 = cert_make("loop", KEY_RSA3072, NULL, NULL, 1, -20 * DAY, -DAY, "SHA256");
+    cert_t *under3 = cert_make("example.com", KEY_P256, old3, "example.com", 0, -DAY, 10 * DAY, "SHA256");
+    Hostile h3 = hostile(under3, std::vector<const cert_t *>(5, old3), other_ca, 0x0304);
+    check(h3.cost <= 4500 && h3.computed == 9, "RSA-3072, 5 expired same-name CAs: 9 computed, at most 4.5 s (%d, %u)",
+          h3.computed, h3.cost);
+
     cert_t *long_e = cert_make("long exponent", KEY_RSA_LONG_E, NULL, NULL, 1, -DAY, 30 * DAY, "SHA256");
     cert_t *under_e = cert_make("example.com", KEY_P256, long_e, "example.com", 0, -DAY, 10 * DAY, "SHA256");
     refused("an RSA key with a long public exponent", hostile(under_e, {}, long_e, 0x0304), NOT_TRUSTED, 0);
