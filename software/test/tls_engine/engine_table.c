@@ -70,6 +70,10 @@ typedef struct {
     int srv_got_len;
     uint8_t hello[2048]; // the first ciphertext the engine sent
     int hello_len;
+    uint8_t hello2[2048]; // a second ClientHello, the answer to a HelloRetryRequest
+    int hello2_len;
+    int hrr;              // the server's first message was a HelloRetryRequest
+    int alerts_out;       // alert records the engine sent in the clear (TLS 1.2 shows the type of an encrypted one)
     uint32_t ct_in, ct_out; // bytes the engine took and gave
     tls_step_result_t r;
     int ret;
@@ -97,6 +101,26 @@ static void hide_supported_versions(uint8_t *h, int len)
     }
 }
 
+// Looks at the record headers of what the engine sent: a later ClientHello, and alert records
+static void note_records(conn_t *c, const uint8_t *out, int len, int first)
+{
+    for (int p = 0; p + 5 <= len;) {
+        int n = (out[p + 3] << 8) | out[p + 4];
+        const uint8_t *b = out + p + 5;
+        if (p + 5 + n > len) {
+            break;
+        }
+        if (out[p] == 21) {
+            c->alerts_out++;
+        } else if (!first && out[p] == 22 && n > 40 && b[0] == 1 && ((b[1] << 16) | (b[2] << 8) | b[3]) == n - 4 &&
+                   5 + n <= (int)sizeof(c->hello2)) {
+            memcpy(c->hello2, out + p, (size_t)(5 + n));
+            c->hello2_len = 5 + n;
+        }
+        p += 5 + n;
+    }
+}
+
 static void from_server(conn_t *c)
 {
     static const uint8_t close_notify[] = { 21, 3, 3, 0, 2, 1, 0 }, alert[] = { 21, 3, 3, 0, 2, 2, 40 };
@@ -105,6 +129,10 @@ static void from_server(conn_t *c)
     int n = server_get(c->srv, to, room);
     if (n && !c->server_bytes_seen) {
         c->server_bytes_seen = 1;
+        static const uint8_t retry[32] = { // the random that makes a ServerHello a HelloRetryRequest (RFC 8446 4.1.3)
+            0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+            0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C };
+        c->hrr = (n >= 43) && (to[0] == 22) && (to[5] == 2) && !memcmp(to + 11, retry, 32);
         if ((c->peer == PEER_VERSION_0302) || (c->peer == PEER_VERSION_0304)) {
             to[10] = (c->peer == PEER_VERSION_0302) ? 2 : 4; // legacy_version of the ServerHello
         } else if ((c->peer == PEER_CLOSE_NOTIFY) || (c->peer == PEER_ALERT)) {
@@ -131,6 +159,7 @@ static int step(conn_t *c, const uint8_t *pt, int pt_len, uint8_t flags)
     }
     c->ct_out += ct_len;
     if (ct_len) {
+        note_records(c, out, ct_len, !c->hello_len);
         if (!c->hello_len) {
             memcpy(c->hello, out, ct_len);
             c->hello_len = ct_len;
@@ -589,6 +618,8 @@ static void rows_signatures(void)
 typedef struct {
     uint16_t suites[64], groups[16], shares[8], sigalgs[64];
     int n_suites, n_groups, n_shares, n_sigalgs;
+    int share_len[8], n_key_share_ext;
+    uint8_t random[32];
 } hello_t;
 
 static int u16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
@@ -597,6 +628,10 @@ static void parse_hello(const uint8_t *h, int len, hello_t *o)
 {
     memset(o, 0, sizeof(*o));
     CHECK(len > 50 && h[0] == 22 && h[5] == 1, "not a ClientHello");
+    if (len <= 50) {
+        return;
+    }
+    memcpy(o->random, h + 11, 32);
     CHECK(5 + u16(h + 3) == len, "more than the ClientHello in the first flight");
     int p = 5 + 4 + 2 + 32;
     p += 1 + h[p];
@@ -618,7 +653,10 @@ static void parse_hello(const uint8_t *h, int len, hello_t *o)
                 o->sigalgs[o->n_sigalgs++] = (uint16_t)u16(d + 2 + 2 * i);
             }
         } else if (type == 51) {
-            for (int q = 2; q < n && o->n_shares < 8; q += 4 + u16(d + q + 2)) {
+            o->n_key_share_ext++;
+            CHECK(u16(d) == n - 2, "key_share list of %d bytes in an extension of %d", u16(d), n);
+            for (int q = 2; q + 4 <= n && o->n_shares < 8; q += 4 + u16(d + q + 2)) {
+                o->share_len[o->n_shares] = u16(d + q + 2);
                 o->shares[o->n_shares++] = (uint16_t)u16(d + q);
             }
         }
@@ -643,7 +681,20 @@ static void rows_client_hello(void)
         CHECK(n == want && !memcmp(h.suites, all, (size_t)want * 2), "%d suites, first %04X", n, h.suites[0]);
         CHECK(h.n_groups == 3 && h.groups[0] == 29 && h.groups[1] == 23 && h.groups[2] == 24, "%d groups",
               h.n_groups);
-        CHECK(h.n_shares == 1 && h.shares[0] == 29, "%d key shares, first %u", h.n_shares, h.shares[0]);
+        CHECK(h.n_key_share_ext == 1 && h.n_shares == 1 && h.shares[0] == 29 && h.share_len[0] == 32,
+              "%d key_share extensions, %d shares, first %u of %d bytes", h.n_key_share_ext, h.n_shares, h.shares[0],
+              h.share_len[0]);
+        for (int i = 0; !env_has_hybrid() && i < h.n_groups; i++) {
+            // SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024 and the two Kyber drafts
+            uint16_t g = h.groups[i];
+            CHECK(g != 0x11EB && g != 0x11EC && g != 0x11ED && g != 0x6399 && g != 0x639A, "hybrid group %04X", g);
+        }
+        const uint16_t *want_sig;
+        int n_sig = env_sigalgs(&want_sig);
+        if (n_sig && !only13) {
+            CHECK(h.n_sigalgs == n_sig && !memcmp(h.sigalgs, want_sig, (size_t)n_sig * 2), "%d signature algorithms",
+                  h.n_sigalgs);
+        }
         for (int i = 0; i < h.n_sigalgs; i++) {
             CHECK((h.sigalgs[i] >> 8) != 2 && (h.sigalgs[i] >> 8) != 1, "SHA-1 or MD5 offered: %04X", h.sigalgs[i]);
         }
@@ -868,6 +919,69 @@ static void rows_abort_slots_steps(void)
     tls_close_all();
 }
 
+// ---- TLS 1.3: one X25519 share, and what a server that wants another group gets ----
+
+static void rows_retry(void)
+{
+    static const struct { const char *name; int id, len; } group[] = { { "P-256", 23, 65 }, { "P-384", 24, 97 } };
+    // AES-256-GCM-SHA384 changes the transcript hash that the retried handshake is bound to
+    static const struct { const char *name; int id; } suite[] = {
+        { NULL, 0x1303 }, { "TLS_AES_256_GCM_SHA384", 0x1302 } };
+    for (int g = 0; g < 2; g++) {
+        for (int s = 0; s < 2; s++) {
+            for (int rsa = 0; rsa < 2; rsa++) {
+                ROW("HelloRetryRequest to %s, %s leaf, suite %04X", group[g].name, rsa ? "RSA" : "ECDSA", suite[s].id);
+                const cert_t *leaf = rsa ? leaf_rsa : leaf256;
+                server_cfg_t cfg = server_of(V13, leaf);
+                cfg.groups = group[g].name;
+                cfg.suites13 = suite[s].name;
+                conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
+                expect_up(c, V13, suite[s].id, group[g].id, 0, leaf);
+                CHECK(c->hrr, "no HelloRetryRequest from the server");
+                CHECK(server_client_hellos(c->srv) == 2, "%d ClientHellos", server_client_hellos(c->srv));
+                CHECK(c->hello2_len > 0, "no second ClientHello seen");
+                if (c->hello2_len) {
+                    hello_t a, b;
+                    parse_hello(c->hello, c->hello_len, &a);
+                    parse_hello(c->hello2, c->hello2_len, &b);
+                    CHECK(a.n_shares == 1 && a.shares[0] == 29 && a.share_len[0] == 32, "first share");
+                    CHECK(b.n_key_share_ext == 1 && b.n_shares == 1 && b.shares[0] == group[g].id &&
+                          b.share_len[0] == group[g].len, "second hello: %d shares, %u of %d bytes", b.n_shares,
+                          b.shares[0], b.share_len[0]);
+                    CHECK(!memcmp(a.random, b.random, 32), "another random in the second hello");
+                    CHECK(a.n_suites == b.n_suites && !memcmp(a.suites, b.suites, (size_t)a.n_suites * 2), "suites");
+                    CHECK(a.n_groups == b.n_groups && !memcmp(a.groups, b.groups, (size_t)a.n_groups * 2), "groups");
+                }
+                exchange(c);
+            }
+        }
+    }
+}
+
+// A server none of whose groups the client has: its handshake_failure, which the Ultimate answers as
+// "14,TLS ALERT RECEIVED: 40" (doc/uci_tls.md)
+static void rows_no_common_group(void)
+{
+    static const char *group13[] = { "X25519MLKEM768", "SecP256r1MLKEM768", "x448", "ffdhe2048" };
+    for (unsigned i = 0; i < sizeof(group13) / sizeof(group13[0]); i++) {
+        ROW("a TLS 1.3 server with %s only", group13[i]);
+        if (env_has_hybrid() && strstr(group13[i], "MLKEM")) {
+            continue;
+        }
+        server_cfg_t cfg = server_of(V13, leaf256);
+        cfg.groups = group13[i];
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_NONE);
+        CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+    }
+    ROW("a TLS 1.2 server with x448 only");
+    server_cfg_t cfg = server_of(V12, leaf_rsa);
+    cfg.groups = "x448";
+    conn_t *c = custom(&cfg, root_rsa, PEER_NORMAL, 0);
+    expect_failed(c, TLS_FAIL_NONE);
+    CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+}
+
 int main(void)
 {
     env_init();
@@ -887,6 +1001,8 @@ int main(void)
     rows_versions_alerts();
     rows_entropy_mid_handshake();
     rows_abort_slots_steps();
+    rows_retry();
+    rows_no_common_group();
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
