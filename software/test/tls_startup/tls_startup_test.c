@@ -174,6 +174,8 @@ void field_engine_io_write(uint32_t offset, uint32_t value) { (void)offset; (voi
 // ---- the libraries ----------------------------------------------------------------
 static psa_status_t psa_init_result, wiring_result;
 static int enable_fails, register_fails, wolf_init_fails, wolf_refs, make_up_result;
+// the drivers' engines: enabled, and faulted since
+static int mb_enabled, mb_faulted, wolf_registered, wolf_faulted;
 static int (*alt_init)(mbedtls_platform_mutex_t *);
 static void (*alt_destroy)(mbedtls_platform_mutex_t *);
 static int (*alt_lock)(mbedtls_platform_mutex_t *);
@@ -262,6 +264,10 @@ ecc_fe_result_t ecc_psa_driver_enable(field_engine_t *fe, int available)
     if (field_engine_init(fe, available) == FIELD_ENGINE_OK) {
         r = enable_fails ? ECC_FE_ENGINE_ERROR : ECC_FE_OK;
     }
+    mb_enabled = (r == ECC_FE_OK);
+    if (mb_enabled) {
+        mb_faulted = 0;
+    }
     field_engine_unlock();
     ecc_psa_driver_unlock();
     return r;
@@ -289,7 +295,18 @@ int wolf_ecc_register(int available)
     field_engine_lock();
     field_engine_result_t r = field_engine_init(&fe, available);
     field_engine_unlock();
-    return (r != FIELD_ENGINE_OK || register_fails) ? -248 : 0;
+    wolf_registered = !(r != FIELD_ENGINE_OK || register_fails);
+    if (wolf_registered) {
+        wolf_faulted = 0;
+    }
+    return wolf_registered ? 0 : -248;
+}
+int ecc_psa_driver_ready(void) { return mb_enabled && !mb_faulted; }
+int wolf_ecc_usable(void) { return wolf_registered && !wolf_faulted; }
+int wolf_ecc_recover(void)
+{
+    event("wolf_recover");
+    return wolf_ecc_register(1);
 }
 void wolf_ecc_unregister(void) { event("wolf_unregister"); }
 
@@ -530,6 +547,63 @@ static void init_fails_drops_generator(void)
     CHECK(count("psa_crypto_free") == 0); // the library has freed it itself
 }
 
+// H1: after an engine fault the next open tries the engine again, once, and only
+// that: the library is not initialised a second time
+static void fault_mbedtls(void)
+{
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    events[0] = 0;
+    mb_faulted = 1;
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED); // the connection it happened on
+    CHECK(count("driver_enable") == 0);
+    CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK); // the other one is untouched
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(count("driver_enable") == 1 && count("wiring_check") == 1);
+    CHECK(count("psa_crypto_init") == 0 && count("set_alt") == 0 && count("wolf_recover") == 0);
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
+}
+static void fault_wolfssl(void)
+{
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    events[0] = 0;
+    wolf_faulted = 1;
+    CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_FAILED);
+    CHECK(count("wolf_recover") == 0);
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(count("wolf_recover") == 1 && count("wolfSSL_Init") == 0 && count("wolfSSL_Cleanup") == 0);
+    CHECK(wolf_refs == 1);
+    CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK);
+}
+static void fault_stays(void)
+{
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    events[0] = 0;
+    mb_faulted = wolf_faulted = 1;
+    enable_fails = register_fails = 1;
+    for (int i = 0; i < 3; i++) {
+        CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+        CHECK(tls_soft_prepare(WO) == TLS_SOFT_FAILED);
+        CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
+        CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_FAILED);
+    }
+    CHECK(count("driver_enable") == 3 && count("wolf_recover") == 3); // one for each open
+    CHECK(wolf_refs == 1 && count("wolfSSL_Cleanup") == 0);
+    enable_fails = register_fails = 0;
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+}
+static void fault_dead_trng(void)
+{
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    events[0] = 0;
+    mb_faulted = 1;
+    trng_kind = TRNG_BROKEN;
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
+    CHECK(count("driver_enable") == 0);
+}
+
 static void times(void)
 {
     time_t t = 5;
@@ -555,7 +629,8 @@ int main(int argc, char **argv)
         CASE(order_mbedtls), CASE(order_wolfssl), CASE(both_libraries), CASE(not_built), CASE(no_engine_build),
         CASE(no_trng), CASE(dead_at_boot), CASE(silent_at_boot), CASE(silent_then_good), CASE(dies_later),
         CASE(make_up_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
-        CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(locks), CASE(times), CASE(stack),
+        CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(fault_mbedtls), CASE(fault_wolfssl),
+        CASE(fault_stays), CASE(fault_dead_trng), CASE(locks), CASE(times), CASE(stack),
     };
     if (argc == 3 && !strcmp(argv[1], "oom")) {
         oom_at = atoi(argv[2]);

@@ -32,4 +32,6 @@ static void unwind(void)
     (void)wolfSSL_Cleanup(); // wolfSSL_Init() counts
 }
 
-const tls_soft_library_t tls_soft_wolfssl = { locks, init, engine_enable, NULL, unwind, NULL };
+const tls_soft_library_t tls_soft_wolfssl = {
+    locks, init, engine_enable, NULL, unwind, NULL, wolf_ecc_usable, wolf_ecc_recover
+};

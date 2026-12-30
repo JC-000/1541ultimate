@@ -59,6 +59,13 @@ static void before_handshake(void)
     (void)trng_mbedtls_make_up_second_source(reseed);
 }
 
+// As at the start: the enable runs the known answer test
+static int recover(void)
+{
+    return (engine_enable(1) == 0 && wiring_check() == 0) ? 0 : -1;
+}
+
 const tls_soft_library_t tls_soft_mbedtls = {
-    tls_platform_mbedtls_locks, init, engine_enable, wiring_check, NULL, before_handshake
+    tls_platform_mbedtls_locks, init, engine_enable, wiring_check, NULL, before_handshake,
+    ecc_psa_driver_ready, recover
 };

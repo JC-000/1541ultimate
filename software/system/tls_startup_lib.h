@@ -26,6 +26,10 @@ typedef struct {
     void (*unwind)(void);
     // NULL, or what to do before each handshake
     void (*before_handshake)(void);
+    // Non zero while the library's driver has a working engine
+    int (*usable)(void);
+    // After a fault of the engine: tests it again and takes it back. 0 on success.
+    int (*recover)(void);
 } tls_soft_library_t;
 
 extern const tls_soft_library_t tls_soft_mbedtls;

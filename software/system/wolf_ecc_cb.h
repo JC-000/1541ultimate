@@ -65,6 +65,10 @@ int wolf_ecc_register(int available);
 int wolf_ecc_recover(void);
 void wolf_ecc_unregister(void);
 
+// Non zero while the device is registered and its engine has had no fault since its
+// known answer test. No engine access.
+int wolf_ecc_usable(void);
+
 // Device id, TLS 1.3 cipher suite order (ChaCha20 first), groups and verify
 // callback of a context. The callback passes over one kind of certificate only: an
 // expired or badly signed CA certificate in the server's chain whose name and key

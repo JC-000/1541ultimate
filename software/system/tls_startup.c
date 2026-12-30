@@ -4,7 +4,9 @@
  * See tls_startup.h. The order: locks, the TRNG and the engine of this FPGA, a read
  * of the TRNG, the library, the engine's known answer test, the wiring check. A
  * library is ready only when all of it passed; until then every step is done again
- * at the next open, and each is harmless to repeat.
+ * at the next open, and each is harmless to repeat. A fault of the engine afterwards
+ * makes the library not ready again: the next open has its driver test the engine
+ * once more, one attempt for each open.
  *
  * Nothing here touches the engine's addresses: engine_detect_start() never does,
  * and engine_enable() is called only after it said yes.
@@ -93,6 +95,9 @@ tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
             l->before_handshake();
         }
         printf("TLS: ready, %u bytes of stack were never used\n", tls_soft_stack_free());
+    } else if (!l->usable() && l->recover() != 0) {
+        printf("TLS: the engine is still faulty\n");
+        return TLS_SOFT_FAILED;
     }
     return TLS_SOFT_OK;
 }
@@ -100,7 +105,7 @@ tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
 tls_soft_result_t tls_soft_before_handshake(tls_soft_lib_t lib)
 {
     const tls_soft_library_t *l = library(lib);
-    if (!l || !ready[lib]) {
+    if (!l || !ready[lib] || !l->usable()) {
         return TLS_SOFT_FAILED;
     }
     if (!trng_delivers()) {

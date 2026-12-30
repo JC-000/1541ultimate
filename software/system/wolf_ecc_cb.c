@@ -26,6 +26,7 @@
 static field_engine_t engine;
 static wolf_ecc_stats_t stats;
 static int registering;   // wolf_ecc_register() has been called
+static int registered;    // and the device is registered
 static int engine_there;  // its argument
 
 // An operation this device took and did not complete. The first one is kept
@@ -407,6 +408,7 @@ int wolf_ecc_register(int available)
         return WC_HW_E;
     }
     int ret = wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, wolf_ecc_cb, NULL);
+    registered = (ret == 0);
 #ifdef WOLF_CRYPTO_CB_FIND
     if (ret == 0) {
         wc_CryptoCb_SetDeviceFindCb(find_device);
@@ -420,8 +422,14 @@ int wolf_ecc_recover(void)
     return registering ? wolf_ecc_register(engine_there) : BAD_STATE_E;
 }
 
+int wolf_ecc_usable(void)
+{
+    return registered && engine.available && engine.tested && !engine.fault;
+}
+
 void wolf_ecc_unregister(void)
 {
+    registered = 0;
 #ifdef WOLF_CRYPTO_CB_FIND
     wc_CryptoCb_SetDeviceFindCb(NULL);
 #endif
