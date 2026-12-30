@@ -16,8 +16,8 @@
  * below 3 or longer than 32 bits. This holds for the keys of the leaf, of the
  * intermediates and of the trust anchors.
  *
- * All calls, wolfSSL's included, are made by one task. field_engine_lock() is
- * still empty.
+ * All calls, wolfSSL's included, are made by one task. field_engine_lock() is a
+ * mutex in a firmware with TLS in software (tls_platform.c) and empty elsewhere.
  */
 #ifndef WOLF_ECC_CB_H
 #define WOLF_ECC_CB_H
