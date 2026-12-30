@@ -63,6 +63,18 @@ static bool cancelled(const wifi_tls_cancel_t *cancel)
     return cancel && cancel->cancelled && cancel->cancelled(cancel->context);
 }
 
+// The worker's priority is above the menu's, the user interface's and the SD card's (0), and a handshake computes for
+// seconds. While the library works it runs at theirs, so they share the processor with it instead of standing still; the
+// UCI Server task, which lowers itself to this worker's priority for a command, then has nothing of this to share with.
+// The locks taken underneath are FreeRTOS mutexes, which pass a waiter's priority on.
+class AtIdlePriority
+{
+    UBaseType_t was;
+public:
+    AtIdlePriority() : was(uxTaskPriorityGet(NULL)) { vTaskPrioritySet(NULL, tskIDLE_PRIORITY); }
+    ~AtIdlePriority() { vTaskPrioritySet(NULL, was); }
+};
+
 static void note_call(TickType_t start)
 {
     uint32_t ms = (uint32_t)(xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
@@ -93,6 +105,7 @@ static uint32_t local_generation(void)
 static int local_open(const wifi_tls_open_t *open, uint32_t timeout_ms, const wifi_tls_cancel_t *cancel, int *esp_err,
                       uint8_t *reason)
 {
+    AtIdlePriority low;
     int refused = tls_soft_open_gate(TLS_LOCAL_LIB, cancel, esp_err, reason);
     if (refused) {
         return refused;
@@ -163,8 +176,12 @@ static int local_step(uint8_t slot, uint16_t tag, wifi_tls_step_t *step, uint32_
     uint16_t ct_len = 0;
     uint16_t pt_len = 0;
     TickType_t start = xTaskGetTickCount();
-    int err = tls_step(slot, tag, step->flags, step->ct_in, step->ct_in_len, step->pt_in, step->pt_in_len, resp->data,
+    int err;
+    {
+        AtIdlePriority low;
+        err = tls_step(slot, tag, step->flags, step->ct_in, step->ct_in_len, step->pt_in, step->pt_in_len, resp->data,
                        &ct_len, &pt_len, &result);
+    }
     note_call(start);
     // A failure with no other cause, and the TRNG is gone: that is the cause
     if ((result.state == TLS_STATE_FAILED) && (result.fail_reason == TLS_FAIL_NONE) &&
@@ -248,6 +265,7 @@ static int local_close_all(int *esp_err, uint32_t timeout_ms)
 static int local_set_ca(const uint8_t *der, uint16_t der_len, uint16_t ca_tag, int *esp_err, uint8_t *reject,
                         uint32_t timeout_ms, const wifi_tls_cancel_t *cancel)
 {
+    AtIdlePriority low;
     int refused = tls_soft_ca_gate(TLS_LOCAL_LIB, cancel, esp_err, reject);
     if (refused) {
         return refused;

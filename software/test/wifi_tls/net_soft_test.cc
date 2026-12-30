@@ -33,6 +33,11 @@ int tls_sessions_open(void);
 
 extern NetworkTarget net;
 
+// The worker's priority, as tls_local.cc leaves it
+static UBaseType_t priority = PRIO_NETSERVICE, highest_verifying, highest_locking;
+extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t) { return priority; }
+extern "C" void vTaskPrioritySet(TaskHandle_t, UBaseType_t next) { priority = next; }
+
 // The double on the PSA verify entry: run_soft.sh compiles tls_verify_guard.c with psa_verify_hash renamed to this, so it
 // sees exactly the verifications that are computed
 static struct { int total, rsa4096, p521, other; uint32_t cost; } verified;
@@ -45,6 +50,7 @@ extern "C" psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algor
     size_t bits = psa_get_key_bits(&a);
     bool ecc = PSA_KEY_TYPE_IS_ECC(psa_get_key_type(&a));
     verified.total++;
+    highest_verifying = priority > highest_verifying ? priority : highest_verifying;
     verified.p521 += ecc && bits == 521;
     verified.rsa4096 += !ecc && bits == 4096;
     verified.cost += ecc ? (bits == 256 ? 50 : bits == 384 ? 100 : 11000)
@@ -116,6 +122,7 @@ long xSemaphoreTake(void *mutex, uint32_t)
 {
     (*(int *)mutex)++;
     locks_held++;
+    highest_locking = priority > highest_locking ? priority : highest_locking;
     if (in_engine_hook) {
         void (*hook)(void) = in_engine_hook;
         in_engine_hook = NULL;
@@ -1145,6 +1152,26 @@ static void test_verify_bounds(void)
           honest.computed, honest.r.status.c_str());
 }
 
+// Whatever the engine computes, it does at the priority of the menu, so that the menu goes on (review D, M1); the UCI
+// Server task is above both and is not touched
+static void test_priority(void)
+{
+    warm_up();
+    fresh(2);
+    highest_verifying = highest_locking = tskIDLE_PRIORITY;
+    int h = handle(open_tls());
+    check(h >= 0 && highest_verifying == tskIDLE_PRIORITY && highest_locking == tskIDLE_PRIORITY,
+          "OPEN computes at the idle priority (verify at %lu, engine at %lu)", highest_verifying, highest_locking);
+    check(priority == PRIO_NETSERVICE, "... and leaves the worker's priority as it was (%lu)", priority);
+    write_cmd(h, "x");
+    check(priority == PRIO_NETSERVICE, "after a WRITE too");
+    close_cmd(h);
+    fresh(2);
+    highest_verifying = highest_locking = tskIDLE_PRIORITY;
+    check(upload(der_of(ca)).status == "00,OK" && highest_locking == tskIDLE_PRIORITY && priority == PRIO_NETSERVICE,
+          "$22 the same (%lu, %lu)", highest_locking, priority);
+}
+
 // ecdsa_secp521r1_sha512 (0603) is not offered
 static void test_signature_algorithms(void)
 {
@@ -1177,6 +1204,7 @@ int main(void)
     test_entropy_counts();
     test_verify_bounds();
     test_signature_algorithms();
+    test_priority();
     printf("netsoft: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

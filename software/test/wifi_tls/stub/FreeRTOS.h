@@ -22,6 +22,7 @@ size_t xPortGetFreeHeapSize(void); // net_soft_test.cc
 #define portMAX_DELAY 0xffffffffUL
 #define configMINIMAL_STACK_SIZE 512
 #define PRIO_NETSERVICE 1
+#define tskIDLE_PRIORITY ((UBaseType_t)0U)
 #define portENTER_CRITICAL() do { } while (0)
 #define portEXIT_CRITICAL() do { } while (0)
 #endif
