@@ -1260,7 +1260,7 @@ static void rows_record_sizes(void)
         { V12, 0xC02B, 24, "ECDHE-ECDSA-AES128-GCM-SHA256" }, // 8 bytes of explicit nonce, 16 of tag
         { V13, 0x1303, 17, "TLS_CHACHA20_POLY1305_SHA256" },  // 16 of tag, 1 of content type
     };
-    static const int size[] = { 4096, 4097, 16384 };
+    static const int size[] = { 4096, 4097, 4113, 16384 }; // 4113: the first size a shrunk buffer cannot take
     for (unsigned s = 0; s < sizeof(suite) / sizeof(suite[0]); s++) {
         for (unsigned z = 0; z < sizeof(size) / sizeof(size[0]); z++) {
             int n = size[z];
