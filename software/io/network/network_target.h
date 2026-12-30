@@ -84,6 +84,8 @@
 // command_if_pkg.vhd), so the longest command it reports is one byte less.
 #define NET_SEND_TO_MAX    (CMD_MAX_COMMAND_LEN - 1 - NET_SEND_TO_HEADER)
 
+// GET_RANDOM's bytes come from the FPGA's TRNG, on products built with it, and from the WiFi
+// module's generator; see doc/uci_network_target_random.md.
 // The most random bytes GET_RANDOM returns at once, which is what the WiFi
 // module hands out per request (RANDOM_MAX_BYTES in software/wifi/common/rpc_shared.h;
 // network_target.cc and wifi_random.cc assert the three agree).

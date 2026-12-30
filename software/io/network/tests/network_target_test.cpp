@@ -7,6 +7,9 @@
 #include "network_target.h"
 #include "socket_slices.h"
 #include "wifi_random.h"
+#if NET_RANDOM_TRNG
+#include "trng.h"
+#endif
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -760,15 +763,182 @@ static void test_zero_write(void)
 // command lengths are taken. wifi_random.cc is the real one; the module's answer is stubbed. -------
 static int module_result;
 static int asked;
+static const uint8_t *asked_buf; // where the module was last told to put its bytes
 
 int wifi_get_random(uint8_t *buf, uint16_t len)
 {
     asked++;
+    asked_buf = buf;
     if (module_result == 0) {
         memset(buf, 0x5A, len);
     }
     return module_result;
 }
+
+#if NET_RANDOM_TRNG
+// The 'seed' CSR, which the real trng.c reads. ABSENT is a core without a TRNG: the CSR reads zero.
+enum { TRNG_ABSENT, TRNG_GOOD, TRNG_DEAD_NOW };
+static int trng_mode = TRNG_ABSENT;
+static int trng_words_left = -1; // words given before the TRNG fails; -1: no limit
+static bool trng_fails_quiet;    // after those words: reads of zero instead of DEAD
+static int trng_start_zeros;     // reads of zero first, as during the start-up test
+static int trng_reads;
+static uint16_t trng_next;
+
+extern "C" uint32_t trng_read_seed(void)
+{
+    trng_reads++;
+    if (trng_mode == TRNG_ABSENT) {
+        return 0;
+    }
+    if (trng_start_zeros > 0) {
+        trng_start_zeros--;
+        return 0;
+    }
+    if (trng_mode == TRNG_DEAD_NOW || trng_words_left == 0) {
+        return trng_fails_quiet ? 0 : (uint32_t)TRNG_DEAD << 30;
+    }
+    if (trng_words_left > 0) {
+        trng_words_left--;
+    }
+    trng_next += 0x0307;
+    return ((uint32_t)TRNG_ES16 << 30) | trng_next;
+}
+
+// The bytes a request of len gets from a stub TRNG that starts at zero, each XORed with mix
+static bool is_trng_bytes(const uint8_t *data, int len, uint8_t mix)
+{
+    uint16_t word = 0;
+    for (int i = 0; i < len; i++) {
+        if (!(i & 1)) word += 0x0307;
+        uint8_t expected = (uint8_t)((i & 1) ? (word >> 8) : word) ^ mix;
+        if (data[i] != expected) return false;
+    }
+    return true;
+}
+
+// Status strings go through a register that counts to 255
+static bool status_fits(const Message *status)
+{
+    return status->length > 0 && status->length <= 255 && status->length == (int)strlen((const char *)status->message);
+}
+
+// Whether the FPGA has a TRNG is decided once per run of the program, so each state of the TRNG
+// is a case of its own, run in its own process. "random" is the FPGA without one.
+
+static void check_refused(const char *name)
+{
+    Message *reply, *status;
+    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
+    asked = 0;
+    CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
+          "trng %s: 87", name);
+    CHECK(reply->length == 0, "trng %s: no bytes", name);
+    CHECK(asked == 0, "trng %s: module not asked", name);
+}
+
+static void test_get_random_no_trng_remembered(void)
+{
+    Message *reply, *status;
+    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
+    module_result = 0;
+    run(sixteen, 4, &reply, &status);
+    trng_reads = 0;
+    CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "00,OK") && reply->length == 16,
+          "no trng: the module's bytes");
+    CHECK(trng_reads == 0, "no trng: searched for once, %d more reads of the CSR", trng_reads);
+}
+
+// Dead from boot: zero during the first health tests, DEAD from then on, never a word
+static void test_get_random_trng_dead(void)
+{
+    trng_mode = TRNG_DEAD_NOW;
+    trng_start_zeros = 8 * TRNG_CLOCKS_PER_WORD / 4;
+    module_result = 0;
+    check_refused("dead from boot");
+    check_refused("dead from boot, asked again");
+}
+
+// A few words and then nothing but zero, before any request was served
+static void test_get_random_trng_quiet(void)
+{
+    trng_mode = TRNG_GOOD;
+    trng_words_left = 5;
+    trng_fails_quiet = true;
+    module_result = 0;
+    check_refused("quiet after a few words");
+    check_refused("quiet after a few words, asked again");
+}
+
+// --- GET_RANDOM on an FPGA with a TRNG that works, and then fails. ---------------------------------
+static void test_get_random_trng(void)
+{
+    Message *reply, *status;
+    const int lengths[] = { 1, 2, 17, 255, 256, NET_MAX_RANDOM };
+    const struct { int result; uint8_t mix; const char *name; } module[] = {
+        { 0,                     0x5A, "module answers" },
+        { WIFI_RANDOM_NO_MODULE, 0,    "no module" },
+        { WIFI_RANDOM_BUSY,      0,    "module silent or busy" },
+        { WIFI_RANDOM_REFUSED,   0,    "module refuses" },
+        { WIFI_RANDOM_INVALID,   0,    "module answers nonsense" },
+        { WIFI_RANDOM_FOREIGN,   0,    "module answers another request" },
+    };
+
+    // The first request, with the TRNG still in its start-up test
+    const uint8_t first[] = { 3, 0x20, 16, 0 };
+    trng_mode = TRNG_GOOD;
+    trng_start_zeros = 2 * TRNG_CLOCKS_PER_WORD / 4;
+    module_result = WIFI_RANDOM_NO_MODULE;
+    CHECK(run(first, 4, &reply, &status) && status_is(status, "00,OK") && reply->length == 16,
+          "trng, first request during the start-up test: 00,OK");
+
+    for (unsigned m = 0; m < sizeof(module) / sizeof(module[0]); m++) {
+        for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+            const int len = lengths[l];
+            const uint8_t cmd[] = { 3, 0x20, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8) };
+            trng_mode = TRNG_GOOD;
+            trng_words_left = -1;
+            trng_next = 0;
+            module_result = module[m].result;
+            asked = 0;
+            CHECK(run(cmd, 4, &reply, &status) && status_is(status, "00,OK") && status_fits(status),
+                  "trng, %s, %d bytes: 00,OK", module[m].name, len);
+            CHECK(reply->length == len && reply->last_part && is_trng_bytes(reply->message, len, module[m].mix),
+                  "trng, %s, %d bytes: the TRNG's bytes%s", module[m].name, len, module[m].mix ? " XOR the module's" : " alone");
+            CHECK(asked == 1, "trng, %s: module asked once, was %d", module[m].name, asked);
+            if (module_result == 0) {
+                int left = 0;
+                for (int i = 0; i < len; i++) left += (asked_buf[i] != 0);
+                CHECK(left == 0, "trng, %d bytes: the module's bytes are wiped, %d left", len, left);
+            }
+        }
+    }
+
+    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
+    const uint8_t over[] = { 3, 0x20, (uint8_t)((NET_MAX_RANDOM + 1) & 0xFF), (uint8_t)((NET_MAX_RANDOM + 1) >> 8) };
+    module_result = 0;
+    asked = 0;
+    run(over, 4, &reply, &status);
+    CHECK(status_is(status, "82,PARAMETER(S) OUT OF RANGE") && asked == 0, "trng: 513 bytes is still 82");
+
+    // A broken TRNG refuses, although the module would answer
+    const struct { int mode; int words; const char *name; } broken[] = {
+        { TRNG_DEAD_NOW, -1, "dead" },
+        { TRNG_GOOD,      3, "dies during the request" },
+        { TRNG_ABSENT,   -1, "stops answering after it has worked" },
+    };
+    for (unsigned i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
+        trng_mode = broken[i].mode;
+        trng_words_left = broken[i].words;
+        asked = 0;
+        CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
+              "trng %s: 87", broken[i].name);
+        CHECK(reply->length == 0, "trng %s: no bytes", broken[i].name);
+        CHECK(asked == 0, "trng %s: module not asked", broken[i].name);
+    }
+    trng_mode = TRNG_ABSENT;
+}
+#endif
 
 static void test_get_random(void)
 {
@@ -1272,7 +1442,18 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "nomem")) test_write_nomem();
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
-    if (!only || !strcmp(only, "random")) test_get_random();
+    if (!only || !strcmp(only, "random")) {
+        test_get_random();
+#if NET_RANDOM_TRNG
+        test_get_random_no_trng_remembered();
+#endif
+    }
+#if NET_RANDOM_TRNG
+    // By name only: see test_get_random_trng
+    if (only && !strcmp(only, "random-trng")) test_get_random_trng();
+    if (only && !strcmp(only, "random-trng-dead")) test_get_random_trng_dead();
+    if (only && !strcmp(only, "random-trng-quiet")) test_get_random_trng_quiet();
+#endif
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
     if (!only || !strcmp(only, "udp-local-flags")) test_udp_local_flags_follow_sockets();

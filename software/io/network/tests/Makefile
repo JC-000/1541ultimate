@@ -25,7 +25,15 @@ NETWORK_TARGET_SAN := -fsanitize=address,undefined
 NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/network_interface.h -Itarget3_host -I../../command_interface/tests/host_uci \
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
 	-DU64=1 -I../../wifi -I../../../wifi/raw_u64/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
-	-I../../../lwip/src/include $(NETWORK_TARGET_SAN)
+	-I../../../lwip/src/include -I../../../system $(NETWORK_TARGET_SAN)
+# The cases with a TRNG: whether there is one is decided once, so each needs its own process.
+NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet
+# What the products with a TRNG add; the "random" case is also built without it, as for the others.
+NETWORK_TARGET_TRNG := -DNET_RANDOM_TRNG=1 ../../../system/trng.c
+NETWORK_TARGET_NOTRNG_TEST := $(OUTPUT_DIR)/networkTargetTestNoTrng
+NETWORK_TARGET_BUILD = $(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) ../network_target_tls.cc ../../wifi/wifi_random.cc -lpthread \
+	-Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
+	-Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy
 SYS_ARCH_TEST := $(OUTPUT_DIR)/sysArchTest
@@ -532,10 +540,11 @@ ftp-list:
 # Target 3 on its worker task, against loopback peers.
 network-target:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) ../network_target_tls.cc ../../wifi/wifi_random.cc -lpthread -o $(NETWORK_TARGET_TEST) \
-	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
-	    -Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
+	$(NETWORK_TARGET_BUILD) $(NETWORK_TARGET_TRNG) -o $(NETWORK_TARGET_TEST)
 	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)
+	$(if $(NETWORK_TARGET_CASE),,for c in $(NETWORK_TARGET_TRNG_CASES); do env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $$c || exit 1; done)
+	$(if $(NETWORK_TARGET_CASE),,$(NETWORK_TARGET_BUILD) -o $(NETWORK_TARGET_NOTRNG_TEST))
+	$(if $(NETWORK_TARGET_CASE),,env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_NOTRNG_TEST) random)
 
 clean:
 	rm -rf $(OUTPUT_DIR)
