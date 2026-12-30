@@ -2992,8 +2992,12 @@ static void rows_renewed(void)
             UP("the old root sent, the new one trusted", neu, SENT(under_inter, inter, nwo, old));
             UP("the new root sent and trusted", neu, SENT(under_inter, inter, neu, nwo));
         }
+        // A certificate of the root's name that no path needs: the server's was signed by the root itself, and says so
+        // by its key identifier. That the root is not sent must not make the other one look like the signer
+        cert_t *nwo_old = org(cn, key, slot + 1, old, -9 * DAY, -DAY);
+        UP("a leaf of the old root, an expired new-with-old beside", old, SENT(under_old, nwo_old));
+        UP("leaf, intermediate, an expired new-with-old, the new root trusted", neu, SENT(under_inter, inter, nwo_old));
 #undef UP
-        (void)under_old;
     }
 }
 

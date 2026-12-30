@@ -787,11 +787,13 @@ static int same_certificate(const WOLFSSL_BUFFER_INFO *a, const WOLFSSL_BUFFER_I
 }
 
 // Whether i can be the issuer of child, by name and, where child says which key
-// signed it and i says which it has, by that
-static int names_as_issuer(const node_t *child, const node_t *i, int by_key)
+// signed it and i says which it has, by that. The library takes no issuer whose
+// key identifier is another, so such a certificate is on no path, whether or not
+// the one that signed was sent (a trusted root need not be)
+static int names_as_issuer(const node_t *child, const node_t *i)
 {
     return XMEMCMP(child->issuer, i->subject, KEYID_SIZE) == 0 &&
-           (!by_key || !i->has_skid || XMEMCMP(child->akid, i->skid, KEYID_SIZE) == 0);
+           (!child->has_akid || !i->has_skid || XMEMCMP(child->akid, i->skid, KEYID_SIZE) == 0);
 }
 
 // Marks the certificates that are on a way up from the server's own (certs[0]).
@@ -806,21 +808,15 @@ static void mark_path(const WOLFSSL_BUFFER_INFO *certs, int count, node_t *nodes
     nodes[0].kept = 1;
     for (int q = 0; q < n; q++) {
         const node_t *child = &nodes[queue[q]];
-        int by_key = 0;
         int usable = 0;
 
-        for (int i = 1; i < count && child->has_akid; i++) {
-            if (i != queue[q] && nodes[i].has_skid && names_as_issuer(child, &nodes[i], 1)) {
-                by_key = 1;
-            }
-        }
         // A certificate that issued its own name (a root, a renewed key) is one of its issuers
         for (int i = 1; i < count; i++) {
-            usable |= nodes[i].usable && names_as_issuer(child, &nodes[i], by_key && i != queue[q]);
+            usable |= nodes[i].usable && names_as_issuer(child, &nodes[i]);
         }
         for (int i = 1; i < count; i++) {
             int again = 0;
-            if (nodes[i].kept || !names_as_issuer(child, &nodes[i], by_key) || (usable && !nodes[i].usable)) {
+            if (nodes[i].kept || !names_as_issuer(child, &nodes[i]) || (usable && !nodes[i].usable)) {
                 continue;
             }
             for (int k = 0; k < n; k++) {
@@ -875,12 +871,12 @@ static int note_limit(const unsigned char *der, long size)
 static int too_deep(const node_t *nodes, int count, int at, unsigned on, int below)
 {
     for (int i = 0; i < n_limits; i++) {
-        if (below > limits[i].path_length && names_as_issuer(&nodes[at], &limits[i], 0)) {
+        if (below > limits[i].path_length && names_as_issuer(&nodes[at], &limits[i])) {
             return 1;
         }
     }
     for (int i = 1; i < count; i++) {
-        if (!(on & (1u << i)) && names_as_issuer(&nodes[at], &nodes[i], 0) &&
+        if (!(on & (1u << i)) && names_as_issuer(&nodes[at], &nodes[i]) &&
             ((nodes[i].has_path_length && below > nodes[i].path_length) ||
              too_deep(nodes, count, i, on | (1u << i), below + !self_issued(&nodes[i])))) {
             return 1;
