@@ -20,7 +20,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sntp_time.h"
-#include "wifi_tls.h"
+#include "tls_backend.h"
 #endif
 
 extern Message c_status_invalid_params;
@@ -295,6 +295,29 @@ TlsSocket *NetworkTarget :: tls_find(int socketnr)
     return NULL;
 }
 
+// The one selection point: $21 and $24 (tls_prepare), the start of a $22 upload, and $23 $FF, which has to say what
+// the next OPEN would get. One back end serves the whole table, because the generation, the CA, the STATS cache and
+// the unconfirmed slots are kept once: the wanted one takes over only while no entry is in use. Until then the
+// request stands, since the policy is asked again each time. What the old one held is dropped with a CLOSE_ALL.
+void NetworkTarget :: tls_backend_select(void)
+{
+    const tls_backend_t *wanted = tls_backend_wanted();
+    if ((wanted == tls_be) || tls_in_use(false)) {
+        return;
+    }
+    if (tls_be->available()) {
+        int esp_err;
+        tls_be->close_all(&esp_err, TLS_CLOSE_ALL_RPC_MS); // if lost, the next OPEN of each slot frees it
+    }
+    tls_be = wanted;
+    memset(tls_unconfirmed, 0, sizeof(tls_unconfirmed));
+    info_valid = false;
+    ca_state = CA_EMPTY;
+    tls_new_ca_tag();
+    tls_generation_known = false;
+    tls_check_generation(); // notes the new one now, so that a restart before the next command is seen
+}
+
 // A free entry, not yet in use; the slot on the module is its index. A slot whose CLOSE was sent without an answer
 // goes first: the OPEN into it frees whatever the module still holds there (tls_open, tls_engine.c), where a session
 // in a slot that is never chosen again would stay.
@@ -342,10 +365,10 @@ void NetworkTarget :: tls_new_ca_tag(void)
 // A module restart ends every session it held, and its CA.
 void NetworkTarget :: tls_check_generation(void)
 {
-    if (!wifi_tls_module_available()) {
+    if (!tls_be->available()) {
         return;
     }
-    uint32_t now = wifi_tls_generation();
+    uint32_t now = tls_be->generation();
     if (!tls_generation_known) {
         tls_generation_known = true;
         tls_generation = now;
@@ -426,7 +449,7 @@ void NetworkTarget :: tls_cleanup_close(TlsSocket *e)
     if (!e->module_live || reset_only()) {
         return;
     }
-    if (wifi_tls_close_send(e->slot, e->tag) == 0) {
+    if (tls_be->close_send(e->slot, e->tag) == 0) {
         e->module_live = false;
     }
     tls_unconfirmed[e->slot] = true;
@@ -447,7 +470,7 @@ void NetworkTarget :: tls_close_entry(TlsSocket *e, bool send_notify)
         // by then, so the module acts on it (and the session is the module's to free); only the close_notify that was
         // not received is not sent to the peer, and the socket is closed as on the abort path. What the C64 sees: the
         // CLOSE_SOCKET, the READ that ends the stream and $25 return at once, with the handle gone.
-        int result = wifi_tls_close(e->slot, e->tag, tls_ct_out, sizeof(tls_ct_out), &notify_len, &esp_err,
+        int result = tls_be->close(e->slot, e->tag, tls_ct_out, sizeof(tls_ct_out), &notify_len, &esp_err,
                                     TLS_STEP_RPC_MS, &cancel);
         if ((result == 0) && send_notify && notify_len) {
             tls_send_all(e->socketnr, tls_ct_out, notify_len, tick_after(TLS_NOTIFY_SEND_MS));
@@ -467,7 +490,7 @@ int NetworkTarget :: tls_run_step(TlsSocket *e, void *step, uint32_t deadline, b
     wifi_tls_cancel_t cancel = tls_cancel_of(&context);
     int result;
     for (int i = 0; ; i++) {
-        result = wifi_tls_step(e->slot, e->tag, (wifi_tls_step_t *)step, TLS_STEP_RPC_MS, &cancel);
+        result = tls_be->step(e->slot, e->tag, (wifi_tls_step_t *)step, TLS_STEP_RPC_MS, &cancel);
         if ((result != WIFI_TLS_UNSENT) || (i == TLS_UNSENT_RETRIES) || tls_cancelled(&context)) {
             break;
         }
@@ -643,7 +666,8 @@ Message *NetworkTarget :: tls_prepare(TlsSocket *e, uint8_t trust, uint8_t flags
                                       const char *name, int name_len, uint32_t total, bool *keep)
 {
     *keep = true;
-    if (!wifi_tls_module_available()) {
+    tls_backend_select();
+    if (!tls_be->available()) {
         return &c_status_tls_not_available;
     }
     if (!e) {
@@ -677,7 +701,7 @@ Message *NetworkTarget :: tls_prepare(TlsSocket *e, uint8_t trust, uint8_t flags
     uint8_t reason;
     int result;
     for (int i = 0; ; i++) {
-        result = wifi_tls_open(&open, TLS_OPEN_RPC_MS, &cancel, &esp_err, &reason);
+        result = tls_be->open(&open, TLS_OPEN_RPC_MS, &cancel, &esp_err, &reason);
         if ((result != WIFI_TLS_UNSENT) || (i == TLS_UNSENT_RETRIES) || tls_cancelled(&context)) {
             break;
         }
@@ -861,7 +885,7 @@ Message *NetworkTarget :: tls_handshake(TlsSocket *e, uint32_t total)
     wifi_tls_cancel_t cancel = tls_cancel_of(&context);
     wifi_tls_stats_t stats;
     int esp_err;
-    int result = wifi_tls_stats(e->slot, e->tag, &stats, &esp_err, TLS_STATS_RPC_MS, &cancel);
+    int result = tls_be->stats(e->slot, e->tag, &stats, &esp_err, TLS_STATS_RPC_MS, &cancel);
     if ((result != 0) || (stats.group == 0)) {
         if (!reset_now() && reached(deadline)) {
             return &c_status_tls_hs_timeout;
@@ -1105,6 +1129,7 @@ void NetworkTarget :: trust_ca(Message *command, Message **reply, Message **stat
     uint16_t total = uint16_t(m[4]) | (uint16_t(m[5]) << 8);
     int chunk = command->length - 6;
     if (offset == 0) {
+        tls_backend_select(); // the upload then stays with it: a CA belongs to one back end
         if (total == 0) {
             if (chunk) {
                 *status = &c_status_invalid_params;
@@ -1151,7 +1176,7 @@ void NetworkTarget :: trust_ca(Message *command, Message **reply, Message **stat
 
     // The final chunk.
     ca_state = CA_EMPTY;
-    if (!wifi_tls_module_available()) {
+    if (!tls_be->available()) {
         *status = &c_status_tls_not_available;
         return;
     }
@@ -1161,7 +1186,7 @@ void NetworkTarget :: trust_ca(Message *command, Message **reply, Message **stat
     uint8_t reject;
     int result;
     for (int i = 0; ; i++) {
-        result = wifi_tls_set_ca(ca_buf, ca_len, ca_tag, &esp_err, &reject, TLS_OPEN_RPC_MS, &cancel);
+        result = tls_be->set_ca(ca_buf, ca_len, ca_tag, &esp_err, &reject, TLS_OPEN_RPC_MS, &cancel);
         if ((result != WIFI_TLS_UNSENT) || (i == TLS_UNSENT_RETRIES) || reset_now()) {
             break;
         }
@@ -1202,6 +1227,7 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
     uint8_t *m = data_message.message;
     uint8_t handle = command->message[2];
     if (handle == 0xFF) {
+        tls_backend_select();
         memset(m, 0, 16);
         m[0] = 1;
         m[1] = NET_MAX_TLS;
@@ -1213,13 +1239,13 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
         if (now >= TLS_EARLIEST_TIME) {
             ready |= 0x04;
         }
-        if (wifi_tls_module_available()) {
+        if (tls_be->available()) {
             uint16_t major, minor;
-            wifi_tls_module_version(&major, &minor);
+            tls_be->version(&major, &minor);
             m[6] = (uint8_t)major;
             m[7] = (uint8_t)minor;
             m[8] = (uint8_t)(minor >> 8);
-            uint32_t generation = wifi_tls_generation();
+            uint32_t generation = tls_be->generation();
             if (info_valid && (info_generation != generation)) {
                 info_valid = false; // the module restarted
             }
@@ -1227,7 +1253,7 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
             wifi_tls_cancel_t cancel = tls_cancel_of(&context);
             wifi_tls_stats_t stats;
             int esp_err;
-            int result = wifi_tls_stats(WIFI_TLS_SLOT_GLOBAL, 0, &stats, &esp_err, TLS_STATS_RPC_MS, &cancel);
+            int result = tls_be->stats(WIFI_TLS_SLOT_GLOBAL, 0, &stats, &esp_err, TLS_STATS_RPC_MS, &cancel);
             if (result == 0) {
                 info_valid = true;
                 info_generation = generation;
@@ -1258,6 +1284,7 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
         // CLOSE was sent and not answered is booked as freed, and may still be held by the module until the next
         // OPEN into its slot (tls_reserve prefers such a slot) or CLOSE_ALL.
         m[14] = (uint8_t)tls_in_use(true);
+        m[15] = tls_be->id; // diagnostics only
         data_message.length = 16;
         data_message.last_part = true;
         *reply = &data_message;
@@ -1283,6 +1310,7 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
     m[41] = (uint8_t)(e->handshake_ms >> 8);
     m[42] = (uint8_t)(e->handshake_ms >> 16);
     m[43] = (uint8_t)(e->handshake_ms >> 24);
+    m[44] = tls_be->id; // every entry is the active back end's
     data_message.length = 48;
     data_message.last_part = true;
     *reply = &data_message;
@@ -1637,6 +1665,7 @@ void NetworkTarget :: tls_init(void)
     memset(tls_unconfirmed, 0, sizeof(tls_unconfirmed));
     tls_last_tag = 0;
     tls_owner = this;
+    tls_be = tls_backend_wanted();
     tls_generation_known = false;
     tls_quick_seen = false;
     tls_generation = 0;
@@ -1686,9 +1715,9 @@ void NetworkTarget :: tls_reset(void)
     }
     ca_state = CA_EMPTY;
     tls_new_ca_tag();
-    if (wifi_tls_module_available()) {
+    if (tls_be->available()) {
         int esp_err;
-        if (wifi_tls_close_all(&esp_err, TLS_CLOSE_ALL_RPC_MS) == 0) {
+        if (tls_be->close_all(&esp_err, TLS_CLOSE_ALL_RPC_MS) == 0) {
             memset(tls_unconfirmed, 0, sizeof(tls_unconfirmed));
         }
     }

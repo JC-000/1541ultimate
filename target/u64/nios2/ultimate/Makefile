@@ -174,6 +174,8 @@ SRCS_CC	 =  u2p_init.cc \
 			wifi_random.cc \
 			wifi_get_random.cc \
 			wifi_tls.cc \
+			tls_backend_offload.cc \
+			tls_backend.cc \
 			acia.cc \
 			modem.cc \
 			listener_socket.cc \

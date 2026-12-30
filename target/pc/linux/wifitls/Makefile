@@ -85,6 +85,9 @@ $(OUTPUT)/net/tls_backend_offload.o: $(PATH_SW)/io/wifi/tls_backend_offload.cc $
 	@mkdir -p $(OUTPUT)/net
 	$(CXX) $(NET_OPTIONS) -c -o $@ $<
 
+# They see NetworkTarget's members, so a change of the class rebuilds them too.
+$(OUTPUT)/net/net_tls_test.o $(OUTPUT)/net/net_backend_test.o: $(NET_DIR)/network_target.h
+
 $(RESULT)/netbackend: $(BE_OBJS)
 	@mkdir -p $(RESULT)
 	$(CXX) -o $@ $(BE_OBJS)

@@ -13,6 +13,8 @@
 #include "task.h"
 #include "queue.h"
 
+struct tls_backend_t; // tls_backend.h
+
 #define NET_CMD_IDENTIFY            0x01
 #define NET_CMD_GET_INTERFACE_COUNT 0x02
 #define NET_CMD_SET_INTERFACE       0x03
@@ -196,6 +198,7 @@ class NetworkTarget : public CommandTarget {
 
 #if NET_TLS
     TlsSocket tls[NET_MAX_TLS];
+    const tls_backend_t *tls_be;       // the active back end, of every entry in tls[]
     uint16_t tls_last_tag;
     bool tls_unconfirmed[NET_MAX_TLS]; // a CLOSE was sent into the slot, and no answer said the module freed it
     bool tls_generation_known;
@@ -219,6 +222,7 @@ class NetworkTarget : public CommandTarget {
     void tls_init(void);
     void tls_before_command(Message *command);
     void tls_reset(void);
+    void tls_backend_select(void);
     TlsSocket *tls_find(int socketnr);
     TlsSocket *tls_reserve(void);
     int tls_in_use(bool unclaimed_only);

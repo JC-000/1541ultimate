@@ -321,6 +321,7 @@ static void test_state_of_the_old_one(void)
     info(0xFF);
     want(FAKE_A_ID);
     fake[0].stats_busy = true;
+    fake[0].generation = world_module.generation; // equal numbers must not let the cache through
     Res r = info(0xFF);
     check(r.data.size() == 16 && r.data[15] == FAKE_A_ID, "info: $23 $FF itself selects");
     check(r.data.size() == 16 && !(r.data[4] & 0x01) && r.data[12] == 0,
@@ -330,12 +331,14 @@ static void test_state_of_the_old_one(void)
     int h = handle(open_tls());
     int h2 = handle(open_tls());
     world_module.close_result = WIFI_TLS_BUSY;
-    close_cmd(h2); // slot 1 stays unconfirmed on the module
-    world_module.close_result = -1;
     close_cmd(h);
+    close_cmd(h2); // both slots stay unconfirmed on the module
+    world_module.close_result = -1;
     want(FAKE_A_ID);
+    h = handle(open_tls()); // the slot was reserved before the change; the OPEN confirms that one
+    close_cmd(h);
     h = handle(open_tls());
-    check(h >= 0 && fake[0].last_slot == 0, "unconfirmed: the module's mark does not steer fake a's slot");
+    check(h >= 0 && fake[0].last_slot == 0, "unconfirmed: the module's other mark does not steer fake a's slot");
     close_cmd(h);
 
     fresh();
@@ -346,6 +349,14 @@ static void test_state_of_the_old_one(void)
     check(write_cmd(h).status == "00,OK", "generation: a module restart does not touch fake a's session");
     fake[0].generation++;
     check(read_cmd(h).status == "17,TLS MODULE NOT RESPONDING", "generation: fake a's own restart does");
+    close_cmd(h);
+
+    fresh();
+    want(FAKE_A_ID);
+    h = handle(open_tls()); // the change happens inside this command
+    fake[0].generation++;   // ... and the restart before the next one
+    check(write_cmd(h).status == "17,TLS MODULE NOT RESPONDING",
+          "generation: a restart right after the OPEN that changed the back end is seen");
     close_cmd(h);
 
     fresh();

@@ -213,6 +213,8 @@ SRCS_CC	 =  u64ii_init.cc \
 			wifi_random.cc \
 			wifi_get_random.cc \
 			wifi_tls.cc \
+			tls_backend_offload.cc \
+			tls_backend.cc \
 			wifi_entropy.cc \
 			wifi.cc \
 			sntp_time.cc \
