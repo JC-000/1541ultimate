@@ -266,6 +266,29 @@ psa_status_t psa_random_reseed(const uint8_t *perso, size_t size)
     return reseed_result;
 }
 uint32_t trng_mbedtls_failures(void) { return refusals; }
+void trng_mbedtls_new_generator(void) { event("new_generator"); }
+static int health_latched; // a health test has failed: the words still come
+int trng_mbedtls_health(void)
+{
+    uint8_t word[2];
+    return (!health_latched && trng_read(word, sizeof(word)) == TRNG_OK) ? 0 : -148;
+}
+static int wolf_seed_result, wolf_seeded;
+int wolf_seed_start(void)
+{
+    CHECK(held && wolf_refs > 0); // the first seed waits for no module
+    event("wolf_seed");
+    if (wolf_seed_result == -148) {
+        refusals++; // as the callback counts
+    }
+    wolf_seeded = (wolf_seed_result == 0);
+    return wolf_seed_result;
+}
+void wolf_seed_stop(void)
+{
+    event("wolf_seed_stop");
+    wolf_seeded = 0;
+}
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
 {
     event("make_up");
@@ -305,7 +328,13 @@ int wolfSSL_Init(void)
     wolf_refs++;
     return WOLFSSL_SUCCESS;
 }
-int wolfSSL_Cleanup(void) { event("wolfSSL_Cleanup"); wolf_refs--; return WOLFSSL_SUCCESS; }
+int wolfSSL_Cleanup(void)
+{
+    CHECK(!wolf_seeded); // the generator goes first
+    event("wolfSSL_Cleanup");
+    wolf_refs--;
+    return WOLFSSL_SUCCESS;
+}
 int wolf_ecc_register(int available)
 {
     field_engine_t fe;
@@ -355,7 +384,7 @@ static void order_mbedtls(void)
     make_up_result = 1;
     CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     // locks, detection, library (the module held off), engine, wiring
-    CHECK(in_order("mutex mutex set_alt seed hold psa_crypto_init release driver_enable engine-access wiring_check"));
+    CHECK(in_order("mutex mutex set_alt seed new_generator hold psa_crypto_init release driver_enable engine-access wiring_check"));
     CHECK(count("make_up") == 0 && count("reseed") == 0); // that is before a handshake's
     CHECK(count("mutex") == 7);
     CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK); // once only
@@ -366,12 +395,32 @@ static void order_mbedtls(void)
 static void order_wolfssl(void)
 {
     CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
-    CHECK(in_order("mutex seed wolfSSL_Init wolf_register engine-access"));
+    CHECK(in_order("mutex seed wolfSSL_Init hold wolf_seed release wolf_register engine-access"));
     CHECK(count("mutex") == 1);
     CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("wolfSSL_Init") == 1 && count("wolf_register") == 1 && wolf_refs == 1);
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK);
     CHECK(count("make_up") == 0 && count("psa_crypto_init") == 0 && count("set_alt") == 0);
+}
+// The source fails a health test after the start-up: the next handshake of wolfSSL is told so
+static void health_wolfssl(void)
+{
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
+    health_latched = 1;
+    CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_ENTROPY_LOST);
+}
+// Its generator cannot be seeded: no entropy when the callback refused, else failed, and the next open tries again
+static void seed_fails_wolfssl(void)
+{
+    wolf_seed_result = -148;
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NO_ENTROPY);
+    CHECK(wolf_refs == 0 && count("wolf_register") == 0 && count("release") == 1);
+    wolf_seed_result = -125;
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_FAILED);
+    CHECK(wolf_refs == 0 && count("release") == 2);
+    wolf_seed_result = 0;
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
+    CHECK(wolf_refs == 1 && wolf_seeded);
 }
 static void both_libraries(void)
 {
@@ -693,7 +742,7 @@ int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
 #define CASE(x) { #x, x }
-        CASE(order_mbedtls), CASE(order_wolfssl), CASE(both_libraries), CASE(not_built), CASE(no_engine_build),
+        CASE(order_mbedtls), CASE(order_wolfssl), CASE(health_wolfssl), CASE(seed_fails_wolfssl), CASE(both_libraries), CASE(not_built), CASE(no_engine_build),
         CASE(no_trng), CASE(dead_at_boot), CASE(silent_at_boot), CASE(silent_then_good), CASE(dies_later),
         CASE(reseed_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
         CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(fault_mbedtls), CASE(fault_wolfssl),
