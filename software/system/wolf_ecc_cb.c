@@ -922,14 +922,9 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     return ret;
 }
 
-// Cleared below the caller of a connection call. The AES key setup ends about
-// 2 KB down (rv32 -Os frames); the deepest path of wolfSSL_connect() about
-// 3.8 KB, so the peak of a wrapped call is this scrub itself
-#define SCRUB_BYTES 4096
-
 __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
 {
-    byte below[SCRUB_BYTES];
+    byte below[WOLF_ECC_SCRUB_BYTES];
     wc_ForceZero(below, sizeof(below));
 }
 
@@ -959,9 +954,71 @@ int wolf_ecc_connect(WOLFSSL *ssl)
     return ret;
 }
 
+// HelloRequest (TLS 1.2). The library answers the first one with the
+// no_renegotiation warning and ends the connection at the second, without an
+// alert, because it has one already. It has no call for this, so: the next thing
+// it sends is that warning, and on the way out the mark of the first is cleared,
+// for up to HELLO_REQUESTS_ALLOWED of them. The count is kept in the object
+#ifndef WOLFSSL_NO_TLS12
+#define HELLO_EX_INDEX (MAX_EX_DATA - 1)
+
+static CallbackIOSend app_send; // of the connection that is being read, one task
+
+static uintptr_t hello_requests(WOLFSSL *ssl)
+{
+    return (uintptr_t)wolfSSL_get_ex_data(ssl, HELLO_EX_INDEX);
+}
+
+static int count_hello_request(WOLFSSL *ssl, char *buffer, int size, void *ctx)
+{
+    if (ssl->options.handShakeDone && !ssl->options.tls1_3 && ssl->msgsReceived.got_hello_request) {
+        uintptr_t n = hello_requests(ssl) + 1;
+        wolfSSL_set_ex_data(ssl, HELLO_EX_INDEX, (void *)n);
+        if (n <= HELLO_REQUESTS_ALLOWED) {
+            ssl->msgsReceived.got_hello_request = 0;
+        }
+    }
+    return app_send(ssl, buffer, size, ctx);
+}
+
+static int too_many_hello_requests(WOLFSSL *ssl)
+{
+    return ssl && hello_requests(ssl) > HELLO_REQUESTS_ALLOWED;
+}
+
+// The end of a connection with too many: a fatal alert, once, and an error that
+// wolfSSL_get_error() gives as DUPLICATE_MSG_E
+static int close_for_hello_requests(WOLFSSL *ssl)
+{
+    if (!ssl->options.fatalAlert) {
+        SendAlert(ssl, alert_fatal, unexpected_message);
+    }
+    ssl->error = DUPLICATE_MSG_E;
+    return WOLFSSL_FATAL_ERROR;
+}
+
+static int library_read(WOLFSSL *ssl, void *data, int size)
+{
+    if (!ssl) {
+        return wolfSSL_read(ssl, data, size);
+    }
+    if (too_many_hello_requests(ssl)) {
+        return close_for_hello_requests(ssl);
+    }
+    app_send = ssl->CBIOSend;
+    ssl->CBIOSend = count_hello_request;
+    int ret = wolfSSL_read(ssl, data, size);
+    ssl->CBIOSend = app_send;
+    // What came with the last one is not given to the application
+    return too_many_hello_requests(ssl) ? close_for_hello_requests(ssl) : ret;
+}
+#else
+#define library_read wolfSSL_read
+#endif
+
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 {
-    int ret = wolfSSL_read(ssl, data, size);
+    int ret = library_read(ssl, data, size);
     forget_master_secret(ssl); // these two do a handshake that is still owed
     wolf_ecc_scrub_stack();
     return ret;
@@ -969,6 +1026,11 @@ int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
 {
+#ifndef WOLFSSL_NO_TLS12
+    if (too_many_hello_requests(ssl)) {
+        return close_for_hello_requests(ssl);
+    }
+#endif
     int ret = wolfSSL_write(ssl, data, size);
     forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
@@ -977,7 +1039,8 @@ int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
 
 int wolf_ecc_shutdown(WOLFSSL *ssl)
 {
-    int ret = wolfSSL_shutdown(ssl);
+    int ret = wolfSSL_shutdown(ssl); // reads what the server still sends
+    forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
 }
@@ -996,6 +1059,13 @@ int wolf_ecc_group(const WOLFSSL *ssl)
     case ECC_SECP384R1_OID: return WOLFSSL_ECC_SECP384R1;
     default:                return 0;
     }
+}
+
+int wolf_ecc_update_keys(WOLFSSL *ssl)
+{
+    int ret = wolfSSL_update_keys(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
 }
 
 int wolf_ecc_ems(const WOLFSSL *ssl)

@@ -10,7 +10,7 @@
  *   noems            no extended master secret
  *   tls13            TLS 1.3 as well; without it TLS 1.2 is the highest version
  *   clientcert       ask for a client certificate and take none
- *   reneg            after "ping": a HelloRequest, then "pong"
+ *   reneg=<n>        after "ping": n HelloRequests, one in each record, then "pong"
  *
  * Answers "ping" with "pong", then sends back what else comes until the client
  * closes. When file descriptor 3 is open, writes there what the server saw:
@@ -21,6 +21,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -50,6 +51,16 @@ static void report(const char *name, const unsigned char *value, size_t size)
         dprintf(3, "%02x", value[i]);
     }
     dprintf(3, "\n");
+}
+
+static int hello_requests(SSL *ssl, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (SSL_renegotiate(ssl) != 1 || SSL_do_handshake(ssl) != 1) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -87,8 +98,8 @@ int main(int argc, char **argv)
             tls13 = 1;
         } else if (!strcmp(a, "clientcert")) {
             SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-        } else if (!strcmp(a, "reneg")) {
-            reneg = 1;
+        } else if (!strncmp(a, "reneg=", 6)) {
+            reneg = atoi(a + 6);
         } else {
             ok = 0;
         }
@@ -114,8 +125,7 @@ int main(int argc, char **argv)
         report("server_random", random, SSL_get_server_random(ssl, random, sizeof(random)));
 
         if (SSL_read(ssl, request, sizeof(request) - 1) == 4 && !strcmp(request, "ping") &&
-            (!reneg || (SSL_renegotiate(ssl) == 1 && SSL_do_handshake(ssl) == 1)) &&
-            SSL_write(ssl, "pong", 4) == 4) {
+            hello_requests(ssl, reneg) && SSL_write(ssl, "pong", 4) == 4) {
             static char more[16384];
             int n;
             while ((n = SSL_read(ssl, more, sizeof(more))) > 0 && SSL_write(ssl, more, n) == n) {

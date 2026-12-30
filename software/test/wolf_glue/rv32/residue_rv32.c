@@ -208,7 +208,7 @@ int main(void)
              left, deepest);
     put(line);
 #ifndef WOLFSSL_NO_TLS12
-    // wolf_ecc_scrub_stack() clears 4096 bytes below the caller of
+    // wolf_ecc_scrub_stack() clears more than 4096 bytes below the caller of
     // wolfSSL_connect(). Above the PRF there stand the frames of the handshake,
     // for which this leaves 2048
     int secret = 0;

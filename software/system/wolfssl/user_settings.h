@@ -32,8 +32,10 @@
   #define HAVE_EXTENDED_MASTER
   /* Sends an empty renegotiation_info and requires the server's; it does not
    * renegotiate. HAVE_SECURE_RENEGOTIATION stays undefined: a HelloRequest is
-   * answered with the no_renegotiation warning */
+   * answered with the no_renegotiation warning. The library does that once;
+   * wolf_ecc_read() sees to the ones after it, and counts them in ex_data */
   #define HAVE_SERVER_RENEGOTIATION_INFO
+  #define HAVE_EX_DATA
 #endif
 #define NO_OLD_TLS
 #define NO_WOLFSSL_SERVER
@@ -198,6 +200,12 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
  * expression). Without a hardware multiplier (U2+L; WOLF_GLUE_NO_MUL, and by
  * itself when the compiler is told there is none) GCM_SMALL takes its place, with
  * neither tables nor multiplications, and several times slower.
+ *
+ * That is AES-GCM only. ChaCha20-Poly1305, which is offered first, is NOT
+ * constant time without a hardware multiplier: Poly1305 multiplies, and the
+ * software multiplication of libgcc takes a time that depends on the operands
+ * (measured on rv32i; the class of CVE-2026-3579). To be decided before any
+ * build for such a CPU is used.
  *
  * WOLF_GLUE_AES_FAST gives up both protections for table lookups. */
 #ifndef WOLF_GLUE_AES_FAST
