@@ -41,11 +41,18 @@ NET_PATH = $(TEST)/netstub $(TEST)/stub $(NET_DIR) $(PATH_SW)/io/wifi $(PATH_SW)
            $(PATH_SW)/lwip/src/include
 NET_OPTIONS = -std=gnu++11 -g -O0 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations $(NIOS_OPT) -DU64=$(U64) $(addprefix -I, $(NET_PATH))
 NET_SRCS = net_tls_test.cc net_world.cc ip4addr_aton.cc
-NET_OBJS = $(addprefix $(OUTPUT)/net/, $(NET_SRCS:%.cc=%.o)) $(OUTPUT)/net/network_target.o $(OUTPUT)/net/network_target_tls.o $(OUTPUT)/net/wifi_random.o
+NET_OBJS = $(addprefix $(OUTPUT)/net/, $(NET_SRCS:%.cc=%.o)) $(OUTPUT)/net/network_target.o $(OUTPUT)/net/network_target_tls.o $(OUTPUT)/net/wifi_random.o \
+           $(OUTPUT)/net/tls_backend_offload.o
+NET_OBJS += $(OUTPUT)/net/tls_backend.o
+# The back end seam: the same target, with the policy built over the module and two fakes (fake_backends.h).
+BE_OBJS  = $(filter-out %/net_tls_test.o %/tls_backend.o, $(NET_OBJS)) $(OUTPUT)/net/net_backend_test.o \
+           $(OUTPUT)/net/tls_backend_fakes.o
+BE_FLAGS = -DTLS_BACKEND_CHOICE=1 -DTLS_BACKEND_DEFAULT=fake_default_id -include $(TEST)/fake_backends.h \
+           -DTLS_BACKEND_LIST='&tls_backend_offload,&fake_backend_a,&fake_backend_b'
 
 .PHONY: all test clean gate
 
-all: $(RESULT)/wifitls $(RESULT)/nettls
+all: $(RESULT)/wifitls $(RESULT)/nettls $(RESULT)/netbackend
 
 $(OUTPUT)/tls/%.o: %.cc
 	@mkdir -p $(OUTPUT)/tls
@@ -66,6 +73,22 @@ $(OUTPUT)/net/network_target.o $(OUTPUT)/net/network_target_tls.o: $(OUTPUT)/net
 	cp $< $(OUTPUT)/net/$*.cc
 	$(CXX) $(NET_OPTIONS) -c -o $@ $(OUTPUT)/net/$*.cc
 
+$(OUTPUT)/net/tls_backend.o: $(NET_DIR)/tls_backend.cc $(NET_DIR)/tls_backend.h
+	@mkdir -p $(OUTPUT)/net
+	$(CXX) $(NET_OPTIONS) -c -o $@ $<
+
+$(OUTPUT)/net/tls_backend_fakes.o: $(NET_DIR)/tls_backend.cc $(NET_DIR)/tls_backend.h $(TEST)/fake_backends.h
+	@mkdir -p $(OUTPUT)/net
+	$(CXX) $(NET_OPTIONS) $(BE_FLAGS) -c -o $@ $<
+
+$(OUTPUT)/net/tls_backend_offload.o: $(PATH_SW)/io/wifi/tls_backend_offload.cc $(NET_DIR)/tls_backend.h
+	@mkdir -p $(OUTPUT)/net
+	$(CXX) $(NET_OPTIONS) -c -o $@ $<
+
+$(RESULT)/netbackend: $(BE_OBJS)
+	@mkdir -p $(RESULT)
+	$(CXX) -o $@ $(BE_OBJS)
+
 $(RESULT)/wifitls: $(TLS_OBJS)
 	@mkdir -p $(RESULT)
 	$(CXX) -o $@ $(TLS_OBJS)
@@ -81,6 +104,7 @@ gate:
 test: all gate
 	@$(RESULT)/wifitls
 	@$(RESULT)/nettls
+	@$(RESULT)/netbackend
 ifeq ($(U64)$(NIOS),11)
 	@$(MAKE) U64=2 test
 	@$(MAKE) U64=1 NIOS=0 gate
