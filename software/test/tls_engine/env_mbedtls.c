@@ -82,14 +82,10 @@ void env_init(void)
     }
 }
 
+// Only the TRNG: what notices its loss is the product's own setting (tls_port_psa_ready())
 void env_entropy(int alive)
 {
     dead_trng = !alive;
-    // A dead source shows only at a reseed: ask for one before every draw while it is dead
-    if (psa_random_set_prediction_resistance(!alive) != PSA_SUCCESS) {
-        // The generator is not set up yet: its first seed will find the source dead
-        return;
-    }
 }
 
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own

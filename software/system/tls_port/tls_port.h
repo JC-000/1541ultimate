@@ -18,6 +18,8 @@ const root_table_t *tls_port_roots(void);
 
 // Microseconds for the handshake time; only differences are used. Given by the platform.
 int64_t tls_port_time_us(void);
+// Once, after psa_crypto_init(): makes every later random draw reseed from the TRNG. 1: done
+int tls_port_psa_ready(void);
 
 #ifdef __cplusplus
 }

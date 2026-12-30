@@ -2,6 +2,7 @@
 #include <time.h>
 #include "mbedtls/platform_time.h"
 #include "mbedtls/build_info.h"
+#include "psa/crypto.h"
 #include "tls_port.h"
 #include "sntp.h"
 #include "wifi_modem.h"
@@ -28,6 +29,15 @@ int entropy_source(void)
         return ENTROPY_NONE;
     }
     return ENTROPY_TRNG;
+}
+
+// The library seeds its generator once and asks for entropy again only after very many requests, so a TRNG that
+// stops later would go unnoticed. With prediction resistance every draw reseeds, and fails without the TRNG: the
+// step that needed it ends with "no entropy". The price is one reseed per draw (trng_mbedtls.h: about 10 ms at
+// 100 MHz)
+int tls_port_psa_ready(void)
+{
+    return psa_random_set_prediction_resistance(1) == PSA_SUCCESS;
 }
 
 // The module's gate keeps the radio's source on for a draw. The TRNG needs none; what the engine learns from it is

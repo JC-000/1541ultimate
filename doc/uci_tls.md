@@ -275,6 +275,8 @@ differs from the module's:
 - secp521r1 is for signatures only, in software. Its signature algorithm (ecdsa_secp521r1_sha512) is offered, so TLS
   1.3 accepts a server with a P-521 key; a TLS 1.2 server with one is refused, because TLS 1.2 ties the certificate's
   curve to the groups offered.
+- Every random draw reseeds the library's generator from the TRNG, so a TRNG that stops is noticed by the next step
+  that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is already up draws nothing.
 
 | Flag | Meaning |
 |---|---|
