@@ -344,7 +344,7 @@ Policy of the module's client, for both versions:
   CCA9 CCA8`). TLS 1.3 suites `1301 1302 1303`. No CBC, static key exchange, finite-field DH, PSK or SHA-1/MD5
   signatures.
 - Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1 (the engine on the Ultimate does not offer
-  secp521r1; it verifies secp521r1 certificate signatures).
+  secp521r1 and verifies no secp521r1 signature, see above).
 - TLS 1.2 offers the extended master secret and accepts a server without it; bit 0 of byte 7 tells which. No
   renegotiation, no client certificates, no session tickets or resumption: what the missing secret would matter for.
   `13,...: NO EMS` is answered only for a TLS 1.2 ServerHello that cannot be read for it.
