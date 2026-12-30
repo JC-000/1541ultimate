@@ -21,9 +21,13 @@
 extern "C" {
 #endif
 
-// Raw TRNG words (16 bits each) that are hashed into the output of the callback
-// (trng_mbedtls.c). No figure is published for the entropy of a word, so the first seed of
-// a generator is taken large: 3,200 words hold 256 bits even at 0.1 bit per word. That is
+// TRNG words (16 bits each, as the CSR gives them) that are hashed into the output of the
+// callback (trng_mbedtls.c). The sizes assume at least 0.1 bit of entropy per word for the
+// first seed of a generator, which is therefore large: 3,200 words hold 256 bits there.
+// That figure is an assumption. Measured on one C64 Ultimate (2026-12-30, 12.6 million
+// words) is only a black-box figure on the conditioned words, 12.9 bit per word at the
+// lowest estimate, which a CRC gives to a weak source as well. A real SP 800-90B
+// assessment needs an FPGA build that gives the raw samples (g_trng_raw). That is
 // about 131 ms at 100 MHz (262 ms at 50 MHz), polling, once. The library asks twice for it,
 // for the seed and for the nonce.
 #ifndef TRNG_START_WORDS
@@ -31,8 +35,8 @@ extern "C" {
 #endif
 #define TRNG_START_CALL_WORDS (TRNG_START_WORDS / 2)
 // Words of every later callback: the reseed before each handshake, which adds to the
-// state the first seed built. About 10 ms at 100 MHz. To be set from a measurement of the
-// words' entropy.
+// state the first seed built. About 10 ms at 100 MHz. At 0.1 bit per word such a batch
+// adds 25 bits; it need not carry the whole strength.
 #ifndef TRNG_RESEED_WORDS
 #define TRNG_RESEED_WORDS 256
 #endif

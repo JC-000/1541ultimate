@@ -594,6 +594,27 @@ static uint16_t cycle_7(long i) { return mixed_word((uint32_t)(i % 7) + 7000); }
 static uint16_t cycle_16(long i) { return mixed_word((uint32_t)(i % 16) + 7000); }
 static uint16_t cycle_64(long i) { return mixed_word((uint32_t)(i % 64) + 7000); }
 
+// The word of trng.vhd for window k of a sample stream that repeats every 'period' clocks: a CRC (0x6801) from zero
+// over 4,095 of the window's 4,096 samples. high(phase) says what the stream is.
+static uint16_t window_crc(long k, int period, int high)
+{
+    uint16_t crc = 0;
+    for (long i = 0; i < 4095; i++) {
+        int bit = ((4096 * k + i) % period) < high;
+        int back = (crc >> 15) ^ bit;
+        crc = (uint16_t)(crc << 1);
+        if (back) {
+            crc ^= 0x6801;
+        }
+    }
+    return crc;
+}
+// a stream of constant ones, and one ring of 3, 5 or 7 inverters without jitter (period: twice the inverters)
+static uint16_t crc_of_ones(long i) { return window_crc(i, 1, 1); }
+static uint16_t crc_of_ring3(long i) { return window_crc(i % 3, 6, 3); }
+static uint16_t crc_of_ring5(long i) { return window_crc(i % 5, 10, 5); }
+static uint16_t crc_of_ring7(long i) { return window_crc(i % 7, 14, 7); }
+
 // Seeds 'calls' times from the words of p, from a new generator; 1 when every one succeeded
 static int seeds(uint16_t (*p)(long), int calls)
 {
@@ -652,6 +673,12 @@ static void test_health(void)
     health_row("a counter", counter);
     health_row("a counter that steps every 3 words", counter_3);
     health_row("a counter that steps every 16 words", counter_16);
+    CHECK(window_crc(0, 1, 0) == 0x0000 && crc_of_ones(0) == 0xC080 && crc_of_ones(1) == 0xC080);
+    CHECK(crc_of_ring3(0) == 0x2400 && crc_of_ring3(1) == 0xC900 && crc_of_ring3(2) == 0x5280);
+    health_row("the CRC of constant ones", crc_of_ones);
+    health_row("the CRC of a ring of 3 without jitter", crc_of_ring3);
+    health_row("the CRC of a ring of 5 without jitter", crc_of_ring5);
+    health_row("the CRC of a ring of 7 without jitter", crc_of_ring7);
     health_row("a cycle of 2", cycle_2);
     health_row("a cycle of 5", cycle_5);
     health_row("a cycle of 7", cycle_7);

@@ -322,7 +322,8 @@ Times and codes:
 - `87,NO ENTROPY SOURCE`: the TRNG gives nothing, or its words failed a health test (`software/system/trng_mbedtls.c`:
   one word over and over, a few values in turn, a counter, a cycle of up to 64 words). A failed health test lasts
   until the next start. The tests find a broken source; passing them says nothing about how much entropy a word has,
-  which has not been measured.
+  which is not known: the words are the FPGA's CRC of its noise samples, and only those words have been
+  measured.
 - `17,TLS MODULE NOT RESPONDING`: also when there is no memory for the seed of a handshake, or the library or the
   engine's test failed.
 - `90,TLS NOT AVAILABLE`: also on an FPGA without the field engine.

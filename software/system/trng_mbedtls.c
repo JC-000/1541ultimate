@@ -48,7 +48,16 @@ static uint16_t seed_second; // the second source's bytes in it
 // the CSR, so that a fault behind those tests, or a core that wires the CSR wrongly,
 // does not seed the generator with a constant.
 //
-// These tests find a source that is broken, stuck or in a short cycle. They say nothing
+// The words they see are conditioned: each is the CRC-16 of 4,096 XORed ring samples
+// (trng.vhd), and the samples themselves are not readable in a normal FPGA build. What the
+// tests can find there:
+//  - a constant word. A constant sample stream gives one (0x0000 for zeros, 0xC080 for
+//    ones), though the FPGA's own tests on the samples refuse that before;
+//  - a cycle of up to 64 words. Samples that repeat with a period of p clocks give a cycle
+//    of p words with its factors of two removed: one ring of 3, 5 or 7 inverters without
+//    jitter, alone, gives 3, 5 or 7 words in turn.
+// What they cannot find: a longer cycle (several rings without jitter together), one dead
+// ring among others that jitter, and too little entropy behind the CRC. They say nothing
 // about how much entropy a word has: many sources with almost none pass them.
 //
 // The cutoffs assume at least 4 bits of min-entropy per 16-bit word, which has not been
