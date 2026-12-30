@@ -11,6 +11,7 @@
 #include <wolfssl/wolfcrypt/curve25519.h>
 #include <wolfssl/wolfcrypt/asn.h>
 #include <wolfssl/error-ssl.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 #include <wolfssl/internal.h> // GetCA(), private to the library
 #include "ecc_engine.h"
 #include "x25519_fe.h"
@@ -530,7 +531,7 @@ static int trusted_anyway(WOLFSSL_CERT_MANAGER *cm, const WOLFSSL_BUFFER_INFO *d
 // whose name and key are trusted without it, as with the cross certificate of a
 // root that is itself loaded. It vouches for nothing that is not vouched for
 // already. The certificate of the server (depth 0) is never passed over.
-static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
+static int chain_accepts(int preverify, WOLFSSL_X509_STORE_CTX *store)
 {
     int depth = store->error_depth;
 
@@ -541,6 +542,124 @@ static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
            (store->error == ASN_AFTER_DATE_E || store->error == ASN_BEFORE_DATE_E ||
             store->error == ASN_SIG_CONFIRM_E) &&
            trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
+}
+
+static wolf_ecc_cert_observer_t cert_observer;
+static void *cert_observer_arg;
+
+void wolf_ecc_set_cert_observer(wolf_ecc_cert_observer_t observer, void *arg)
+{
+    cert_observer = observer;
+    cert_observer_arg = arg;
+}
+
+// The verdict is chain_accepts()'s. The observer learns it and returns nothing
+static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
+{
+    int accepted = chain_accepts(preverify, store);
+
+    if (cert_observer) {
+        cert_observer(cert_observer_arg, accepted, store->error, store->error_depth, store->certs,
+                      store->totalCerts);
+    }
+    return accepted;
+}
+
+int wolf_ecc_ca_check(const unsigned char *der, unsigned int len)
+{
+    DecodedCert *cert = (DecodedCert *)XMALLOC(sizeof(DecodedCert), NULL, DYNAMIC_TYPE_DCERT);
+    int ret;
+
+    if (!cert) {
+        return MEMORY_E;
+    }
+    wc_InitDecodedCert(cert, der, len, NULL);
+    ret = wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL);
+    if (ret == 0) {
+        ret = check_rsa_key_of(cert);
+    }
+    if (ret == RSA_KEY_SIZE_E) {
+        ret = WOLF_ECC_CA_RSA_SHORT;
+    } else if (ret == ECC_CURVE_OID_E) {
+        ret = WOLF_ECC_CA_CURVE; // one the library was built without
+    } else if (ret == 0) {
+        // The device verifies with P-256 and P-384, the library with RSA
+        int usable = 0;
+#ifndef NO_RSA
+        usable = cert->keyOID == RSAk || cert->keyOID == RSAPSSk;
+#endif
+        if (cert->keyOID == ECDSAk) {
+            usable = cert->pkCurveOID == ECC_SECP256R1_OID || cert->pkCurveOID == ECC_SECP384R1_OID;
+        }
+        if (!usable) {
+            ret = WOLF_ECC_CA_CURVE;
+        } else if ((cert->version >= 2 && !cert->isCA) || // version 3 is 2
+                   (cert->extKeyUsageSet && !(cert->extKeyUsage & KEYUSE_KEY_CERT_SIGN))) {
+            ret = WOLF_ECC_CA_NOT_CA;
+        }
+    }
+    certificate_free(cert);
+    return ret;
+}
+
+// Both certificate dates are a tag, a length of one byte and the digits
+static int date_holds(const byte *date, int which)
+{
+    return date && wc_ValidateDate(date + 2, date[0], which, date[1]);
+}
+
+int wolf_ecc_cert_faults(const unsigned char *der, unsigned int len, const char *name)
+{
+    DecodedCert *cert = certificate_new(der, len);
+    int faults = 0;
+
+    if (!cert) {
+        return 0;
+    }
+    if (name && CheckHostName(cert, name, XSTRLEN(name), 0, 0) != 0) {
+        faults |= WOLF_ECC_CERT_NAME;
+    }
+    if (!date_holds(cert->afterDate, ASN_AFTER)) {
+        faults |= WOLF_ECC_CERT_EXPIRED;
+    }
+    if (!date_holds(cert->beforeDate, ASN_BEFORE)) {
+        faults |= WOLF_ECC_CERT_FUTURE;
+    }
+    certificate_free(cert);
+    return faults;
+}
+
+int wolf_ecc_names_issuer(const unsigned char *der, unsigned int len, const unsigned char *anchor,
+                          unsigned int anchor_len)
+{
+    DecodedCert *cert = certificate_new(der, len);
+    DecodedCert *ca = cert ? certificate_new(anchor, anchor_len) : NULL;
+    int same = ca && XMEMCMP(cert->issuerHash, ca->subjectHash, sizeof(ca->subjectHash)) == 0;
+
+    if (ca) {
+        certificate_free(ca);
+    }
+    if (cert) {
+        certificate_free(cert);
+    }
+    return same;
+}
+
+int wolf_ecc_spki_sha256(const unsigned char *der, unsigned int len, unsigned char out[32])
+{
+    word32 size = len; // the key is part of the certificate
+    byte *spki = (byte *)XMALLOC(len, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    int ret;
+
+    if (!spki) {
+        return MEMORY_E;
+    }
+    ret = wc_GetSubjectPubKeyInfoDerFromCert(der, len, spki, &size);
+    if (ret == 0) {
+        ret = wc_Sha256Hash(spki, size, out);
+    }
+    XFREE(spki, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    return ret;
 }
 
 // In the order of preference. TLS 1.3 is preferred to 1.2 by the protocol
@@ -577,6 +696,11 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
         return BAD_FUNC_ARG;
     }
     return 0;
+}
+
+int wolf_ecc_ctx_tls13_suites(WOLFSSL_CTX *ctx)
+{
+    return (wolfSSL_CTX_set_cipher_list(ctx, SUITES13) == WOLFSSL_SUCCESS) ? 0 : BAD_FUNC_ARG;
 }
 
 // The key shares of the first ClientHello, in this order. The library would send
@@ -673,6 +797,29 @@ int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
     forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
+}
+
+int wolf_ecc_shutdown(WOLFSSL *ssl)
+{
+    int ret = wolfSSL_shutdown(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+int wolf_ecc_group(const WOLFSSL *ssl)
+{
+    if (!ssl || !ssl->options.handShakeDone) {
+        return 0;
+    }
+    if (ssl->options.tls1_3) {
+        return ssl->namedGroup;
+    }
+    switch (ssl->ecdhCurveOID) {
+    case ECC_X25519_OID:    return WOLFSSL_ECC_X25519;
+    case ECC_SECP256R1_OID: return WOLFSSL_ECC_SECP256R1;
+    case ECC_SECP384R1_OID: return WOLFSSL_ECC_SECP384R1;
+    default:                return 0;
+    }
 }
 
 int wolf_ecc_ems(const WOLFSSL *ssl)

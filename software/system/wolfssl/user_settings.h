@@ -6,7 +6,8 @@
  * include path. The library sources are not changed.
  *
  * A TLS client: 1.3, and 1.2 with ECDHE and an AEAD suite (no CBC, no static RSA
- * or DHE key exchange, no renegotiation, no tickets, no client certificate). ECC (P-256, P-384) and X25519 exist only as callbacks to
+ * or DHE key exchange, no renegotiation, no tickets, no client certificate: a
+ * request for one is answered with an empty list). ECC (P-256, P-384) and X25519 exist only as callbacks to
  * the field engine (wolf_ecc_cb.c): the software code for them is not compiled,
  * so an operation that does not reach the engine fails.
  *
@@ -40,7 +41,14 @@
 #define HAVE_SUPPORTED_CURVES
 #define HAVE_SNI
 #define HAVE_HKDF
-#define WOLFSSL_NO_CLIENT_AUTH
+/* WOLFSSL_NO_CLIENT_AUTH must stay undefined: with it a CertificateRequest is
+ * ignored, and a TLS 1.2 server that asks for a certificate, even optionally,
+ * ends the handshake. Without it the client answers with an empty Certificate
+ * message. It never loads a certificate or a private key, so it sends neither,
+ * and no CertificateVerify. */
+/* The verify callback is told about the server's certificate when it passes too:
+ * an application learns the key of a server from it (wolf_ecc_set_cert_observer) */
+#define WOLFSSL_ALWAYS_VERIFY_CB
 #define NO_PSK
 #define NO_SESSION_CACHE
 #define NO_CLIENT_CACHE

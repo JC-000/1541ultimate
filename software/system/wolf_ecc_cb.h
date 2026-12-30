@@ -73,6 +73,9 @@ void wolf_ecc_unregister(void);
 // a trusted CA has anyway, such as a cross certificate when both roots are loaded.
 // Do not put another verify callback in its place.
 int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
+// After it, for a context of wolfTLSv1_3_client_method(): leaves the TLS 1.2 suites
+// out of the ClientHello, which the library lists otherwise
+int wolf_ecc_ctx_tls13_suites(WOLFSSL_CTX *ctx);
 
 // Loads a trust anchor (one certificate, DER). Returns 0, or an error: one with an
 // RSA key that the rule above does not allow is refused here (RSA_KEY_SIZE_E).
@@ -118,6 +121,42 @@ int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
 void wolf_ecc_scrub_stack(void);
+// wolfSSL_shutdown(): sends close_notify, and clears the stack like the above
+int wolf_ecc_shutdown(WOLFSSL *ssl);
+
+// The group of the handshake as TLS numbers it (29 X25519, 4588 X25519MLKEM768),
+// for both versions; 0 before the handshake is done, or for one not offered
+int wolf_ecc_group(const WOLFSSL *ssl);
+
+// Told about the certificates of a server as they are checked: what the check
+// verdict is for the one at 'depth' (0 is the server's own), after the rule of
+// wolf_ecc_ctx_configure() has had its say. certs[0..count-1] are the DER
+// certificates the server sent, the server's own first. It is told, and cannot
+// change the verdict. NULL: nobody is told. One for all connections: set it
+// around the call that handshakes.
+typedef void (*wolf_ecc_cert_observer_t)(void *arg, int accepted, int error, int depth,
+                                         const WOLFSSL_BUFFER_INFO *certs, int count);
+void wolf_ecc_set_cert_observer(wolf_ecc_cert_observer_t observer, void *arg);
+
+// For an application that reports on certificates. None of these verifies
+// anything, and none may be taken as a reason to accept.
+
+// Whether a certificate is fit to be given to wolf_ecc_load_root() as a trust
+// anchor: WOLF_ECC_CA_OK, one of the reasons below, or a negative wolfCrypt
+// error when it is no certificate. Its dates are not looked at
+enum { WOLF_ECC_CA_OK, WOLF_ECC_CA_RSA_SHORT, WOLF_ECC_CA_CURVE, WOLF_ECC_CA_NOT_CA };
+int wolf_ecc_ca_check(const unsigned char *der, unsigned int len);
+// What is wrong with a server certificate by itself: a set of WOLF_ECC_CERT_*.
+// name NULL: not asked. The time is wolf_glue_time()
+#define WOLF_ECC_CERT_NAME    1
+#define WOLF_ECC_CERT_EXPIRED 2
+#define WOLF_ECC_CERT_FUTURE  4
+int wolf_ecc_cert_faults(const unsigned char *der, unsigned int len, const char *name);
+// Whether the issuer name of a certificate is the subject name of an anchor
+int wolf_ecc_names_issuer(const unsigned char *der, unsigned int len,
+                          const unsigned char *anchor, unsigned int anchor_len);
+// SHA-256 of the SubjectPublicKeyInfo of a certificate. 0, or an error
+int wolf_ecc_spki_sha256(const unsigned char *der, unsigned int len, unsigned char out[32]);
 
 // Whether the master secret of this connection is bound to its handshake: 1 for
 // TLS 1.3, and for TLS 1.2 when the extended master secret (RFC 7627) was
@@ -149,11 +188,12 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx);
 // stand for, nor their relatives: the compiler stops at them. The device cannot
 // clear for them, because the key setup runs after its last call of the
 // operation. This does not reach a file that leaves this header out, nor what
-// else derives keys: wolfSSL_update_keys() and wolfSSL_shutdown(), after which
-// wolf_ecc_scrub_stack() is to be called.
+// else derives keys: wolfSSL_update_keys(), after which wolf_ecc_scrub_stack() is
+// to be called.
 #ifndef WOLF_ECC_ALLOW_DIRECT_CALLS
 #pragma GCC poison wolfSSL_connect wolfSSL_connect_TLSv13 wolfSSL_read wolfSSL_write
 #pragma GCC poison wolfSSL_read_ex wolfSSL_write_ex wolfSSL_peek wolfSSL_recv wolfSSL_send
+#pragma GCC poison wolfSSL_shutdown
 #endif
 
 #endif
