@@ -16,6 +16,10 @@ void env_entropy(int alive);
 int env_has_bundle(void);
 // Whether a ClientHello that also offers TLS 1.3 can offer ecdsa+SHA-512 (0x0603) without secp521r1
 int env_offers_ecdsa_sha512(void);
+// Whether the ClientHello offers a hybrid post-quantum group (and then maybe a share of it)
+int env_has_hybrid(void);
+// The ClientHello's signature_algorithms in order, to be pinned; returns their number, or 0 to pin nothing
+int env_sigalgs(const uint16_t **list);
 
 #ifdef __cplusplus
 }

@@ -24,6 +24,7 @@ struct server {
     SSL *ssl;
     BIO *in, *out;
     int failed;
+    int hellos, no_renegotiation;
     char sni[256];
 };
 
@@ -40,6 +41,7 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_P521: k = EVP_EC_gen("P-521"); break;
         case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
         case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
+        case KEY_RSA3072: k = EVP_RSA_gen(3072); break;
         default: k = EVP_RSA_gen(4096); break;
         }
         MUST(k);
@@ -83,7 +85,18 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
         snprintf(value, sizeof(value), "DNS:%s", san);
         add_ext(c->x, signer, NID_subject_alt_name, value);
     }
-    MUST(X509_sign(c->x, issuer ? issuer->key : c->key, EVP_get_digestbyname(md)));
+    EVP_PKEY *signer_key = issuer ? issuer->key : c->key;
+    if (!strncmp(md, "PSS-", 4)) {
+        EVP_MD_CTX *m = EVP_MD_CTX_new();
+        EVP_PKEY_CTX *p = NULL;
+        MUST(m && EVP_DigestSignInit(m, &p, EVP_get_digestbyname(md + 4), NULL, signer_key) == 1);
+        MUST(EVP_PKEY_CTX_set_rsa_padding(p, RSA_PKCS1_PSS_PADDING) == 1);
+        MUST(EVP_PKEY_CTX_set_rsa_pss_saltlen(p, RSA_PSS_SALTLEN_DIGEST) == 1);
+        MUST(X509_sign_ctx(c->x, m));
+        EVP_MD_CTX_free(m);
+    } else {
+        MUST(X509_sign(c->x, signer_key, EVP_get_digestbyname(md)));
+    }
     return c;
 }
 
@@ -113,6 +126,21 @@ static int sni_seen(SSL *ssl, int *alert, void *arg)
     return SSL_TLSEXT_ERR_OK;
 }
 
+static void message_seen(int write_p, int version, int content_type, const void *buf, size_t len, SSL *ssl,
+                         void *arg)
+{
+    server_t *s = arg;
+    const uint8_t *b = buf;
+    (void)version;
+    (void)ssl;
+    if (!write_p && (content_type == SSL3_RT_HANDSHAKE) && len && (b[0] == SSL3_MT_CLIENT_HELLO)) {
+        s->hellos++;
+    } else if (!write_p && (content_type == SSL3_RT_ALERT) && (len == 2) && (b[0] == SSL3_AL_WARNING) &&
+               (b[1] == SSL_AD_NO_RENEGOTIATION)) {
+        s->no_renegotiation++;
+    }
+}
+
 server_t *server_new(const server_cfg_t *cfg)
 {
     server_t *s = calloc(1, sizeof(*s));
@@ -137,6 +165,10 @@ server_t *server_new(const server_cfg_t *cfg)
     if (cfg->no_ems) {
         SSL_CTX_set_options(s->ctx, SSL_OP_NO_EXTENDED_MASTER_SECRET);
     }
+    if (cfg->server_order) {
+        SSL_CTX_set_options(s->ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    }
+    SSL_CTX_set_dh_auto(s->ctx, 1); // for the row that offers finite-field DH only
     MUST(SSL_CTX_use_certificate(s->ctx, cfg->leaf->x) == 1);
     MUST(SSL_CTX_use_PrivateKey(s->ctx, cfg->leaf->key) == 1);
     if (cfg->inter) {
@@ -151,6 +183,8 @@ server_t *server_new(const server_cfg_t *cfg)
     BIO_set_mem_eof_return(s->in, -1);
     SSL_set_bio(s->ssl, s->in, s->out);
     SSL_set_accept_state(s->ssl);
+    SSL_set_msg_callback(s->ssl, message_seen);
+    SSL_set_msg_callback_arg(s->ssl, s);
     return s;
 }
 
@@ -226,4 +260,30 @@ int server_got_close_notify(const server_t *s)
 const char *server_sni(const server_t *s)
 {
     return s->sni;
+}
+
+int server_signature(const server_t *s, int *hash, int *pss)
+{
+    int md = 0, type = 0;
+    if (!SSL_get_signature_nid(s->ssl, &md) || !SSL_get_signature_type_nid(s->ssl, &type)) {
+        return 0;
+    }
+    *hash = (md == NID_sha256) ? 256 : (md == NID_sha384) ? 384 : (md == NID_sha512) ? 512 : 0;
+    *pss = (type == EVP_PKEY_RSA_PSS);
+    return 1;
+}
+
+int server_renegotiate(server_t *s)
+{
+    return (SSL_renegotiate(s->ssl) == 1) && (SSL_do_handshake(s->ssl) == 1);
+}
+
+int server_client_hellos(const server_t *s)
+{
+    return s->hellos;
+}
+
+int server_got_no_renegotiation(const server_t *s)
+{
+    return s->no_renegotiation;
 }

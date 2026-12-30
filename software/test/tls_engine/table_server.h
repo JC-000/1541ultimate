@@ -6,14 +6,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA4096, KEY_TYPES } key_type_t;
+typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA3072, KEY_RSA4096, KEY_TYPES } key_type_t;
 
 typedef struct cert cert_t;
 
 #define DAY 86400L
 
 // A certificate for a fresh or cached key of this type. issuer NULL: self-signed. san NULL: none. Not before
-// now + from_s, not after now + to_s. md: "SHA256", "SHA384" or "SHA512"
+// now + from_s, not after now + to_s. md: "SHA256", "SHA384" or "SHA512"; with "PSS-" before it, an RSA issuer signs
+// with PSS instead of PKCS#1 v1.5
 cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const char *san, int is_ca, long from_s,
                   long to_s, const char *md);
 int cert_der(const cert_t *c, uint8_t *out, int max);
@@ -27,6 +28,7 @@ typedef struct {
     const char *groups;           // NULL: the default
     const char *sigalgs;          // what the server may sign with; NULL: the default
     int no_ems;                   // TLS 1.2: does not echo extended_master_secret
+    int server_order;             // the server's order of suites and signature algorithms wins, not the client's
 } server_cfg_t;
 
 typedef struct server server_t;
@@ -42,5 +44,11 @@ void server_close_notify(server_t *s);
 int server_established(const server_t *s);
 int server_got_close_notify(const server_t *s);
 const char *server_sni(const server_t *s);
+// What the server signed the handshake with. *hash: 256, 384 or 512; *pss: 1 for RSA-PSS. 0 when it did not sign
+int server_signature(const server_t *s, int *hash, int *pss);
+// TLS 1.2: sends a HelloRequest
+int server_renegotiate(server_t *s);
+int server_client_hellos(const server_t *s);   // how many the server has received
+int server_got_no_renegotiation(const server_t *s);
 
 #endif
