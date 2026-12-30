@@ -92,7 +92,7 @@ TLS_FLAGS_ssl_tls = -Dmbedtls_x509_crt_verify_with_ca_cb=u1541_x509_crt_verify_w
 define tls_object
 $(TLS_OUT)/$(notdir $(1:.c=.o)): $(1) | $(TLS_OUT)
 	@echo Compiling $$(<F)
-	@$$(CC) $(2) $$(TLS_FLAGS_$$(basename $$(@F))) $$(COPTIONS) -std=gnu11 $$(PATH_INC) -c -o $$@ $$<
+	@$$(CC) $(2) $$(TLS_FLAGS_$$(basename $$(@F))) $$(COPTIONS) -std=gnu11 $$(PATH_INC) -MMD -MP -c -o $$@ $$<
 endef
 $(foreach s,$(TLS_LIB_SRCS),$(eval $(call tls_object,$(s),$$(TLS_LIB_FLAGS))))
 $(foreach s,$(TLS_ENGINE_SRCS),$(eval $(call tls_object,$(s),$$(TLS_ENGINE_FLAGS))))
@@ -100,7 +100,9 @@ $(foreach s,$(TLS_ENGINE_SRCS),$(eval $(call tls_object,$(s),$$(TLS_ENGINE_FLAGS
 $(TLS_OUT):
 	@mkdir -p $@
 
-$(TLS_LIB): $(TLS_OBJS)
+# The archive is written anew from the objects listed here (ar's CREATE), so that no member of an earlier build stays
+# in it, and again when this list changes
+$(TLS_LIB): $(TLS_OBJS) $(PATH_SW)/system/tls_soft.mk
 	@$(CROSS)nm $(TLS_OUT)/psa_crypto_random.o | grep -q u1541_ctr_drbg_random || \
 	    { echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
 	@for f in pk pk_wrap; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_psa_verify_hash" || \
@@ -108,7 +110,10 @@ $(TLS_LIB): $(TLS_OBJS)
 	@$(CROSS)nm $(TLS_OUT)/ssl_tls.o | grep -q "U u1541_x509_crt_verify_with_ca_cb" || \
 	    { echo "the server's list is not measured (ssl_tls.o)"; exit 1; }
 	@echo Creating Archive $@
-	@$(CROSS)ar rcs $@ $(TLS_OBJS)
+	@printf '%s\n' 'CREATE $@' $(foreach o,$(TLS_OBJS),'ADDMOD $(o)') SAVE END | $(CROSS)ar -M
+
+# a changed header, the configuration's included, compiles its objects again
+-include $(TLS_OBJS:.o=.d)
 
 LIBS += $(TLS_LIB)
 $(OUTPUT)/$(PRJ).out: $(TLS_LIB)
