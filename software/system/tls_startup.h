@@ -52,7 +52,7 @@ typedef enum {
 tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib, bool (*cancelled)(void *context), void *context);
 
 // Before each handshake, after a successful tls_soft_prepare(): reads the TRNG and,
-// with Mbed TLS, makes up a first seed that had no bytes of the WiFi module.
+// with Mbed TLS, reseeds the generator once, from the TRNG and the WiFi module.
 // TLS_SOFT_ENTROPY_LOST when the TRNG has died since the open, TLS_SOFT_FAILED
 // when the engine has had a fault. The start-up never waits for the WiFi module:
 // this call does, up to TRNG_SECOND_SOURCE_MAX_WAIT_MS for one that is ready and

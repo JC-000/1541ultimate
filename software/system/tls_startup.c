@@ -123,8 +123,8 @@ tls_soft_result_t tls_soft_before_handshake(tls_soft_lib_t lib)
     if (!trng_delivers()) {
         return TLS_SOFT_ENTROPY_LOST;
     }
-    if (l->before_handshake) {
-        l->before_handshake();
+    if (l->before_handshake && l->before_handshake() != 0) {
+        return TLS_SOFT_ENTROPY_LOST;
     }
     return TLS_SOFT_OK;
 }

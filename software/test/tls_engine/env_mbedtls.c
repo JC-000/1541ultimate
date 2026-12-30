@@ -1,6 +1,6 @@
 /* env_mbedtls.c: engine_table.c's environment for tls_engine.c in the port (software/system/tls_port) on Mbed TLS with
  * the field engine driver, the engine model in place of the engine and a stubbed seed CSR under the shipping TRNG
- * driver and entropy callback. The clock runs through platform_time.cc from sntp_utc_now() in env_clock.cc. */
+ * driver and entropy callback. The clock runs through tls_time.cc from sntp_utc_now() in env_clock.cc. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>

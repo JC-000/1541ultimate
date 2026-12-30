@@ -175,7 +175,7 @@ uint32_t field_engine_io_read(uint32_t offset)
 void field_engine_io_write(uint32_t offset, uint32_t value) { (void)offset; (void)value; engine_access(); }
 
 // ---- the libraries ----------------------------------------------------------------
-static psa_status_t psa_init_result, wiring_result;
+static psa_status_t psa_init_result, wiring_result, reseed_result;
 static int enable_fails, register_fails, wolf_init_fails, wolf_refs, make_up_result;
 // the drivers' engines: enabled, and faulted since
 static int mb_enabled, mb_faulted, wolf_registered, wolf_faulted;
@@ -255,7 +255,7 @@ psa_status_t psa_random_reseed(const uint8_t *perso, size_t size)
 {
     CHECK(perso == NULL && size == 0);
     event("reseed");
-    return PSA_SUCCESS;
+    return reseed_result;
 }
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
 {
@@ -427,15 +427,20 @@ static void dies_later(void)
     CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY); // the next open
     CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NO_ENTROPY);
 }
-static void make_up_each_handshake(void)
+// One full reseed for each handshake, whether or not the generator already holds bytes
+// of the module; the draws in the handshake then only read the TRNG (tls_drbg_check.c)
+static void reseed_each_handshake(void)
 {
     CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
-    CHECK(count("make_up") == 0);
+    CHECK(count("reseed") == 0);
     events[0] = 0;
-    make_up_result = 1;
+    make_up_result = 0;
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
+    CHECK(count("reseed") == 1);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
-    CHECK(count("make_up") == 2 && count("reseed") == 2);
+    CHECK(count("reseed") == 2);
+    reseed_result = PSA_ERROR_INSUFFICIENT_ENTROPY; // the TRNG died inside the reseed
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_ENTROPY_LOST);
 }
 static void handshake_without_start(void)
 {
@@ -679,7 +684,7 @@ int main(int argc, char **argv)
 #define CASE(x) { #x, x }
         CASE(order_mbedtls), CASE(order_wolfssl), CASE(both_libraries), CASE(not_built), CASE(no_engine_build),
         CASE(no_trng), CASE(dead_at_boot), CASE(silent_at_boot), CASE(silent_then_good), CASE(dies_later),
-        CASE(make_up_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
+        CASE(reseed_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
         CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(fault_mbedtls), CASE(fault_wolfssl),
         CASE(fault_stays), CASE(fault_dead_trng), CASE(abort_mbedtls), CASE(abort_wolfssl), CASE(locks), CASE(times), CASE(stack),
     };

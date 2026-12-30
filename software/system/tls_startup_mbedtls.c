@@ -53,14 +53,12 @@ static int wiring_check(void)
     return (ecc_psa_driver_check_wiring() == PSA_SUCCESS) ? 0 : -1;
 }
 
-static void reseed(void)
+// The one full reseed of a handshake: the TRNG, with the WiFi module's bytes over it
+// when it can be asked. The draws of the handshake then only read the TRNG
+// (tls_drbg_check.c). A failed reseed leaves the generator usable.
+static int before_handshake(void)
 {
-    (void)psa_random_reseed(NULL, 0); // a failure leaves the generator usable
-}
-
-static void before_handshake(void)
-{
-    (void)trng_mbedtls_make_up_second_source(reseed);
+    return (psa_random_reseed(NULL, 0) == PSA_SUCCESS) ? 0 : -1;
 }
 
 // As at the start: the enable runs the known answer test

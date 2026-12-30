@@ -34,10 +34,14 @@ if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libmbed.a" ]; then
     rm -rf "$OUT/obj" "$OUT/libmbed.a"
     mkdir -p "$OUT/obj"
     echo "building the library"
+    # its draws ask the TRNG first (tls_drbg_check.c)
+    $CC -std=gnu11 $FLAGS $SAN $INCLUDES -Dmbedtls_ctr_drbg_random=u1541_ctr_drbg_random \
+        -c "$T/core/psa_crypto_random.c" -o "$OUT/obj/psa_crypto_random.o"
     for source in "$T"/core/*.c "$T"/drivers/builtin/src/*.c "$T"/extras/*.c "$T"/platform/*.c \
             "$T"/utilities/*.c "$T"/dispatch/*.c "$MBED"/library/*.c; do
         [ -f "$source" ] || continue
         case $(basename "$source") in x509write*) continue ;; esac   # need PK writing, which is off
+        [ "$(basename "$source")" = psa_crypto_random.c ] && continue
         printf '%s\0%s\0' "$source" "$OUT/obj/$(basename "$source" .c).o"
     done | xargs -0 -n 2 -P "$JOBS" sh -c '$0 -c "$1" -o "$2"' "$CC -std=gnu11 $FLAGS $SAN $(echo $INCLUDES)"
     ar rcs "$OUT/libmbed.a" "$OUT"/obj/*.o 2>/dev/null
@@ -46,12 +50,15 @@ fi
 # The committed trust root table is what cacert.pem gives, and the generator refuses what it should
 make -s -C "$SYSTEM/trust_roots" check
 
+nm "$OUT/obj/psa_crypto_random.o" | grep -q 'u1541_ctr_drbg_random' || {
+    echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
+
 rm -rf "$OUT/path" "$OUT/env" "$OUT/product"
 mkdir -p "$OUT/path" "$OUT/env" "$OUT/product"
 W="-Wall -Wextra -Werror"
 P="$CC -std=gnu11 $FLAGS $SAN $INCLUDES"
 # The library path: what the firmware would link
-for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c field_engine.c trng.c trng_mbedtls.c; do
+for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c field_engine.c trng.c trng_mbedtls.c tls_drbg_check.c; do
     $P $W -c "$SYSTEM/$source" -o "$OUT/path/${source%.c}.o"
 done
 $P $PORT $W -Wno-unused-parameter -Wno-sign-compare -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"
@@ -61,7 +68,7 @@ for source in root_table.c root_bundle.c roots_mbedtls.c; do
 done
 # What BUNDLE reads in the firmware: checked with the rest, not linked here (env_mbedtls.c gives the rows' own roots)
 $P $PORT $W -c "$SYSTEM/tls_port/tls_port_roots.c" -o "$OUT/product/tls_port_roots.o"
-$CXX $FLAGS $SAN $INCLUDES -I"$SOFTWARE/network" $W -c "$SYSTEM/mbedtls/platform_time.cc" -o "$OUT/path/platform_time.o"
+$CXX $FLAGS $SAN $INCLUDES -I"$SOFTWARE/network" -DTLS_SOFT_MBEDTLS=1 $W -c "$SYSTEM/tls_time.cc" -o "$OUT/path/tls_time.o"
 
 # The check must see a call: a probe that makes one has to fail it
 printf '#include <time.h>\nlong probe(void) { return (long)time(NULL); }\n' | $CC -x c -c - -o "$OUT/env/probe.o"

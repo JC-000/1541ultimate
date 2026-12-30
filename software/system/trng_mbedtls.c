@@ -23,6 +23,7 @@ void trng_mbedtls_test_wiped(const void *buffer, size_t length);
 static const trng_second_source_t *second;
 static trng_second_stats_t stats;
 static uint32_t failures;
+static uint32_t health_checks;
 // The library's generator has been given bytes of the second source
 static uint8_t holds_second;
 static uint8_t held; // the second source is left alone
@@ -66,6 +67,25 @@ void trng_mbedtls_hold_second_source(int hold)
 uint32_t trng_mbedtls_failures(void)
 {
     return failures;
+}
+
+uint32_t trng_mbedtls_health_checks(void)
+{
+    return health_checks;
+}
+
+int trng_mbedtls_health(void)
+{
+    uint8_t word[2];
+
+    health_checks++;
+    // the same answer to a dead TRNG as the callback's: see its decision point
+    if (trng_read(word, sizeof(word)) != TRNG_OK) {
+        failures++;
+        return TRNG_ENTROPY_INSUFFICIENT;
+    }
+    wipe(word, sizeof(word));
+    return 0;
 }
 
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))

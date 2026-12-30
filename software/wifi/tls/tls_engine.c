@@ -278,11 +278,6 @@ static int tls_psa_ready(void)
             ESP_LOGE(TAG, "psa_crypto_init: %d", (int)status);
             return 0;
         }
-#ifdef TLS_ENGINE_PORT
-        if (!tls_port_psa_ready()) {
-            return 0;
-        }
-#endif
         psa_ready = 1;
     }
     return 1;

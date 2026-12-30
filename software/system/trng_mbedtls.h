@@ -94,6 +94,13 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void);
 // sees it move knows that a failed library call failed for lack of entropy.
 uint32_t trng_mbedtls_failures(void);
 
+// Before a draw from the library's generator (tls_drbg_check.c): reads one word of the
+// TRNG. 0, or TRNG_ENTROPY_INSUFFICIENT when it gives none, which counts as a failure
+// above. A seeded generator would go on answering without the TRNG.
+int trng_mbedtls_health(void);
+// How often it was asked, for diagnostics: one for each draw
+uint32_t trng_mbedtls_health_checks(void);
+
 // The first seed may have been made before the source was there: at start-up, before
 // the module answered, or on a task that must not wait. The library seeds again only
 // after many requests. So the code that sets the library up calls this after

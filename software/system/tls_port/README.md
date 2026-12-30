@@ -15,7 +15,8 @@ headers of those names in other objects.
 | `tls_port_freertos.c` | firmware |
 | `tls_port_roots.c` | firmware: the table trust mode BUNDLE reads (a host test gives its own) |
 | `../trust_roots/{root_table,root_bundle,roots_mbedtls}.c` | host and firmware: the roots, their lookup, the Mbed TLS CA callback |
-| `../mbedtls/platform_time.cc` | host and firmware: the one clock, `sntp_utc_now()` |
+| `../tls_time.cc` | host and firmware: the one clock, `sntp_utc_now()` |
+| `../tls_drbg_check.c` | host and firmware: every draw asks the TRNG first |
 
 What the engine needs before `tls_open()` and this directory does not do (start-up code):
 `mbedtls_threading_set_alt()`, the ECC driver's lock and attach, and the Mbed TLS `mbedtls_ms_time()`.
