@@ -714,6 +714,54 @@ static void test_health(void)
     reset_rng(RNG_GOOD);
 }
 
+// What the last seed was made of
+static int seeded_with(int words, int second_bytes, int holds)
+{
+    trng_seed_status_t s;
+    trng_mbedtls_seed_status(&s);
+    return s.words == words && s.second_bytes == second_bytes && s.holds_second == holds;
+}
+
+static void test_status(void)
+{
+    trng_seed_status_t before, s;
+    CHECK(trng_mbedtls_set_second_source(&fake) == 0);
+    reset_source(SRC_GOOD);
+    trng_mbedtls_generator_dropped();
+    CHECK(seeded_with(0, 0, 0));
+    trng_mbedtls_hold_second_source(1); // as at the start-up
+    next_batch();
+    CHECK(seeded_with(1600, 0, 0));
+    next_batch();
+    CHECK(seeded_with(3200, 0, 0));
+    trng_mbedtls_hold_second_source(0);
+    next_batch();
+    CHECK(seeded_with(256, 128, 1));
+    src_mode = SRC_ERROR;
+    next_batch();
+    CHECK(seeded_with(256, 0, 1));
+    // two fetches of a start add up, to what a byte holds
+    trng_mbedtls_generator_dropped();
+    src_mode = SRC_GOOD;
+    next_batch();
+    next_batch();
+    CHECK(seeded_with(3200, 255, 1));
+    trng_mbedtls_seed_status(&before);
+    reset_rng(RNG_DEAD); // no words is not a health test's refusal
+    expect_failure();
+    trng_mbedtls_seed_status(&s);
+    CHECK(s.health_refusals == before.health_refusals && seeded_with(0, 0, 0));
+    reset_rng(RNG_PATTERN);
+    pattern = one_word;
+    expect_failure();
+    CHECK(trng_mbedtls_health() == TRNG_ENTROPY_INSUFFICIENT);
+    trng_mbedtls_seed_status(&s);
+    CHECK(s.health_refusals == before.health_refusals + 2);
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_GOOD);
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+}
+
 int main(void)
 {
     test_hash();
@@ -722,6 +770,7 @@ int main(void)
     test_trng_fails();
     test_flags();
     test_health();
+    test_status();
     test_wipes();
     test_second_source(); // from here on a source is registered
     test_make_up();

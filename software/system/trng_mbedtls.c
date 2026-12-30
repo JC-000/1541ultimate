@@ -39,6 +39,9 @@ static uint8_t holds_second;
 // Words hashed for the generator since it was last started, up to TRNG_START_WORDS
 static uint16_t start_words;
 static uint8_t held; // the second source is left alone
+static uint32_t health_refusals;
+static uint16_t seed_words;  // of the last seed or reseed
+static uint16_t seed_second; // the second source's bytes in it
 
 // ---- health tests -------------------------------------------------------------
 // The hardware tests its raw bits (trng.vhd); these test the words that come out of
@@ -191,6 +194,8 @@ void trng_mbedtls_generator_dropped(void)
 {
     holds_second = 0;
     start_words = 0;
+    seed_words = 0;
+    seed_second = 0;
 }
 
 void trng_mbedtls_hold_second_source(int hold)
@@ -208,6 +213,14 @@ uint32_t trng_mbedtls_health_checks(void)
     return health_checks;
 }
 
+void trng_mbedtls_seed_status(trng_seed_status_t *status)
+{
+    status->health_refusals = health_refusals;
+    status->words = seed_words;
+    status->second_bytes = (seed_second > 255) ? 255 : (uint8_t)seed_second;
+    status->holds_second = holds_second;
+}
+
 int trng_mbedtls_health(void)
 {
     uint8_t word[2];
@@ -216,6 +229,7 @@ int trng_mbedtls_health(void)
     // the same answer to a dead TRNG as the callback's: see its decision point
     if (trng_read(word, sizeof(word)) != TRNG_OK || !healthy(word, sizeof(word))) {
         failures++;
+        health_refusals += (health.failed != 0);
         return TRNG_ENTROPY_INSUFFICIENT;
     }
     wipe(word, sizeof(word));
@@ -265,6 +279,7 @@ static void add_second_source(trng_hash_t *hash, size_t output_size)
         } else {
             trng_hash_update(hash, bytes, n);
             holds_second = 1;
+            seed_second = (uint16_t)(seed_second + n);
             stats.mixed++;
         }
     } else if (got < 0) {
@@ -314,6 +329,10 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
     while (per_block * blocks < words) { // no divide instruction on the rvlite CPU
         per_block++;
     }
+    if (!starting || start_words == 0) {
+        seed_words = 0;
+        seed_second = 0;
+    }
     // Last block first: the second source is asked only when the TRNG has delivered for the others
     for (size_t block = blocks; good && block-- > 0;) {
         size_t at = block * BLOCK_OUTPUT;
@@ -341,9 +360,13 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
         // given before. After a failed reseed this costs one more reseed.
         holds_second = 0;
         start_words = 0;
+        seed_words = 0;
+        seed_second = 0;
         failures++;
+        health_refusals += (health.failed != 0);
         return TRNG_ENTROPY_INSUFFICIENT;
     }
+    seed_words = (uint16_t)(seed_words + per_block * blocks);
     if (starting) {
         start_words = (uint16_t)(start_words + words);
     }

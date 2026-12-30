@@ -82,6 +82,16 @@ typedef struct {
     uint32_t empty;   // claimed success, but every byte was zero
 } trng_second_stats_t;
 
+// How the library's generator was last seeded or reseeded, for diagnostics ($23 $FF)
+typedef struct {
+    uint32_t health_refusals; // callbacks and draw checks refused since start-up because a health test failed
+    uint16_t words;           // TRNG words hashed; the first seed of a generator counts its two callbacks together
+    uint8_t second_bytes;     // bytes of the second source among them, up to 255
+    uint8_t holds_second;     // the generator holds bytes of the second source, from this or an earlier seed
+} trng_seed_status_t;
+
+void trng_mbedtls_seed_status(trng_seed_status_t *status);
+
 // 'source' has to stay valid; NULL removes it. Returns -1, and registers nothing,
 // when one of the three functions is missing.
 int trng_mbedtls_set_second_source(const trng_second_source_t *source);

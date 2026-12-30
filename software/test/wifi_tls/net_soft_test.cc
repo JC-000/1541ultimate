@@ -633,8 +633,8 @@ static void test_open(void)
     check(r.status == "00,OK" && r.data.size() == 16 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == 1,
           "info $FF: ready, entropy and time bits, back end 1 (got %02x, %d)", r.data.size() == 16 ? r.data[4] : 0,
           r.data.size() == 16 ? r.data[15] : -1);
-    // a deliberate difference: there is no module application, so bytes 6-8 are 0
-    check(r.data.size() == 16 && r.data[6] == 0 && r.data[7] == 0 && r.data[8] == 0, "info $FF: module version 0.0");
+    // a deliberate difference: there is no module application, so bytes 6-8 say how the generator was seeded
+    // (test_first_commands)
 
     struct { const char *name; int version; uint8_t ems_bit; int no_ems; } cases[] = {
         { "TLS 1.3", 0x0304, 0, 0 }, { "TLS 1.2", 0x0303, 1, 0 }, { "TLS 1.2 without EMS", 0x0303, 0, 1 } };
@@ -1051,6 +1051,80 @@ static void in_child(const char *what, int (*run_case)(void))
     check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "%s", what);
 }
 
+// --- the second entropy source ------------------------------------------------------------
+
+static int module_mode; // 0: not ready; 1, 2: its bytes; 3: it fails
+static int module_ready(void) { return module_mode != 0; }
+static int module_may_wait(void) { return 1; }
+static int module_fetch(uint8_t *bytes_out, size_t n)
+{
+    if (module_mode == 3) {
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        bytes_out[i] = (uint8_t)(i * 7 + module_mode);
+    }
+    return (int)n;
+}
+static const trng_second_source_t module_source = { module_ready, module_may_wait, module_fetch };
+
+// $23 $FF bytes 6-8 with a back end here: how the generator was last seeded (doc/uci_tls.md)
+static void seeded_as(const char *what, int held, int words, int module_bytes)
+{
+    Res r = info(0xFF);
+    check(r.status == "00,OK" && r.data.size() == 16 && (r.data[6] >> 7) == held && (r.data[6] & 0x7F) == 0 &&
+          r.data[7] == words / 32 && r.data[8] == module_bytes,
+          "$23 $FF %s: holds %d, %d words, %d module bytes (%02x %02x %02x)", what, held, words, module_bytes,
+          r.data.size() == 16 ? r.data[6] : 0, r.data.size() == 16 ? r.data[7] : 0, r.data.size() == 16 ? r.data[8] : 0);
+}
+
+static void open_and_close(const char *what)
+{
+    Res r = open_tls();
+    check(r.status == "00,OK", "%s: 00,OK (%s)", what, r.status.c_str());
+    close_cmd(handle(r));
+}
+
+static int status_start(void)
+{
+    fresh(2);
+    seeded_as("before the first seed", 0, 0, 0);
+    upload(der_of(ca)); // the start-up, and no handshake
+    seeded_as("after the start-up", 0, 3200, 0);
+    return 0;
+}
+
+static int status_no_module(void)
+{
+    fresh(2);
+    open_and_close("no second source");
+    seeded_as("with no second source", 0, 256, 0);
+    return 0;
+}
+
+static int status_module(void)
+{
+    fresh(2);
+    module_mode = 1;
+    trng_mbedtls_set_second_source(&module_source);
+    open_and_close("a second source");
+    seeded_as("with a second source", 1, 256, 128);
+    module_mode = 3; // fails from now on
+    open_and_close("a second source that stopped answering");
+    seeded_as("when it stops answering", 1, 256, 0);
+    return 0;
+}
+
+static int status_module_fails(void)
+{
+    fresh(2);
+    module_mode = 3;
+    trng_mbedtls_set_second_source(&module_source);
+    open_and_close("a failing second source");
+    seeded_as("with a failing second source", 0, 256, 0);
+    return 0;
+}
+
 // $22 before any $21: it has to start the library itself
 static int first_ca(void)
 {
@@ -1097,6 +1171,8 @@ static int stuck_at_start(void)
     r = info(0xFF);
     check(r.data.size() == 16 && (r.data[4] & 0x02) == 0, "... and $23 $FF has no entropy bit (%02x)",
           r.data.size() == 16 ? r.data[4] : 0);
+    check(r.data.size() == 16 && (r.data[6] & 0x7F) >= 1, "... and counts the health test's refusals (%02x)",
+          r.data.size() == 16 ? r.data[6] : 0);
     nothing_left("stuck TRNG");
     return 0;
 }
@@ -1124,6 +1200,10 @@ static void test_first_commands(void)
 {
     printf("The first command since power-on\n");
     in_child("$22 as the first command", first_ca);
+    in_child("how the generator was seeded: the start-up", status_start);
+    in_child("... with no second source", status_no_module);
+    in_child("... with a second source", status_module);
+    in_child("... with a failing one", status_module_fails);
     in_child("a CPU without an engine", no_engine);
     in_child("a TRNG stuck on one word", stuck_at_start);
     in_child("a slow start-up is timed", slow_first_open);
@@ -1550,23 +1630,6 @@ static void test_cert_list(void)
     m.insert(m.end(), behind.begin() + 4, behind.end());
     check(!list_over(m, 1), "bytes behind the TLS 1.3 list are not counted");
 }
-
-// --- the second entropy source ------------------------------------------------------------
-
-static int module_mode; // 0: not ready; 1, 2: its bytes; 3: it fails
-static int module_ready(void) { return module_mode != 0; }
-static int module_may_wait(void) { return 1; }
-static int module_fetch(uint8_t *bytes_out, size_t n)
-{
-    if (module_mode == 3) {
-        return -1;
-    }
-    for (size_t i = 0; i < n; i++) {
-        bytes_out[i] = (uint8_t)(i * 7 + module_mode);
-    }
-    return (int)n;
-}
-static const trng_second_source_t module_source = { module_ready, module_may_wait, module_fetch };
 
 // One process number for all: the library reseeds after a fork with the number mixed in (psa_crypto_random.c), which
 // would make every copy below differ whatever the module sends

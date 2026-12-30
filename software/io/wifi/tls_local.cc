@@ -23,6 +23,7 @@ extern "C" {
 #include "engine_detect.h"
 #include "tls_backend.h"
 #include "tls_soft_gate.h"
+#include "trng_mbedtls.h"
 
 #ifndef TLS_LOCAL_LIB
 #if defined(TLS_SOFT_MBEDTLS)
@@ -90,11 +91,17 @@ static bool local_available(void)
     return engine_available() != 0;
 }
 
-// $23 $FF bytes 6-8 are the module application's version, 0 without one. There is none here.
+// $23 $FF bytes 6-8 are the module application's version, and there is no module application behind this back end.
+// They say here how the generator was last seeded (doc/uci_tls.md): byte 6 whether it holds bytes of the second source
+// (bit 7) and the refusals by a health test (bits 0-6), byte 7 the TRNG words / 32, byte 8 the second source's bytes.
 static void local_version(uint16_t *major, uint16_t *minor)
 {
-    *major = 0;
-    *minor = 0;
+    trng_seed_status_t seed;
+    trng_mbedtls_seed_status(&seed);
+    uint32_t refusals = (seed.health_refusals > 127) ? 127 : seed.health_refusals;
+    uint32_t words = seed.words >> 5;
+    *major = (uint16_t)((seed.holds_second ? 0x80 : 0) | refusals);
+    *minor = (uint16_t)(((words > 255) ? 255 : words) | (seed.second_bytes << 8));
 }
 
 // Sessions and the CA are never lost behind the network target's back
