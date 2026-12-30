@@ -1,0 +1,14 @@
+{
+    "prefix":       "u1541_ecc",
+    "type":         "transparent",
+    "mbedtls/h_condition":   "defined(U1541_ECC_DRIVER_ENABLED)",
+    "headers":      ["ecc_psa_driver.h"],
+    "capabilities": [
+        {
+            "_comment": "generate_key, key_agreement and verify_hash are not generated from JSON; they are in the template",
+            "mbedtls/c_condition": "defined(U1541_ECC_DRIVER_ENABLED)",
+            "entry_points": ["import_key", "export_public_key"],
+            "fallback": true
+        }
+    ]
+}
