@@ -96,6 +96,7 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 // operations of a connection run. Do not call wolfSSL_UseKeyShare() or
 // wolfSSL_NoKeyShares() on the object: a second call for the hybrid makes its
 // keys again and leaks the first ones unwiped.
+// The task needs 4.5 KB of stack below this call, as for the three below.
 //
 // Returns 0 with the object in *ssl, or an error with NULL there:
 //   BAD_STATE_E   another connection object of the context exists
