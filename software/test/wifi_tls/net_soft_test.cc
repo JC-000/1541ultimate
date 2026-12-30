@@ -25,6 +25,7 @@ extern "C" {
 #include "field_engine_model.h"
 #include "psa/crypto.h"
 #include "root_table.h"
+#include "tls_backend.h"
 #include "tls_verify_guard.h"
 #include "trng.h"
 #include "trng_mbedtls.h"
@@ -97,6 +98,9 @@ static FakeConfigStore store;
 FakeNetworkConfig networkConfig = { &store };
 
 static int dead_trng;
+static int no_trng;          // a CPU without one: the CSR reads zero
+static int stuck_trng;       // the CSR gives one word for ever
+static long trng_dies_at;    // one DEAD answer at this read from now; 0: never
 static int locks_held, locks_made;
 static void (*in_engine_hook)(void); // runs once, when the engine's lock is next taken: inside a library call
 
@@ -104,7 +108,13 @@ extern "C" {
 uint32_t trng_read_seed(void)
 {
     static uint32_t prng = 0x2545F491;
-    if (dead_trng) {
+    if (no_trng) {
+        return 0;
+    }
+    if (stuck_trng) {
+        return ((uint32_t)TRNG_ES16 << 30) | 0xA5C3;
+    }
+    if (dead_trng || (trng_dies_at && --trng_dies_at == 0)) {
         return (uint32_t)TRNG_DEAD << 30;
     }
     prng ^= prng << 13;
@@ -474,6 +484,9 @@ static void fresh(int backend)
     world_abort_hook = NULL;
     in_engine_hook = NULL;
     dead_trng = 0;
+    stuck_trng = 0;
+    trng_dies_at = 0;
+    trng_mbedtls_health_reset();
     world_sntp = (uint32_t)time(NULL);
     store.tls_backend = backend;
     world_peer = (backend == 2) ? peer : NULL;
@@ -1021,6 +1034,227 @@ static void test_oom(void)
     }
 }
 
+// --- the first command since power-on, in a process of its own ---------------------------
+
+static void in_child(const char *what, int (*run_case)(void))
+{
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        failures = 0;
+        run_case();
+        _exit(failures ? 1 : 0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "%s", what);
+}
+
+// $22 before any $21: it has to start the library itself
+static int first_ca(void)
+{
+    fresh(2);
+    Res r = upload(der_of(ca));
+    check(r.status == "00,OK", "$22 first after power-on: an EC root is taken (%s)", r.status.c_str());
+    r = open_tls(1);
+    check(handle(r) >= 0, "then CUSTOM connects (%s)", r.status.c_str());
+    close_cmd(handle(r));
+    nothing_left("first $22");
+    return 0;
+}
+
+// No TRNG, so (ENGINE_DETECT=1) no engine: no TLS in software at all
+static int no_engine(void)
+{
+    no_trng = 1;
+    fresh(2);
+    Res r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[4] & 0x01) == 0, "no engine: $23 $FF does not say ready (%02x)",
+          r.data.size() == 16 ? r.data[4] : 0);
+    r = open_tls();
+    check(r.status == "90,TLS NOT AVAILABLE", "no engine: $21 answers 90 (%s)", r.status.c_str());
+    check(upload(der_of(ca)).status == "90,TLS NOT AVAILABLE", "no engine: $22 answers 90");
+    nothing_left("no engine");
+    return 0;
+}
+
+// A TRNG stuck on one word from power-on never seeds the generator
+static int stuck_at_start(void)
+{
+    stuck_trng = 1;
+    reset_c64();
+    world_reset();
+    world_sntp = (uint32_t)time(NULL);
+    store.tls_backend = 2;
+    world_peer = peer;
+    set_root(ca);
+    script_default();
+    Res r = open_tls();
+    check(r.status == "87,NO ENTROPY SOURCE", "one repeated word at the first OPEN: 87 (%s)", r.status.c_str());
+    stuck_trng = 0; // the failure stays until the next start
+    check(open_tls().status == "87,NO ENTROPY SOURCE", "... and stays");
+    r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[4] & 0x02) == 0, "... and $23 $FF has no entropy bit (%02x)",
+          r.data.size() == 16 ? r.data[4] : 0);
+    nothing_left("stuck TRNG");
+    return 0;
+}
+
+static void test_first_commands(void)
+{
+    printf("The first command since power-on\n");
+    in_child("$22 as the first command", first_ca);
+    in_child("a CPU without an engine", no_engine);
+    in_child("a TRNG stuck on one word", stuck_at_start);
+}
+
+// --- what a command cannot show, asked of the back end itself ----------------------------
+
+extern const tls_backend_t tls_backend_mbedtls;
+
+static int asks, cancel_from; // the predicate says yes from this ask on
+static bool cancel_at(void *) { return ++asks >= cancel_from; }
+
+static uint32_t reseeds(void)
+{
+    const trng_second_stats_t *s = trng_mbedtls_second_stats();
+    return s->absent + s->no_wait + s->mixed + s->failed + s->short_read + s->empty;
+}
+
+static void test_backend_calls(void)
+{
+    printf("The back end's own answers\n");
+    warm_up();
+    fresh(2);
+    const tls_backend_t &be = tls_backend_mbedtls;
+    wifi_tls_open_t open = {};
+    open.trust = 0;
+    open.slot = 0;
+    open.tag = 77;
+    open.time_source = WIFI_TLS_TIME_NIOS;
+    open.unix_time = (uint32_t)time(NULL);
+    open.sni = "example.com";
+    open.sni_len = 11;
+    wifi_tls_cancel_t cancel = { cancel_at, NULL, false, 0 };
+    int esp_err;
+    uint8_t reason;
+    for (int from = 1; from <= 3; from++) {
+        asks = 0;
+        cancel_from = from;
+        uint32_t before = reseeds();
+        int result = be.open(&open, 1000, &cancel, &esp_err, &reason);
+        // asked after the start-up, again before the reseed, and after it
+        check(result == WIFI_TLS_BUSY && tls_sessions_open() == 0 && reseeds() - before == (from == 3 ? 1u : 0u),
+              "open, aborted from ask %d: BUSY, no session, %u reseeds (%d)", from, reseeds() - before, result);
+    }
+    wifi_tls_open_t longer = open;
+    longer.sni_len = WIFI_TLS_MAX_SNI + 1;
+    check(be.open(&longer, 1000, NULL, &esp_err, &reason) == WIFI_TLS_TOO_LONG, "open: a name over %d bytes",
+          WIFI_TLS_MAX_SNI);
+
+    check(be.open(&open, 1000, NULL, &esp_err, &reason) == 0 && tls_sessions_open() == 1, "open");
+    static uint8_t out[4096];
+    wifi_tls_step_t step = {};
+    step.ct_out = out;
+    step.ct_out_room = sizeof(out);
+    step.pt_out = out;
+    step.pt_out_room = sizeof(out);
+    asks = 0;
+    cancel_from = 1;
+    check(be.step(0, 77, &step, 1000, &cancel) == WIFI_TLS_UNSENT, "step, aborted before the engine: UNSENT");
+    cancel.use_deadline = true;
+    cancel.deadline = world_tick - 1;
+    check(be.step(0, 77, &step, 1000, &cancel) == WIFI_TLS_BUSY, "step, past the deadline: BUSY");
+    cancel.deadline = world_tick + 1000;
+    check(be.step(0, 77, &step, 1000, &cancel) == WIFI_TLS_UNSENT, "step, aborted within the deadline: UNSENT");
+    cancel.use_deadline = false;
+    check(be.close_send(0, 77) == 0 && tls_sessions_open() == 0, "close_send closes and answers 0");
+
+    bytes der = der_of(ca);
+    uint8_t reject;
+    for (int from = 1; from <= 2; from++) {
+        be.close_all(&esp_err, 1000);
+        asks = 0;
+        cancel_from = from;
+        int result = be.set_ca(der.data(), (uint16_t)der.size(), 5, &esp_err, &reject, 1000, &cancel);
+        open.trust = WIFI_TLS_TRUST_CUSTOM;
+        open.ca_tag = 5;
+        check(result == WIFI_TLS_BUSY && be.open(&open, 1000, NULL, &esp_err, &reason) != 0,
+              "set_ca, aborted from ask %d: BUSY and no CA held (%d)", from, result);
+    }
+    nothing_left("back end calls");
+
+    // $23 $FF: what it says without a TRNG and without a clock
+    fresh(2);
+    dead_trng = 1;
+    Res r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[4] & 0x02) == 0, "$23 $FF: no entropy bit with a dead TRNG (%02x)",
+          r.data.size() == 16 ? r.data[4] : 0);
+    fresh(2);
+    world_sntp = 0;
+    r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[4] & 0x04) == 0, "$23 $FF: no time bit without a clock (%02x)",
+          r.data.size() == 16 ? r.data[4] : 0);
+
+    // the reseed fails although the TRNG read before it worked: 87, not 17, and no connection
+    int words = 0;
+    for (long at = 1; at < 40; at++) {
+        fresh(2);
+        trng_dies_at = at;
+        uint32_t before = reseeds();
+        r = open_tls();
+        if (handle(r) >= 0) {
+            close_cmd(handle(r));
+        }
+        words += r.status != "87,NO ENTROPY SOURCE" && r.status != "13,TLS HANDSHAKE FAILED: NO ENTROPY";
+        if (r.status != "87,NO ENTROPY SOURCE" && r.status != "13,TLS HANDSHAKE FAILED: NO ENTROPY") {
+            printf("  note  TRNG dead for read %ld: %s (%u reseeds)\n", at, r.status.c_str(), reseeds() - before);
+        }
+        nothing_left("a TRNG that fails once");
+    }
+    check(words == 0, "a TRNG that answers DEAD once, at any of the first reads of an OPEN: 87 or NO ENTROPY (%d others)",
+          words);
+    // ... and inside the reseed itself
+    fresh(2);
+    trng_dies_at = 20;
+    r = open_tls();
+    check(r.status == "87,NO ENTROPY SOURCE", "a TRNG that fails inside the reseed: 87 (%s)", r.status.c_str());
+
+    // an abort noted before the engine ran takes nothing from the stream
+    fresh(2);
+    int h = handle(open_tls());
+    write_cmd(h, "abcdef");
+    world_advance(10);
+    {
+        static uint8_t b[8] = { 3, 0x10, (uint8_t)h, 100, 0 };
+        static NetJob j;
+        b[2] = (uint8_t)h;
+        memset(&j, 0, sizeof(j));
+        j.in_use = true;
+        j.cancel = true;
+        j.opened = -1;
+        Message m = { 5, true, b }, *reply, *status;
+        net.job = &j;
+        net.cancel = &j.cancel;
+        net.execute(&m, &reply, &status);
+        net.cancel = NULL;
+        net.job = NULL;
+    }
+    std::string last;
+    std::string got = read_all(h, &last, 6);
+    check(got == "abcdef", "an aborted READ before the engine ran loses nothing (%s, %s)", got.c_str(), last.c_str());
+    close_cmd(h);
+    nothing_left("aborted READ");
+
+    // one call of over 65 s is reported as 65535 ms (last: the longest call is kept until reset)
+    fresh(2);
+    script.on_hello = []() { in_engine_hook = []() { world_advance(14000); }; };
+    open_tls();
+    r = info(0xFF);
+    check(r.data.size() == 16 && r.data[12] == 0xFF && r.data[13] == 0xFF, "$23 $FF: a call of 70 s reads 65535 (%d)",
+          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+}
+
 // --- what a server can make one handshake cost ------------------------------------------
 
 static std::vector<const cert_t *> extra_certs;
@@ -1192,6 +1426,7 @@ int main(void)
     fem_init(32, 4);
     make_certs();
     net.worker = (TaskHandle_t)&world_wake_task;
+    test_first_commands();
     test_oom_start();
     test_oom();
     test_rows();
@@ -1205,6 +1440,7 @@ int main(void)
     test_verify_bounds();
     test_signature_algorithms();
     test_priority();
+    test_backend_calls();
     printf("netsoft: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
