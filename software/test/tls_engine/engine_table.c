@@ -1103,6 +1103,122 @@ static void rows_record_sizes(void)
     }
 }
 
+// ---- chains and signatures ----
+
+typedef struct {
+    const char *name;
+    const cert_t *root, *inter, *leaf;
+} chain_t;
+
+static chain_t make_chain(const char *name, key_type_t root_key, key_type_t inter_key, key_type_t leaf_key,
+                          const char *md)
+{
+    chain_t k = { .name = name };
+    k.root = cert_make(name, root_key, NULL, NULL, 1, -DAY, 2 * DAY, md);
+    k.inter = cert_make("intermediate", inter_key, k.root, NULL, 1, -DAY, 2 * DAY, md);
+    k.leaf = cert_make("leaf", leaf_key, k.inter, "leaf.test", 0, -DAY, 2 * DAY, md);
+    return k;
+}
+
+// One connection to a server with this chain that may sign with sigalg only. hash 0: what it signed with is not asked
+static void chain_row(int version, const chain_t *k, const char *sigalg, int hash, int pss)
+{
+    ROW("chain %s, 0x%04x, server signs with %s", k->name, version, sigalg ? sigalg : "its default");
+    server_cfg_t cfg = server_of(version, k->leaf);
+    cfg.inter = k->inter;
+    cfg.sigalgs = sigalg;
+    conn_t *c = custom(&cfg, k->root, PEER_NORMAL, 0);
+    expect_up(c, version, 0, 29, version == V12, k->leaf);
+    if (hash) {
+        int got_hash = 0, got_pss = -1;
+        CHECK(server_signature(c->srv, &got_hash, &got_pss) && got_hash == hash && got_pss == pss,
+              "signed with SHA-%d, pss %d", got_hash, got_pss);
+    }
+    drop(c);
+}
+
+static void rows_chains(void)
+{
+    static const struct { const char *name, *pss_name; key_type_t key; } rsa[] = {
+        { "RSA-2048", "RSA-2048, certificates signed with PSS", KEY_RSA2048 },
+        { "RSA-3072", "RSA-3072, certificates signed with PSS", KEY_RSA3072 },
+        { "RSA-4096", "RSA-4096, certificates signed with PSS", KEY_RSA4096 },
+    };
+    static const struct { const char *pkcs1, *pss; int hash; } h[] = {
+        { "RSA+SHA256", "rsa_pss_rsae_sha256", 256 },
+        { "RSA+SHA384", "rsa_pss_rsae_sha384", 384 },
+        { "RSA+SHA512", "rsa_pss_rsae_sha512", 512 },
+    };
+    for (int i = 0; i < 3; i++) {
+        chain_t k = make_chain(rsa[i].name, rsa[i].key, rsa[i].key, rsa[i].key, "SHA256");
+        for (int j = 0; j < 3; j++) {
+            chain_row(V12, &k, h[j].pkcs1, h[j].hash, 0);
+            chain_row(V12, &k, h[j].pss, h[j].hash, 1);
+            chain_row(V13, &k, h[j].pss, h[j].hash, 1); // TLS 1.3 has no PKCS#1 v1.5 handshake signature
+        }
+        chain_t p = make_chain(rsa[i].pss_name, rsa[i].key, rsa[i].key, rsa[i].key, "PSS-SHA256");
+        chain_row(V12, &p, NULL, 0, 0);
+        chain_row(V13, &p, NULL, 0, 0);
+
+        chain_t other = make_chain("other root", rsa[i].key, rsa[i].key, rsa[i].key, "SHA256");
+        for (int v = V12; v <= V13; v++) {
+            ROW("chain %s under another root of its size, 0x%04x", rsa[i].name, v);
+            server_cfg_t cfg = server_of(v, k.leaf);
+            cfg.inter = k.inter;
+            conn_t *c = custom(&cfg, other.root, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+            ROW("chain %s without its intermediate, 0x%04x", rsa[i].name, v);
+            cfg.inter = NULL;
+            c = custom(&cfg, k.root, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        }
+    }
+
+    chain_t ec[] = {
+        make_chain("P-256", KEY_P256, KEY_P256, KEY_P256, "SHA256"),
+        make_chain("P-384", KEY_P384, KEY_P384, KEY_P384, "SHA384"),
+        make_chain("P-256 leaf under P-384", KEY_P384, KEY_P384, KEY_P256, "SHA384"),
+        make_chain("P-256 leaf under RSA-2048 under RSA-4096", KEY_RSA4096, KEY_RSA2048, KEY_P256, "SHA256"),
+    };
+    for (unsigned i = 0; i < sizeof(ec) / sizeof(ec[0]); i++) {
+        chain_row(V12, &ec[i], NULL, 0, 0);
+        chain_row(V13, &ec[i], NULL, 0, 0);
+    }
+    chain_row(V12, &ec[0], "ECDSA+SHA256", 256, 0);
+    chain_row(V12, &ec[1], "ECDSA+SHA256", 256, 0);
+    chain_row(V12, &ec[1], "ECDSA+SHA384", 384, 0);
+    chain_row(V13, &ec[1], "ECDSA+SHA384", 384, 0);
+}
+
+// A server that would rather sign with SHA-512 (nginx.org and others do, with P-256 and P-384 keys) still connects:
+// it takes another hash when the client does not list that one
+static void rows_sha512_preferred(void)
+{
+    static const char *list = "ECDSA+SHA512:ECDSA+SHA384:ECDSA+SHA256";
+    for (int p384 = 0; p384 < 2; p384++) {
+        for (int order = 0; order < 2; order++) {
+            ROW("a %s server that lists ECDSA with SHA-512 first, %s order", p384 ? "P-384" : "P-256",
+                order ? "its own" : "the client's");
+            const cert_t *leaf = p384 ? leaf384 : leaf256;
+            server_cfg_t cfg = server_of(V12, leaf);
+            cfg.sigalgs = list;
+            cfg.server_order = order;
+            conn_t *c = custom(&cfg, p384 ? root384 : root256, PEER_NORMAL, 0);
+            expect_up(c, V12, 0, 29, 1, leaf);
+            int hash = 0, pss = 0;
+            CHECK(server_signature(c->srv, &hash, &pss), "no signature");
+            if (env_offers_ecdsa_sha512() && order) {
+                CHECK(hash == 512, "signed with SHA-%d", hash);
+            } else if (!env_offers_ecdsa_sha512()) {
+                CHECK(hash == 256 || hash == 384, "signed with SHA-%d", hash);
+                CHECK(!order || hash == 384, "the server's second choice is SHA-384, signed with SHA-%d", hash);
+            }
+            drop(c);
+        }
+    }
+}
+
 int main(void)
 {
     env_init();
@@ -1126,6 +1242,8 @@ int main(void)
     rows_no_common_group();
     rows_tls12_policy();
     rows_record_sizes();
+    rows_chains();
+    rows_sha512_preferred();
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
