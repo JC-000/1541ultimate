@@ -1,0 +1,868 @@
+/* The UCI TLS commands over the soft back end, end to end on the host: the real network_target(_tls).cc, the real
+ * tls_local.cc, session engine, start-up, driver and Mbed TLS, with net_world's lwIP sockets leading to an OpenSSL
+ * server (test/tls_engine/table_server.c). Where a row also runs over the offload (net_world's pretend module told to
+ * answer the same case), both must answer the same status, byte for byte. Run: run_soft.sh */
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <string>
+#include "net_world.h"
+#include "network_config.h"
+#include "wifi_call.h"
+#define class struct // execute() and close_sockets_after_reset() are private
+#include "network_target.h"
+#undef class
+
+extern "C" {
+#include "table_server.h"
+#include "field_engine_model.h"
+#include "root_table.h"
+#include "trng.h"
+#include "trng_mbedtls.h"
+int tls_sessions_open(void);
+}
+
+extern NetworkTarget net;
+
+static int checks, failures;
+
+static void check(bool condition, const char *what, ...)
+{
+    char line[400];
+    va_list ap;
+    va_start(ap, what);
+    vsnprintf(line, sizeof(line), what, ap);
+    va_end(ap);
+    checks++;
+    failures += !condition;
+    printf("  %s  %s\n", condition ? "ok  " : "FAIL", line);
+}
+
+// --- what the firmware's side of the start-up needs ----------------------------------
+
+static FakeConfigStore store;
+FakeNetworkConfig networkConfig = { &store };
+
+static int dead_trng;
+static int locks_held, locks_made;
+static void (*in_engine_hook)(void); // runs once, when the engine's lock is next taken: inside a library call
+
+extern "C" {
+uint32_t trng_read_seed(void)
+{
+    static uint32_t prng = 0x2545F491;
+    if (dead_trng) {
+        return (uint32_t)TRNG_DEAD << 30;
+    }
+    prng ^= prng << 13;
+    prng ^= prng >> 17;
+    prng ^= prng << 5;
+    return ((uint32_t)TRNG_ES16 << 30) | (uint16_t)prng;
+}
+
+void *xSemaphoreCreateMutex(void)
+{
+    locks_made++;
+    return calloc(1, sizeof(int));
+}
+long xSemaphoreTake(void *mutex, uint32_t)
+{
+    (*(int *)mutex)++;
+    locks_held++;
+    if (in_engine_hook) {
+        void (*hook)(void) = in_engine_hook;
+        in_engine_hook = NULL;
+        hook();
+    }
+    return 1;
+}
+long xSemaphoreGive(void *mutex)
+{
+    if (*(int *)mutex <= 0) {
+        check(false, "a mutex given that was not held");
+    }
+    (*(int *)mutex)--;
+    locks_held--;
+    return 1;
+}
+void vSemaphoreDelete(void *mutex) { free(mutex); }
+uint32_t soft_tick_count(void) { return world_tick; }
+void soft_delay(uint32_t ticks) { world_advance(ticks); }
+void *xTaskGetCurrentTaskHandle(void) { return &locks_made; }
+void vTaskGetInfo(void *, void *status, long, int) { *(unsigned *)status = 1000; }
+int64_t tls_port_time_us(void) { return (int64_t)world_tick * 5000; }
+} // extern "C"
+
+size_t xPortGetFreeHeapSize(void) { return 1u << 20; }
+int wifi_call(const wifi_call_t *) { return WIFI_CALL_UNSENT; } // never reached: the module calls are net_world's
+bool wifi_module_ready(void) { return false; }
+
+// --- the trust roots of BUNDLE: the test's own -----------------------------------------
+
+static uint8_t root_der[2048];
+static root_entry_t root_entry[1];
+static root_table_t roots = { root_der, root_entry, 0 };
+extern "C" const root_table_t *tls_port_roots(void) { return &roots; }
+
+static void set_root(const cert_t *c)
+{
+    int n = cert_der(c, root_der, sizeof(root_der));
+    // the subject: walk the TBSCertificate to its sixth field (version, serial, algorithm, issuer, validity, subject)
+    const uint8_t *p = root_der;
+    auto length = [](const uint8_t *&q) {
+        size_t len = q[1];
+        int extra = 0;
+        if (len & 0x80) {
+            extra = len & 0x7F;
+            len = 0;
+            for (int i = 0; i < extra; i++) {
+                len = (len << 8) | q[2 + i];
+            }
+        }
+        q += 2 + extra;
+        return len;
+    };
+    length(p); // Certificate
+    length(p); // TBSCertificate
+    for (int field = 0; field < 5; field++) {
+        size_t len = length(p);
+        p += len;
+    }
+    const uint8_t *start = p;
+    size_t len = length(p);
+    root_entry[0].der = 0;
+    root_entry[0].der_len = (uint16_t)n;
+    root_entry[0].subject = (uint16_t)(start - root_der);
+    root_entry[0].subject_len = (uint16_t)(p + len - start);
+    roots.count = 1;
+}
+
+// --- the server behind the sockets -----------------------------------------------------
+
+enum { SRV_TLS, SRV_NOTHING, SRV_HALF, SRV_RESET, SRV_CLOSE, SRV_GARBAGE };
+enum { THEN_ECHO, THEN_NOTIFY, THEN_FIN, THEN_RST, THEN_GARBAGE, THEN_BLOB };
+
+struct Script {
+    server_cfg_t cfg;
+    int mode;
+    size_t chunk;        // bytes in one delivery
+    uint32_t gap_ms;     // between deliveries
+    int then;            // once established
+    void (*on_hello)(void);
+};
+static Script script;
+
+struct Peer {
+    server_t *srv;
+    bool sent_after;
+    uint32_t at_ms;      // after_ms of the next delivery
+    std::string got;
+};
+static Peer peers[16];
+static std::string blob; // what THEN_BLOB sends once the client has said something
+
+static void flush(int s)
+{
+    Peer &p = peers[s];
+    uint8_t buf[1460];
+    int n;
+    size_t chunk = script.chunk < sizeof(buf) ? script.chunk : sizeof(buf);
+    while ((n = server_get(p.srv, buf, (int)chunk)) > 0) {
+        p.at_ms += script.gap_ms;
+        server_push(s, EV_DATA, bytes(buf, buf + n), 0, p.at_ms);
+    }
+}
+
+static void peer(int s, const uint8_t *data, size_t size)
+{
+    Peer &p = peers[s];
+    bool first = (world_socks[s].tx.size() == size); // a new connection on this number
+    if (first) {
+        if (p.srv) {
+            server_free(p.srv);
+        }
+        p = Peer();
+        p.srv = server_new(&script.cfg);
+    }
+    p.at_ms = 10;
+    server_put(p.srv, data, (int)size);
+    if (first && script.on_hello) {
+        script.on_hello();
+    }
+    switch (script.mode) {
+    case SRV_NOTHING:
+        return;
+    case SRV_RESET:
+        server_push(s, EV_ERR, bytes(), ECONNRESET, 10);
+        return;
+    case SRV_CLOSE:
+        server_push(s, EV_FIN, bytes(), 0, 10);
+        return;
+    case SRV_GARBAGE: {
+        static const char junk[] = "HTTP/1.1 400 Bad Request\r\n\r\n";
+        server_push(s, EV_DATA, bytes(junk, junk + sizeof(junk) - 1), 0, 10);
+        return;
+    }
+    }
+    static uint8_t plain[1 << 16];
+    int n = server_run(p.srv, plain, sizeof(plain));
+    if (n > 0) {
+        p.got.append((const char *)plain, n);
+    }
+    if (script.mode == SRV_HALF) {
+        if (first) {
+            uint8_t half[600];
+            int m = server_get(p.srv, half, sizeof(half));
+            server_push(s, EV_DATA, bytes(half, half + m), 0, 10);
+        }
+        return;
+    }
+    if (n > 0 && script.then == THEN_ECHO) {
+        server_write(p.srv, plain, n);
+    }
+    if (n > 0 && script.then == THEN_BLOB && !p.sent_after) {
+        p.sent_after = true;
+        for (size_t off = 0; off < blob.size(); off += 16384) {
+            size_t m = blob.size() - off < 16384 ? blob.size() - off : 16384;
+            server_write(p.srv, (const uint8_t *)blob.data() + off, (int)m);
+        }
+        server_close_notify(p.srv);
+    }
+    flush(s);
+    if (server_established(p.srv) && !p.sent_after && script.then != THEN_ECHO && script.then != THEN_BLOB) {
+        p.sent_after = true;
+        p.at_ms += 50;
+        if (script.then != THEN_GARBAGE) {
+            server_write(p.srv, (const uint8_t *)"bye", 3);
+            flush(s);
+        }
+        if (script.then == THEN_NOTIFY) {
+            server_close_notify(p.srv);
+            flush(s);
+            server_push(s, EV_FIN, bytes(), 0, p.at_ms + 10);
+        } else if (script.then == THEN_FIN) {
+            server_push(s, EV_FIN, bytes(), 0, p.at_ms + 10);
+        } else if (script.then == THEN_RST) {
+            server_push(s, EV_ERR, bytes(), ECONNRESET, p.at_ms + 10);
+        } else if (script.then == THEN_GARBAGE) {
+            static const uint8_t record[] = { 23, 3, 3, 0, 32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                              17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+            server_push(s, EV_DATA, bytes(record, record + sizeof(record)), 0, p.at_ms + 10);
+        }
+    }
+}
+
+// --- the C64 --------------------------------------------------------------------------
+
+struct Res {
+    bytes data;
+    std::string status;
+};
+
+static Res run(const bytes &command)
+{
+    static uint8_t buf[1024];
+    static NetJob job;
+    memcpy(buf, command.data(), command.size());
+    Message m = { (int)command.size(), true, buf };
+    Message *reply, *status;
+    memset(&job, 0, sizeof(job));
+    job.in_use = true;
+    job.opened = -1;
+    net.close_sockets_after_reset();
+    net.job = &job;
+    net.cancel = &job.cancel;
+    net.opened_socket = -1;
+    net.execute(&m, &reply, &status);
+    net.cancel = NULL;
+    net.job = NULL;
+    net.close_sockets_after_reset();
+    Res r;
+    r.data.assign(reply->message, reply->message + reply->length);
+    r.status.assign((const char *)status->message, status->length);
+    int guard = 0;
+    while (!reply->last_part && (guard++ < 10)) {
+        net.get_more_data(&reply, &status);
+        r.data.insert(r.data.end(), reply->message, reply->message + reply->length);
+    }
+    return r;
+}
+
+static bytes cmd(std::initializer_list<int> v, const std::string &tail = "")
+{
+    bytes c;
+    for (int x : v) {
+        c.push_back((uint8_t)x);
+    }
+    c.insert(c.end(), tail.begin(), tail.end());
+    return c;
+}
+
+static Res open_tls(int trust = 0, const std::string &host = "example.com", int flags = 0, const bytes &pin = bytes())
+{
+    bytes c = cmd({ 3, 0x21, 0xBB, 0x01, trust, flags });
+    c.insert(c.end(), pin.begin(), pin.end());
+    c.insert(c.end(), host.begin(), host.end());
+    return run(c);
+}
+static int handle(const Res &r) { return ((r.status == "00,OK") && (r.data.size() == 8)) ? r.data[0] : -1; }
+static Res info(int h) { return run(cmd({ 3, 0x23, h })); }
+static Res read_cmd(int h, int max = 1472) { return run(cmd({ 3, 0x10, h, max & 0xFF, max >> 8 })); }
+static Res write_cmd(int h, const std::string &d) { return run(cmd({ 3, 0x11, h }, d)); }
+static Res close_cmd(int h) { return run(cmd({ 3, 0x09, h })); }
+static int open_tcp(void)
+{
+    Res r = run(cmd({ 3, 0x07, 0xBB, 0x01 }, "example.com"));
+    return (r.status == "00,OK" && !r.data.empty()) ? r.data[0] : -1;
+}
+static Res start_tls(int h) { return run(cmd({ 3, 0x24, h, 0, 0 }, "example.com")); }
+
+static Res upload(const bytes &der)
+{
+    Res r;
+    for (size_t off = 0; off < der.size(); off += 800) {
+        size_t n = der.size() - off < 800 ? der.size() - off : 800;
+        bytes c = cmd({ 3, 0x22, (int)(off & 0xFF), (int)(off >> 8), (int)(der.size() & 0xFF), (int)(der.size() >> 8) });
+        c.insert(c.end(), der.begin() + off, der.begin() + off + n);
+        r = run(c);
+    }
+    return r;
+}
+static bytes der_of(const cert_t *c)
+{
+    uint8_t buf[2048];
+    int n = cert_der(c, buf, sizeof(buf));
+    return bytes(buf, buf + n);
+}
+
+// READs until the handle's stream ends or nothing comes for a while
+static std::string read_all(int h, std::string *last, size_t want = ~(size_t)0)
+{
+    std::string all;
+    int quiet = 0;
+    for (int i = 0; i < 4000 && all.size() < want; i++) {
+        Res r = read_cmd(h);
+        *last = r.status;
+        int head = (r.data.size() >= 2) ? (r.data[0] | (r.data[1] << 8)) : -1;
+        if (head == 0xFFFF && r.status.compare(0, 3, "02,") == 0) {
+            if (++quiet > 50) {
+                break;
+            }
+            world_advance(2);
+            continue;
+        }
+        if (head <= 0 || head == 0xFFFF) {
+            break;
+        }
+        quiet = 0;
+        all.append((const char *)r.data.data() + 2, r.data.size() - 2);
+    }
+    return all;
+}
+
+// --- certificates and the state of a case ----------------------------------------------
+
+static cert_t *ca, *other_ca, *leaf, *leaf_name, *leaf_old, *leaf_early, *ca_rsa_short, *ca_rsa4096, *inter4096,
+    *leaf4096, *ca521, *inter521, *leaf521;
+
+static void make_certs(void)
+{
+    ca = cert_make("soft test root", KEY_P256, NULL, NULL, 1, -DAY, 30 * DAY, "SHA256");
+    other_ca = cert_make("other root", KEY_P384, NULL, NULL, 1, -DAY, 30 * DAY, "SHA384");
+    leaf = cert_make("example.com", KEY_P256, ca, "example.com", 0, -DAY, 10 * DAY, "SHA256");
+    leaf_name = cert_make("elsewhere.example", KEY_P256, ca, "elsewhere.example", 0, -DAY, 10 * DAY, "SHA256");
+    leaf_old = cert_make("example.com", KEY_P256, ca, "example.com", 0, -20 * DAY, -DAY, "SHA256");
+    leaf_early = cert_make("example.com", KEY_P256, ca, "example.com", 0, 5 * DAY, 10 * DAY, "SHA256");
+    ca_rsa_short = cert_make("short root", KEY_RSA1024, NULL, NULL, 1, -DAY, 30 * DAY, "SHA256");
+    ca_rsa4096 = cert_make("rsa root", KEY_RSA4096, NULL, NULL, 1, -DAY, 30 * DAY, "SHA384");
+    inter4096 = cert_make("rsa inter", KEY_RSA4096, ca_rsa4096, NULL, 1, -DAY, 30 * DAY, "SHA384");
+    leaf4096 = cert_make("example.com", KEY_RSA4096, inter4096, "example.com", 0, -DAY, 10 * DAY, "SHA384");
+    ca521 = cert_make("p521 root", KEY_P521, NULL, NULL, 1, -DAY, 30 * DAY, "SHA512");
+    inter521 = cert_make("p521 inter", KEY_P521, ca521, NULL, 1, -DAY, 30 * DAY, "SHA512");
+    leaf521 = cert_make("example.com", KEY_P521, inter521, "example.com", 0, -DAY, 10 * DAY, "SHA512");
+}
+
+static void script_default(void)
+{
+    script = Script();
+    script.cfg.version_min = 0x0303;
+    script.cfg.version_max = 0x0304;
+    script.cfg.leaf = leaf;
+    script.mode = SRV_TLS;
+    script.chunk = 1460;
+    script.then = THEN_ECHO;
+}
+
+static void reset_c64(void)
+{
+    net.c64_reset();
+    net.close_sockets_after_reset();
+}
+
+// A fresh world on one back end: 1 the module's (pretend), 2 Mbed TLS on this processor
+static void fresh(int backend)
+{
+    reset_c64();
+    world_reset();
+    world_reset_hook = NULL;
+    world_abort_hook = NULL;
+    in_engine_hook = NULL;
+    dead_trng = 0;
+    world_sntp = (uint32_t)time(NULL);
+    store.tls_backend = backend;
+    world_peer = (backend == 2) ? peer : NULL;
+    set_root(ca);
+    script_default();
+    info(0xFF); // selects
+    world_module.calls.clear();
+}
+
+static void nothing_left(const char *what)
+{
+    check(tls_sessions_open() == 0 && world_open_sockets() == 0 && locks_held == 0,
+          "%s: nothing left (%d sessions, %d sockets, %d locks)", what, tls_sessions_open(), world_open_sockets(),
+          locks_held);
+}
+
+// --- one row on both back ends ---------------------------------------------------------
+
+typedef void (*setup_t)(void);
+typedef Res (*act_t)(void);
+
+static Res act_bundle(void) { return open_tls(); }
+static Res act_pin(void) { return open_tls(2, "example.com", 0, bytes(32, 0x5A)); }
+static Res act_tls13(void) { return open_tls(0, "example.com", 1); }
+static Res act_custom_no_ca(void) { return open_tls(1); }
+
+// The offload answers 'want' when its module reports the case, the soft back end when the case happens. With prefix,
+// 'want' is the start of the status and the two may differ after it (an Mbed TLS code of the pretend module's choosing).
+static void row(const char *name, const char *want, setup_t module, setup_t server, act_t act, bool prefix = false)
+{
+    std::string got[2];
+    size_t n = strlen(want);
+    for (int backend = 1; backend <= 2; backend++) {
+        fresh(backend);
+        if (backend == 1 && module) {
+            module();
+        }
+        if (backend == 2 && server) {
+            server();
+        }
+        Res r = act();
+        got[backend - 1] = r.status;
+        if (handle(r) >= 0) {
+            close_cmd(handle(r));
+        }
+        if (backend == 2) {
+            nothing_left(name);
+        }
+    }
+    bool same = prefix ? (got[0].compare(0, n, want) == 0 && got[1].compare(0, n, want) == 0)
+                       : (got[0] == want && got[1] == want);
+    check(same, "row %s: %s (offload %s, soft %s)", name, want, got[0].c_str(), got[1].c_str());
+}
+
+#define FAILS(reason, flags, alert, err) \
+    []() { world_module.hs_fail = true; world_module.hs_fail_reason = reason; world_module.hs_verify_flags = flags; \
+           world_module.hs_alert_in = alert; world_module.hs_fail_err = err; world_module.hs_alert_out = true; }
+
+static void test_rows(void)
+{
+    printf("Both back ends, row by row\n");
+    row("BUNDLE, good chain", "00,OK", NULL, NULL, act_bundle);
+    row("untrusted root", "93,CERTIFICATE NOT TRUSTED: 0x00000008", FAILS(4, 0x08, 0xFF, -0x2700),
+        []() { set_root(other_ca); }, act_bundle);
+    row("wrong name", "94,CERTIFICATE NAME MISMATCH: 0x00000004", FAILS(4, 0x04, 0xFF, -0x2700),
+        []() { script.cfg.leaf = leaf_name; }, act_bundle);
+    row("untrusted and wrong name", "94,CERTIFICATE NAME MISMATCH: 0x0000000C", FAILS(4, 0x0C, 0xFF, -0x2700),
+        []() { set_root(other_ca); script.cfg.leaf = leaf_name; }, act_bundle);
+    row("expired", "95,CERTIFICATE EXPIRED: 0x00000001", FAILS(4, 0x01, 0xFF, -0x2700),
+        []() { script.cfg.leaf = leaf_old; }, act_bundle);
+    row("not yet valid", "95,CERTIFICATE EXPIRED: 0x00000200", FAILS(4, 0x200, 0xFF, -0x2700),
+        []() { script.cfg.leaf = leaf_early; }, act_bundle);
+    row("pinned key differs", "96,PINNED KEY MISMATCH", FAILS(5, 0x08, 0xFF, -0x2700), NULL, act_pin);
+    row("no common suite", "14,TLS ALERT RECEIVED: 40", FAILS(0, 0, 40, -0x7780),
+        []() { script.cfg.version_max = 0x0303; script.cfg.ciphers12 = "ECDHE-ECDSA-AES128-SHA"; }, act_bundle);
+    row("TLS 1.3 required, 1.2 server", "14,TLS ALERT RECEIVED: 70", FAILS(0, 0, 70, -0x7780),
+        []() { script.cfg.version_max = 0x0303; }, act_tls13);
+    row("not TLS at all", "13,TLS HANDSHAKE FAILED: -0x", FAILS(0, 0, 0xFF, -0x7200),
+        []() { script.mode = SRV_GARBAGE; }, act_bundle, true);
+    row("reset after the hello", "13,TLS HANDSHAKE FAILED: PEER RESET: ",
+        []() { world_socks[0].srv.on_hello = SRV_RST; }, []() { script.mode = SRV_RESET; }, act_bundle, true);
+    row("closed after the hello", "13,TLS HANDSHAKE FAILED: PEER CLOSED",
+        []() { world_socks[0].srv.on_hello = SRV_FIN; }, []() { script.mode = SRV_CLOSE; }, act_bundle);
+    row("stalls after the hello", "15,TLS HANDSHAKE TIMEOUT",
+        []() { world_socks[0].srv.on_hello = SRV_STALL; }, []() { script.mode = SRV_NOTHING; }, act_bundle);
+    row("stalls mid flight", "15,TLS HANDSHAKE TIMEOUT",
+        []() { world_socks[0].srv.on_hello = SRV_STALL; }, []() { script.mode = SRV_HALF; }, act_bundle);
+    row("entropy gone at the open", "87,NO ENTROPY SOURCE",
+        []() { world_module.entropy = false; }, []() { dead_trng = 1; }, act_bundle);
+    row("entropy gone mid handshake", "13,TLS HANDSHAKE FAILED: NO ENTROPY", FAILS(7, 0, 0xFF, -0x0103),
+        []() { script.cfg.version_max = 0x0303; script.on_hello = []() { dead_trng = 1; }; }, act_bundle);
+    row("no time", "92,NO TRUSTED TIME", []() { world_sntp = 0; world_module.module_time = false; },
+        []() { world_sntp = 0; }, act_bundle);
+    row("CUSTOM without a CA", "97,NO CUSTOM CA", NULL, NULL, act_custom_no_ca);
+    row("name lookup fails", "84,", []() { world_dns.push_back({ "example.com", DNS_ASYNC_NO, 0, 0 }); },
+        []() { world_dns.push_back({ "example.com", DNS_ASYNC_NO, 0, 0 }); }, act_bundle, true);
+}
+
+// TLS 1.3 draws nothing after its ClientHello, so a TRNG that stops then is not needed and the handshake finishes
+// (engine_table.c says the same). The module draws there for its own ECDH and may answer NO ENTROPY instead.
+static void test_late_entropy_13(void)
+{
+    fresh(2);
+    script.on_hello = []() { dead_trng = 1; };
+    Res r = open_tls();
+    check(handle(r) >= 0, "TRNG gone after a TLS 1.3 ClientHello: the handshake needs none (%s)", r.status.c_str());
+    close_cmd(handle(r));
+    nothing_left("late entropy, 1.3");
+}
+
+// --- handshakes that succeed: what the C64 is told -------------------------------------
+
+static void test_open(void)
+{
+    printf("OPEN and START_TLS: the reply, TLS_INFO, the trust modes\n");
+    fresh(2);
+    Res r = info(0xFF);
+    check(r.status == "00,OK" && r.data.size() == 16 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == 1,
+          "info $FF: ready, entropy and time bits, back end 1 (got %02x, %d)", r.data.size() == 16 ? r.data[4] : 0,
+          r.data.size() == 16 ? r.data[15] : -1);
+    // a deliberate difference: there is no module application, so bytes 6-8 are 0
+    check(r.data.size() == 16 && r.data[6] == 0 && r.data[7] == 0 && r.data[8] == 0, "info $FF: module version 0.0");
+
+    struct { const char *name; int version; uint8_t ems_bit; int no_ems; } cases[] = {
+        { "TLS 1.3", 0x0304, 0, 0 }, { "TLS 1.2", 0x0303, 1, 0 }, { "TLS 1.2 without EMS", 0x0303, 0, 1 } };
+    for (auto &c : cases) {
+        fresh(2);
+        script.cfg.version_min = script.cfg.version_max = c.version;
+        script.cfg.no_ems = c.no_ems;
+        r = open_tls();
+        check(r.status == "00,OK" && r.data.size() == 8 && (r.data[1] | (r.data[2] << 8)) == c.version &&
+              r.data[5] == 0x1D && (r.data[7] & 1) == c.ems_bit, "%s: 00,OK, version, X25519, EMS bit (%s)", c.name,
+              r.status.c_str());
+        int h = handle(r);
+        uint8_t spki[32];
+        cert_spki_sha256(leaf, spki);
+        Res i = info(h);
+        check(i.data.size() == 48 && memcmp(&i.data[8], spki, 32) == 0 && i.data[44] == 1 && i.data[6] == 0,
+              "%s: info on the handle: the leaf key's hash, back end 1", c.name);
+        check(write_cmd(h, "hello").status == "00,OK", "%s: WRITE", c.name);
+        std::string last;
+        check(read_all(h, &last, 5) == "hello", "%s: the echo comes back", c.name);
+        check(close_cmd(h).status == "00,OK", "%s: CLOSE", c.name);
+        check(peers[h].srv && server_got_close_notify(peers[h].srv), "%s: the server got our close_notify", c.name);
+        nothing_left(c.name);
+    }
+
+    fresh(2);
+    r = upload(der_of(ca));
+    check(r.status == "00,OK", "CUSTOM: $22 takes the root (%s)", r.status.c_str());
+    set_root(other_ca); // BUNDLE's table must not matter
+    r = open_tls(1);
+    check(handle(r) >= 0, "CUSTOM: 00,OK (%s)", r.status.c_str());
+    close_cmd(handle(r));
+    nothing_left("CUSTOM");
+
+    fresh(2);
+    uint8_t spki[32];
+    cert_spki_sha256(leaf, spki);
+    set_root(other_ca);
+    r = open_tls(2, "example.com", 0, bytes(spki, spki + 32));
+    check(handle(r) >= 0, "PIN: 00,OK without a trusted chain (%s)", r.status.c_str());
+    close_cmd(handle(r));
+    nothing_left("PIN");
+
+    fresh(2);
+    int t = open_tcp();
+    r = start_tls(t);
+    check(handle(r) == t, "START_TLS on an open socket: 00,OK (%s)", r.status.c_str());
+    check(write_cmd(t, "after start").status == "00,OK", "START_TLS: WRITE");
+    std::string last;
+    check(read_all(t, &last, 11) == "after start", "START_TLS: the echo");
+    close_cmd(t);
+    nothing_left("START_TLS");
+
+    fresh(2);
+    t = open_tcp();
+    dead_trng = 1;
+    r = start_tls(t);
+    check(r.status == "87,NO ENTROPY SOURCE", "START_TLS without entropy: 87 (%s)", r.status.c_str());
+    check(write_cmd(t, "plain").status == "00,OK", "START_TLS without entropy: the TCP handle is kept");
+    close_cmd(t);
+    nothing_left("START_TLS kept");
+
+    struct { const char *name; const cert_t *c; const char *want; } bad[] = {
+        { "RSA 1024", ca_rsa_short, "97,CUSTOM CA REJECTED: RSA KEY < 2048" },
+        { "a leaf", leaf, "97,CUSTOM CA REJECTED: NOT A CA" } };
+    for (auto &b : bad) {
+        fresh(2);
+        r = upload(der_of(b.c));
+        check(r.status == b.want, "$22 %s: %s (%s)", b.name, b.want, r.status.c_str());
+        check(open_tls(1).status == "97,NO CUSTOM CA", "$22 %s: none held", b.name);
+    }
+    fresh(2);
+    r = upload(bytes(100, 7));
+    check(r.status.compare(0, 27, "97,CUSTOM CA INVALID: -0x21") == 0 ||
+          r.status.compare(0, 25, "97,CUSTOM CA INVALID: -0x") == 0, "$22 no certificate: 97 INVALID (%s)",
+          r.status.c_str());
+}
+
+// --- transfer ---------------------------------------------------------------------------
+
+static std::string pattern(size_t n, uint32_t seed)
+{
+    std::string s(n, 0);
+    for (size_t i = 0; i < n; i++) {
+        s[i] = (char)payload_byte(seed, (uint32_t)i);
+    }
+    return s;
+}
+
+static void test_streams(void)
+{
+    printf("READ, WRITE, the ends of a stream\n");
+    struct { int then; const char *name, *data, *end; bool prefix; } ends[] = {
+        { THEN_NOTIFY, "close_notify", "bye", "01,", true },
+        { THEN_FIN, "FIN without notify", "bye", "05,TLS CLOSED WITHOUT NOTIFY", false },
+        { THEN_RST, "reset", "bye", "12,RECEIVE ERROR: ", true },
+        { THEN_GARBAGE, "a bad record", "", "16,TLS SESSION FAILED: -0x", true } };
+    for (auto &e : ends) {
+        fresh(2);
+        script.then = e.then;
+        int h = handle(open_tls());
+        std::string last;
+        world_advance(100);
+        std::string got = read_all(h, &last);
+        check(h >= 0 && got == e.data && (e.prefix ? last.compare(0, strlen(e.end), e.end) == 0 : last == e.end),
+              "%s: \"%s\" then %s (got \"%s\", %s)", e.name, e.data, e.end, got.c_str(), last.c_str());
+        close_cmd(h);
+        nothing_left(e.name);
+    }
+
+    fresh(2);
+    int h = handle(open_tls());
+    Res r = read_cmd(h);
+    check(r.status.compare(0, 3, "02,") == 0, "no data: 02 (%s)", r.status.c_str());
+
+    // 256 KiB up
+    std::string up = pattern(256 * 1024, 5);
+    script.then = -1; // the server only listens
+    bool ok = true;
+    for (size_t off = 0; off < up.size() && ok; off += 890) {
+        ok = write_cmd(h, up.substr(off, 890)).status == "00,OK";
+    }
+    // the server reads what it was sent when the client next sends
+    check(ok && peers[h].got == up, "256 KiB up: every WRITE 00,OK and the server has every byte (%zu)",
+          peers[h].got.size());
+    close_cmd(h);
+    nothing_left("upload");
+
+    // 256 KiB down
+    fresh(2);
+    script.then = THEN_BLOB;
+    blob = pattern(256 * 1024, 9);
+    h = handle(open_tls());
+    check(write_cmd(h, "GET").status == "00,OK", "256 KiB down: the request");
+    std::string last;
+    std::string got = read_all(h, &last);
+    check(got == blob && last.compare(0, 3, "01,") == 0, "256 KiB down: every byte, then 01 (%zu, %s)", got.size(),
+          last.c_str());
+    close_cmd(h);
+    nothing_left("download");
+
+    // a server that dribbles
+    fresh(2);
+    script.chunk = 13;
+    script.gap_ms = 5;
+    h = handle(open_tls());
+    check(h >= 0, "dribbled handshake: 00,OK");
+    check(write_cmd(h, "drip drip").status == "00,OK", "dribbled: WRITE");
+    check(read_all(h, &last, 9) == "drip drip", "dribbled: the echo");
+    close_cmd(h);
+    nothing_left("dribble");
+}
+
+static void test_sessions(void)
+{
+    printf("Two sessions at once, selection\n");
+    fresh(2);
+    int a = handle(open_tls());
+    int b = handle(open_tls(0, "example.com", 1));
+    check(a >= 0 && b >= 0 && a != b && tls_sessions_open() == 2, "two sessions open");
+    check(open_tls().status == "91,TLS SESSIONS IN USE", "a third: 91");
+    std::string last;
+    for (int i = 0; i < 8; i++) {
+        std::string x = pattern(700, 11 + i), y = pattern(500, 31 + i);
+        bool ok = write_cmd(a, x).status == "00,OK" && write_cmd(b, y).status == "00,OK";
+        ok = ok && read_all(b, &last, y.size()) == y && read_all(a, &last, x.size()) == x;
+        if (!ok) {
+            check(false, "two sessions: round %d", i);
+        }
+    }
+    check(info(0xFF).data[2] == 2, "info counts two");
+    // selection (WP2): a change waits until no entry is in use
+    store.tls_backend = 1;
+    check(info(0xFF).data[15] == 1 && tls_sessions_open() == 2, "in use: the soft back end stays");
+    close_cmd(a);
+    close_cmd(b);
+    nothing_left("two sessions");
+    world_peer = NULL;
+    Res r = open_tls();
+    check(handle(r) >= 0 && info(0xFF).data[15] == 0 && world_count(0x30) == 1 && tls_sessions_open() == 0,
+          "then the module takes over");
+    close_cmd(handle(r));
+    store.tls_backend = 0; // the build's default is the soft one
+    world_peer = peer;
+    check(info(0xFF).data[15] == 1, "Default is the soft back end in this build");
+}
+
+// --- aborts and C64 resets --------------------------------------------------------------
+
+static void abort_hook(void)
+{
+    if (net.cancel) {
+        *net.cancel = true;
+    }
+}
+static void reset_hook(void)
+{
+    net.c64_reset();
+}
+
+static void after_stop(const char *what)
+{
+    reset_c64(); // for the reset rows this is the worker's cleanup; harmless after an abort
+    nothing_left(what);
+    script_default();
+    world_abort_at = world_reset_at = 0xFFFFFFFF;
+    Res r = open_tls();
+    check(handle(r) >= 0, "%s: the next OPEN works (%s)", what, r.status.c_str());
+    close_cmd(handle(r));
+}
+
+static void test_abort_reset(void)
+{
+    printf("Abort and C64 reset: no session, socket or lock left\n");
+    struct { const char *name; void (*hook)(void); bool is_reset; } kinds[] = {
+        { "abort", abort_hook, false }, { "C64 reset", reset_hook, true } };
+    for (auto &k : kinds) {
+        char what[96];
+        struct { const char *when; int mode; } waits[] = { { "waiting for the server", SRV_NOTHING },
+                                                           { "mid flight", SRV_HALF } };
+        for (auto &w : waits) {
+            fresh(2);
+            script.mode = w.mode;
+            (k.is_reset ? world_reset_hook : world_abort_hook) = k.hook;
+            (k.is_reset ? world_reset_at : world_abort_at) = world_tick + 400;
+            uint32_t at = world_tick + 400;
+            open_tls();
+            snprintf(what, sizeof(what), "%s during OPEN, %s", k.name, w.when);
+            check((world_tick - at) * 5 <= 110, "%s: ends within a slice (%u ms)", what, (world_tick - at) * 5);
+            if (!k.is_reset) {
+                check(tls_sessions_open() == 0, "%s: the session is closed before any reset", what);
+            }
+            after_stop(what);
+        }
+        // noted while an engine call runs: the call finishes, then everything is given back
+        for (int lock = 0; lock < 2; lock++) {
+            fresh(2);
+            static void (*chosen)(void);
+            chosen = k.hook;
+            if (lock == 0) {
+                in_engine_hook = chosen; // the key share of the ClientHello
+            } else {
+                script.on_hello = []() { in_engine_hook = chosen; }; // the server's flight: ECDH, the chain
+            }
+            Res r = open_tls();
+            snprintf(what, sizeof(what), "%s inside an engine call of the %s step", k.name, lock ? "second" : "first");
+            check(in_engine_hook == NULL && handle(r) < 0, "%s: no session for the C64 (%s)", what, r.status.c_str());
+            after_stop(what);
+        }
+        // during a transfer
+        fresh(2);
+        script.then = -1;
+        int h = handle(open_tls());
+        (k.is_reset ? world_reset_hook : world_abort_hook) = k.hook;
+        (k.is_reset ? world_reset_at : world_abort_at) = world_tick + 100;
+        world_socks[h].send_blocked = true;
+        write_cmd(h, pattern(890, 1));
+        world_socks[h].send_blocked = false;
+        snprintf(what, sizeof(what), "%s during a WRITE", k.name);
+        check(tls_sessions_open() == (k.is_reset ? 0 : 1), "%s: %d sessions", what, tls_sessions_open());
+        if (!k.is_reset) {
+            world_abort_at = 0xFFFFFFFF;
+            check(write_cmd(h, "x").status.compare(0, 3, "17,") == 0, "%s: the handle answers 17 until CLOSE", what);
+            close_cmd(h);
+        }
+        after_stop(what);
+    }
+}
+
+// --- the figures ------------------------------------------------------------------------
+
+static void counts(uint32_t *reseeds, uint32_t *draws)
+{
+    const trng_second_stats_t *s = trng_mbedtls_second_stats();
+    *reseeds = s->absent + s->no_wait + s->mixed + s->failed + s->short_read + s->empty;
+    *draws = trng_mbedtls_health_checks();
+}
+
+static void test_entropy_counts(void)
+{
+    printf("Reseeds and draws per handshake\n");
+    struct { const char *name; int version; const cert_t *l, *i, *root; } cases[] = {
+        { "TLS 1.3, P-256", 0x0304, leaf, NULL, ca }, { "TLS 1.2, P-256", 0x0303, leaf, NULL, ca },
+        { "TLS 1.3, RSA-4096 path", 0x0304, leaf4096, inter4096, ca_rsa4096 },
+        { "TLS 1.3, P-521 path", 0x0304, leaf521, inter521, ca521 } };
+    for (auto &c : cases) {
+        fresh(2);
+        script.cfg.version_min = script.cfg.version_max = c.version;
+        script.cfg.leaf = c.l;
+        script.cfg.inter = c.i;
+        set_root(c.root);
+        uint32_t r0, d0, r1, d1;
+        counts(&r0, &d0);
+        Res r = open_tls();
+        counts(&r1, &d1);
+        check(handle(r) >= 0 && r1 - r0 == 1 && d1 - d0 >= 2, "%s: %u reseed, %u draws (%s)", c.name, r1 - r0, d1 - d0,
+              r.status.c_str());
+        std::string last;
+        counts(&r0, &d0);
+        write_cmd(handle(r), "x");
+        read_all(handle(r), &last, 1);
+        counts(&r1, &d1);
+        check(r1 == r0 && d1 == d0, "%s: a connection that is up draws nothing", c.name);
+        close_cmd(handle(r));
+        nothing_left(c.name);
+    }
+
+    // the longest engine call is what $23 $FF bytes 12-13 say: here one is made 2 s long
+    fresh(2);
+    script.on_hello = []() { in_engine_hook = []() { world_advance(400); }; };
+    int h = handle(open_tls());
+    Res r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[12] | (r.data[13] << 8)) >= 2000, "info $FF: block_max is the engine call (%d ms)",
+          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+    close_cmd(h);
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    fem_init(32, 4);
+    make_certs();
+    net.worker = (TaskHandle_t)&world_wake_task;
+    test_rows();
+    test_late_entropy_13();
+    test_open();
+    test_streams();
+    test_sessions();
+    test_abort_reset();
+    test_entropy_counts();
+    printf("netsoft: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

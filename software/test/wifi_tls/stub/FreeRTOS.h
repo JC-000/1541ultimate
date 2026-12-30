@@ -9,6 +9,7 @@ typedef long BaseType_t;
 typedef unsigned long UBaseType_t;
 typedef void *QueueHandle_t;
 typedef void *TaskHandle_t;
+size_t xPortGetFreeHeapSize(void); // net_soft_test.cc
 #define pdTRUE  1
 #define pdFALSE 0
 #define configTICK_RATE_HZ 200

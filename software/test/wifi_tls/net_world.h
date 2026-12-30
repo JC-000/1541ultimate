@@ -19,6 +19,8 @@ uint32_t world_ms(void);             // world_tick in ms
 extern uint32_t world_reset_at;      // the UCI Server task notes a C64 reset at this tick (world_reset_hook); ~0 for never
 extern uint32_t world_abort_at;      // ... and an abort of the running command (world_abort_hook); ~0 for never
 extern void (*world_reset_hook)(void);
+// Set: what a TCP socket sends goes to a server of the test's own (net_soft_test.cc) instead of the pretend TLS one
+extern void (*world_peer)(int s, const uint8_t *data, size_t size);
 extern void (*world_abort_hook)(void);
 extern bool world_queue_ok;         // false (the default): no queue, so no worker
 extern uint16_t world_task_stack;   // of the last xTaskCreate()

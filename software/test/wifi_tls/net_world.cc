@@ -20,6 +20,7 @@ uint32_t world_reset_at;
 uint32_t world_abort_at = 0xFFFFFFFF;
 void (*world_reset_hook)(void);
 void (*world_abort_hook)(void);
+void (*world_peer)(int s, const uint8_t *data, size_t size);
 static uint32_t reset_fired_for = 0xFFFFFFFF;
 static uint32_t abort_fired_for = 0xFFFFFFFF;
 FakeSock world_socks[16];
@@ -498,7 +499,9 @@ ssize_t lwip_send(int s, const void *dataptr, size_t size, int flags)
     }
     const uint8_t *p = (const uint8_t *)dataptr;
     k.tx.insert(k.tx.end(), p, p + size);
-    if (k.type == SOCK_STREAM) {
+    if ((k.type == SOCK_STREAM) && world_peer) {
+        world_peer(s, p, size);
+    } else if (k.type == SOCK_STREAM) {
         k.srv.client_stream.insert(k.srv.client_stream.end(), p, p + size);
         server_hears(s);
     }
