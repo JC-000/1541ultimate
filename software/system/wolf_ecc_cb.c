@@ -638,6 +638,7 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
 
 // Set only while a choose() runs
 static WOLFSSL_CTX *choosing;
+static int note_limit(const unsigned char *der, long size);
 
 int wolf_ecc_add_anchor(const unsigned char *der, long size)
 {
@@ -651,7 +652,9 @@ int wolf_ecc_add_anchor(const unsigned char *der, long size)
     if (ca != WOLF_ECC_CA_OK) {
         return (ca < 0) ? ca : ASN_PARSE_E;
     }
-    return load_anchor(choosing, der, size, 0);
+    int ret = load_anchor(choosing, der, size, 0);
+    // An anchor whose path length limit cannot be noted refuses the handshake (anchors_then_verify)
+    return ret ? ret : note_limit(der, size);
 }
 
 // ---- which certificates the library is given ----
@@ -839,51 +842,77 @@ static int self_issued(const node_t *node)
     return XMEMCMP(node->subject, node->issuer, KEYID_SIZE) == 0;
 }
 
-// Whether a way up from the certificate 'at', by names and over kept
-// certificates, goes through a CA that allows fewer CAs below it than there are.
-// 'below' counts those, the server's own certificate and self-issued ones not
-// (RFC 5280). on: the certificates of the way so far
-static int too_deep(const node_t *nodes, int count, const node_t *anchor, int at, unsigned on, int below)
+// The trust anchors of this handshake that carry a path length limit, of the table or uploaded: what choose() gave
+// the library, and the one the caller named. The shipped table has two such roots
+#define ANCHOR_LIMITS 8
+static node_t limits[ANCHOR_LIMITS];
+static int n_limits;
+static int limits_lost; // one that did not fit, or was not read
+
+static int note_limit(const unsigned char *der, long size)
 {
-    if (anchor && anchor->has_path_length && below > anchor->path_length &&
-        names_as_issuer(&nodes[at], anchor, 0)) {
-        return 1;
+    WOLFSSL_BUFFER_INFO info = { (unsigned char *)der, (unsigned int)size };
+    node_t node;
+    int ret;
+
+    XMEMSET(&node, 0, sizeof(node));
+    ret = read_node(&info, &node);
+    if (ret == 0 && node.has_path_length) {
+        if (n_limits < ANCHOR_LIMITS) {
+            limits[n_limits++] = node;
+        } else {
+            ret = BUFFER_E;
+        }
+    }
+    limits_lost |= (ret != 0);
+    return ret;
+}
+
+// Whether a way up from the certificate 'at', by names (and key identifiers, where both say) and over kept
+// certificates, goes through a CA that allows fewer CAs below it than there are: one of the server's list or a trust
+// anchor. 'below' counts those, the server's own certificate and self-issued ones not (RFC 5280 6.1.4). on: the
+// certificates of the way so far
+static int too_deep(const node_t *nodes, int count, int at, unsigned on, int below)
+{
+    for (int i = 0; i < n_limits; i++) {
+        if (below > limits[i].path_length && names_as_issuer(&nodes[at], &limits[i], 0)) {
+            return 1;
+        }
     }
     for (int i = 1; i < count; i++) {
-        if (nodes[i].kept && !(on & (1u << i)) && names_as_issuer(&nodes[at], &nodes[i], 0) &&
+        if (!(on & (1u << i)) && names_as_issuer(&nodes[at], &nodes[i], 0) &&
             ((nodes[i].has_path_length && below > nodes[i].path_length) ||
-             too_deep(nodes, count, anchor, i, on | (1u << i), below + !self_issued(&nodes[i])))) {
+             too_deep(nodes, count, i, on | (1u << i), below + !self_issued(&nodes[i])))) {
             return 1;
         }
     }
     return 0;
 }
 
-// The library applies a path length limit to what a CA itself signed, and reads a
-// self-issued CA below it without that limit: the certificates under a renewed key
-// are then not counted. Only such a list is checked here, and more strictly than
-// the library checks (every way by name). 0, WOLF_ECC_CHAIN_PATH_LENGTH or an error
-static int check_path_lengths(const wolf_ecc_anchors_t *anchors, const node_t *nodes, int count)
+// The library applies a path length limit to what a CA itself signed, and reads a self-issued CA below it without that
+// limit: the certificates under a renewed key are then not counted, a trust anchor's limit no more than another. Only
+// a list with such a certificate is checked here (certs: the path, as keep_path_only() left it), and more strictly
+// than the library checks: every way by name. 0, WOLF_ECC_CHAIN_PATH_LENGTH or an error
+static int check_path_lengths(const WOLFSSL_BUFFER_INFO *certs, int count)
 {
-    WOLFSSL_BUFFER_INFO der = { (unsigned char *)anchors->anchor, anchors->anchor_len };
-    node_t anchor;
+    node_t *nodes;
     int renewed = 0;
-    int ret;
+    int ret = 0;
 
-    for (int i = 1; i < count; i++) {
-        renewed |= nodes[i].kept && self_issued(&nodes[i]);
+    nodes = (node_t *)XMALLOC(sizeof(node_t) * count, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (!nodes) {
+        return MEMORY_E;
     }
-    if (!renewed) {
-        return 0;
+    XMEMSET(nodes, 0, sizeof(node_t) * count);
+    for (int i = 0; i < count && ret == 0; i++) {
+        ret = read_node(&certs[i], &nodes[i]);
+        renewed |= (i > 0) && self_issued(&nodes[i]);
     }
-    XMEMSET(&anchor, 0, sizeof(anchor));
-    if (anchors->anchor) {
-        ret = read_node(&der, &anchor);
-        if (ret != 0) {
-            return ret;
-        }
+    if (ret == 0 && renewed && too_deep(nodes, count, 0, 1u, 0)) {
+        ret = WOLF_ECC_CHAIN_PATH_LENGTH;
     }
-    return too_deep(nodes, count, anchors->anchor ? &anchor : NULL, 0, 1u, 0) ? WOLF_ECC_CHAIN_PATH_LENGTH : 0;
+    XFREE(nodes, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    return ret;
 }
 
 static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
@@ -922,9 +951,8 @@ static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const
                 ret = WOLF_ECC_CHAIN_BAD_DATE;
             }
         }
-        if (ret == 0) {
-            ret = (anchors->name_checked && nodes[0].no_dns_name) ? WOLF_ECC_CHAIN_NO_DNS_NAME
-                                                                  : check_path_lengths(anchors, nodes, count);
+        if (ret == 0 && anchors->name_checked && nodes[0].no_dns_name) {
+            ret = WOLF_ECC_CHAIN_NO_DNS_NAME;
         }
     }
     if (ret == 0) {
@@ -967,12 +995,23 @@ static int anchors_then_verify(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, i
         anchors->refused = (ret > 0) ? ret : 0;
         return CHAIN_VERIFY_CB_E;
     }
+    // certs[] is the path now, and shorter
+    int left = ((ProcPeerCertArgs *)ssl->async->args)->totalCerts;
+    n_limits = limits_lost = 0;
+    if (anchors->anchor && note_limit(anchors->anchor, (long)anchors->anchor_len) != 0) {
+        return CHAIN_VERIFY_CB_E;
+    }
     if (anchors->choose) {
-        // certs[] is the path now, and shorter
-        ProcPeerCertArgs *args = (ProcPeerCertArgs *)ssl->async->args;
         choosing = anchors->ctx;
-        ret = anchors->choose(anchors->arg, certs, args->totalCerts);
+        ret = anchors->choose(anchors->arg, certs, left);
         choosing = NULL;
+    }
+    // With the anchors known: their limits count too
+    if (ret == 0) {
+        ret = limits_lost ? BUFFER_E : check_path_lengths(certs, left);
+        if (ret > 0) {
+            anchors->refused = ret;
+        }
     }
     if (ret != 0 || wolfSSL_SetChainVerifyCb(ssl, NULL) != WOLFSSL_SUCCESS) {
         return CHAIN_VERIFY_CB_E;

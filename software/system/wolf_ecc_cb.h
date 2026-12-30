@@ -110,7 +110,7 @@ typedef struct {
     void *arg;
     WOLFSSL_CTX *ctx;
     int refused; // why the handshake was refused here: WOLF_ECC_CHAIN_*, 0: it was not
-    // The one anchor of the context, DER, for its path length; NULL: not known
+    // The one anchor of the context, DER, for its path length; NULL: not known (those that choose() adds are noted)
     const unsigned char *anchor;
     unsigned int anchor_len;
     unsigned char name_checked; // the connection has a name to match the server's certificate with
@@ -123,8 +123,9 @@ typedef struct {
 #define WOLF_ECC_CHAIN_MAX_CERTS 6
 #define WOLF_ECC_CHAIN_MAX_BYTES 12288
 #define WOLF_ECC_CHAIN_TOO_LONG  1
-// A path length limit of a CA is exceeded on a way that holds a certificate of
-// an issuer's own name (a renewed key), where the library loses the limit
+// A path length limit of a CA, a trust anchor's included, is exceeded on a way
+// that holds a certificate of an issuer's own name (a renewed key), where the
+// library loses the limit
 #define WOLF_ECC_CHAIN_PATH_LENGTH 2
 // The server's certificate has alternative names and no DNS name among them: the
 // library would then match its common name

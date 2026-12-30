@@ -2997,6 +2997,64 @@ static void rows_renewed(void)
     }
 }
 
+// The path length of the trusted root itself, the table's as much as the uploaded one: certificates of an issuer's own
+// name are not counted below it (RFC 5280), and do not end it
+static void refused_both(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    roots(root, NULL, NULL);
+    bundle(what, cfg, VERIFY_NOT_TRUSTED);
+    refused(what, cfg, root, VERIFY_NOT_TRUSTED);
+}
+
+static void rows_root_path_length(void)
+{
+    for (int ids = 0; ids < 2; ids++) {
+        const char *how = ids ? "key identifiers" : "no key identifiers";
+        char what[120];
+        cert_t *c[6];
+        // root (path length 1) > the root's renewed key > a > b > server
+#define MAKE(i, cn, slot, issuer, bc, san) do { \
+        cert_next_key_slot(slot); \
+        if (ids) { cert_next_key_ids(NULL); } \
+        if (bc) { SHAPE(.constraints = bc); } \
+        c[i] = cert_make(cn, KEY_P256, issuer, san, !(san), -DAY, 2 * DAY, "SHA256"); } while (0)
+        MAKE(0, "deep root", 32, NULL, "critical,CA:TRUE,pathlen:1", (const char *)NULL);
+        MAKE(1, "deep root", 33, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(2, "deep a", 34, c[1], (const char *)NULL, (const char *)NULL);
+        MAKE(3, "deep b", 35, c[2], (const char *)NULL, (const char *)NULL);
+        MAKE(4, "deep leaf", 36, c[3], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, two CAs below its renewed key, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2], c[1]), c[0]);
+        snprintf(what, sizeof(what), "the same, the root sent too, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2], c[1], c[0]), c[0]);
+        MAKE(5, "deep leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, one CA below its renewed key, %s", how);
+        // Without key identifiers wolfSSL picks between the two issuers of the name by itself: not asserted
+        if (env_passes_renewed_below_limit()) {
+            if (ids) {
+                connects(what, SENT(c[5], c[2], c[1]), c[0]);
+            }
+        } else {
+            refused_both(what, SENT(c[5], c[2], c[1]), c[0]);
+        }
+        // Without a renewed key
+        MAKE(2, "deep a", 34, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(3, "deep b", 35, c[2], (const char *)NULL, (const char *)NULL);
+        MAKE(4, "deep leaf", 36, c[3], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, two CAs below it, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2]), c[0]);
+        MAKE(5, "deep leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, one CA below it, %s", how);
+        connects(what, SENT(c[5], c[2]), c[0]);
+        MAKE(0, "flat root", 37, NULL, "critical,CA:TRUE,pathlen:0", (const char *)NULL);
+        MAKE(2, "flat a", 34, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(5, "flat leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 0, one intermediate, %s", how);
+        refused_both(what, SENT(c[5], c[2]), c[0]);
+#undef MAKE
+    }
+}
+
 // A certificate that names a server by no DNS name is matched by no common name, and a date that is none is refused
 static void rows_leaf_form(void)
 {
@@ -3294,6 +3352,7 @@ int main(void)
     GROUP(rows_table_entry_no_ca);
     GROUP(rows_path_length);
     GROUP(rows_renewed);
+    GROUP(rows_root_path_length);
     GROUP(rows_leaf_form);
     GROUP(rows_ca_as_server);
     GROUP(rows_allocations);
