@@ -500,6 +500,32 @@ static uint16_t folds_to_ones(long i)
 // a source at the assumed limit: 4 bits of min-entropy, 16 values
 static uint16_t four_bits(long i) { return (uint16_t)(0x1111 * (mixed_word((uint32_t)i) >> 12)); }
 
+// Rows that one test alone can fail: the others pass these words
+// 11 equal words in the middle of good ones: the repetition count
+static uint16_t a_run(long i) { return mixed_word((uint32_t)((i >= 100 && i < 111) ? 100 : i)); }
+// ... 10 are one short of it
+static uint16_t a_short_run(long i) { return mixed_word((uint32_t)((i >= 100 && i < 110) ? 100 : i)); }
+// every fourth word the same, from a window's first word on: the proportion
+static uint16_t one_in_four(long i) { return (i % 4) ? mixed_word((uint32_t)i) : 0x5A5A; }
+// four values in no order: too few words in a block (the proportion needs more than one seed's 256 words for it)
+static uint16_t four_values(long i) { return (uint16_t)(0x1111 * (mixed_word((uint32_t)i) & 3)); }
+
+// Seeds 'calls' times from the words of p; 1 when every one succeeded
+static int seeds(uint16_t (*p)(long), int calls)
+{
+    uint8_t out[128];
+    size_t bits = 0;
+    int good = 0;
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_PATTERN);
+    pattern = p;
+    pattern_at = 0;
+    for (int i = 0; i < calls; i++) {
+        good += mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == 0;
+    }
+    return good == calls;
+}
+
 static void health_row(const char *name, uint16_t (*p)(long))
 {
     uint8_t out[128];
@@ -542,6 +568,11 @@ static void test_health(void)
     health_row("a counter that steps every 16 words", counter_16);
     health_row("output of all zeros", folds_to_zero);
     health_row("output of all ones", folds_to_ones);
+
+    CHECK(!seeds(a_run, 1));
+    CHECK(seeds(a_short_run, 1));
+    CHECK(!seeds(one_in_four, 2));
+    CHECK(!seeds(four_values, 1));
 
     // a failure stays until reset, whatever the source does next
     trng_mbedtls_health_reset();
