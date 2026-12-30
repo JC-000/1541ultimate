@@ -130,19 +130,9 @@ int env_verifies_p521(void)
     return 0;
 }
 
-int env_names_chain_faults(void)
-{
-    return 0;
-}
-
 int env_parses_unknown_critical(void)
 {
     return 1;
-}
-
-int env_names_ca_fault(void)
-{
-    return 0;
 }
 
 int env_has_bundle(void)

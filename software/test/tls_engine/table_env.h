@@ -35,12 +35,8 @@ int env_takes_top_level_wildcard(void);
 int env_has_name_constraints(void);
 // Whether secp521r1 certificate signatures are verified in this build
 int env_verifies_p521(void);
-// Whether a CA without keyCertSign in the chain, and a chain too long, are certificate verdicts (93)
-int env_names_chain_faults(void);
 // Whether a certificate with an unknown critical extension is read, and so judged
 int env_parses_unknown_critical(void);
-// Whether SET_CA answers "not a CA" for CA:FALSE with keyCertSign and for no basicConstraints
-int env_names_ca_fault(void);
 // Seeds that the entropy callback has given or refused to give a generator, since the start
 uint32_t env_seeds(void);
 // The entropy source dies once it has given one more seed. env_entropy(1) brings it back

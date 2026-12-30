@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA3072, KEY_RSA4096, KEY_BP256, KEY_TYPES } key_type_t;
+typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA3072, KEY_RSA4096, KEY_BP256, KEY_ED25519, KEY_TYPES } key_type_t;
 
 typedef struct cert cert_t;
 

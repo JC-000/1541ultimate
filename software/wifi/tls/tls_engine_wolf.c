@@ -622,6 +622,14 @@ static int tls_refuse_version(tls_session_t *s, tls_step_result_t *r)
     return VERSION_ERROR;
 }
 
+// Whether err says that a certificate could not be read: its structure, a key or an algorithm the library does not
+// have. Asked only before the server's certificate has been accepted
+static int undecodable(int err)
+{
+    return ((err <= ASN_PARSE_E) && (err >= ASN_UNKNOWN_OID_E)) || (err == ASN_ALT_NAME_E) || (err == ASN_ECC_KEY_E) ||
+           (err == ECC_CURVE_OID_E) || (err == ASN_LEN_E);
+}
+
 // Classifies a failed handshake for the Ultimate's failure reasons. The Ultimate infers nothing from bare codes.
 static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
 {
@@ -665,7 +673,10 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         }
         s->root_dates = (uint8_t)dated_root_of_path(s);
         r->verify_flags = verify_flags_of(s);
-    } else if (err == ASN_PARSE_E) {
+    } else if (!s->leaf_seen && (err == NOT_CA_ERROR)) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY; // an issuer on the way up is no CA: the library tells no callback
+        r->verify_flags = VERIFY_NOT_TRUSTED;
+    } else if ((err == ASN_PARSE_E) || (!s->leaf_seen && undecodable(err))) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY; // a Certificate message refused before anything was verified
         r->verify_flags = VERIFY_NEVER_RAN;
     }
@@ -900,6 +911,7 @@ int tls_set_ca(const uint8_t *der, int der_len, uint16_t ca_tag, uint8_t *reject
     case WOLF_ECC_CA_CURVE:
         *reject = TLS_CA_REJECT_CURVE;
         break;
+    case KEYUSAGE_E: // the parser's word for a CA:FALSE certificate, or one without basicConstraints, that may sign
     case WOLF_ECC_CA_NOT_CA:
         *reject = TLS_CA_REJECT_NOT_CA;
         break;

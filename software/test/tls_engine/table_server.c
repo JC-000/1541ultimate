@@ -59,6 +59,7 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_P384: k = EVP_EC_gen("P-384"); break;
         case KEY_P521: k = EVP_EC_gen("P-521"); break;
         case KEY_BP256: k = EVP_EC_gen("brainpoolP256r1"); break;
+        case KEY_ED25519: k = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519"); break;
         case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
         case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
         case KEY_RSA3072: k = EVP_RSA_gen(3072); break;

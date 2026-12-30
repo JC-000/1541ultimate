@@ -2430,23 +2430,6 @@ static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca,
 
 #define SHAPE(...) cert_next_shape(&(cert_shape_t){ __VA_ARGS__ })
 
-// Refused, but by the wolfSSL engine as a failure that is no certificate verdict (status 13, not 93): the Mbed TLS
-// engine says 93 with these verify bits
-static void refused_or_failed(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits)
-{
-    if (env_names_chain_faults()) {
-        refused(name, cfg, ca, bits);
-        return;
-    }
-    for (int v = V12; v <= V13; v++) {
-        ROW("%s, 0x%04x", name, v);
-        server_cfg_t one = *cfg;
-        one.version_min = one.version_max = v;
-        conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
-        expect_failed(c, TLS_FAIL_NONE);
-    }
-}
-
 static void rows_trust(void)
 {
     cert_t *root = cert_make("trust root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
@@ -2469,11 +2452,7 @@ static void rows_trust(void)
         cert_next_shape(&ca[i].shape);
         cfg.inter = cert_make("odd intermediate", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
         cfg.leaf = cert_make("under odd", KEY_P256, cfg.inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
-        if (i == 2) { // without keyCertSign
-            refused_or_failed(ca[i].name, &cfg, root, VERIFY_NOT_TRUSTED);
-        } else {
-            refused(ca[i].name, &cfg, root, VERIFY_NOT_TRUSTED);
-        }
+        refused(ca[i].name, &cfg, root, VERIFY_NOT_TRUSTED);
     }
     // The parser refuses an unknown critical extension, so this never reaches the verification: no verify bits
     SHAPE(.unknown_critical = 1);
@@ -2531,11 +2510,7 @@ static void rows_trust(void)
     for (int i = 0; i < 8; i++) {
         cfg.more[i] = deep[7 - i];
     }
-    if (env_caps_chain()) {
-        refused("nine intermediates", &cfg, root, VERIFY_OTHER);
-    } else {
-        refused_or_failed("nine intermediates", &cfg, root, 0xFFFFFFFFu);
-    }
+    refused("nine intermediates", &cfg, root, env_caps_chain() ? VERIFY_OTHER : 0xFFFFFFFFu);
 
     static const struct { const char *name; cert_shape_t shape; } upload[] = {
         { "keyUsage without keyCertSign", { .key_usage = "critical,digitalSignature" } },
@@ -2549,11 +2524,7 @@ static void rows_trust(void)
         uint8_t der[4096], reject = 0xAA;
         int n = cert_der(odd, der, sizeof(der));
         int ret = tls_set_ca(der, n, 7, &reject);
-        if (env_names_ca_fault() || (i == 0)) {
-            CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "ret %d reject %u", ret, reject);
-        } else { // wolfSSL's parser refuses these: an error without a reject code, and no CA is held
-            CHECK(ret < 0 && reject == TLS_CA_REJECT_NONE, "ret %d reject %u", ret, reject);
-        }
+        CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "ret %d reject %u", ret, reject);
     }
 
     // PIN: the whole key hash, of the leaf, whatever else is sent
@@ -2659,7 +2630,6 @@ static void unneeded(const char *what, const cert_t *root, const cert_t *inter, 
 }
 
 static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits);
-static void refused_or_failed(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits);
 
 static void rows_unneeded(void)
 {
@@ -2736,11 +2706,7 @@ static void rows_unneeded(void)
         cfg.leaf = cert_make("under bad", KEY_P256, issue[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
         char what[80];
         snprintf(what, sizeof(what), "the needed intermediate %s, others sent", bad[i].name);
-        if (bad[i].ku) {
-            refused_or_failed(what, &cfg, root, bad[i].bits);
-        } else {
-            refused(what, &cfg, root, bad[i].bits);
-        }
+        refused(what, &cfg, root, bad[i].bits);
     }
 }
 
@@ -2881,6 +2847,20 @@ static void rows_size(void)
     }
 }
 
+// A certificate the library cannot decode at all (here: an Ed25519 key, which it is built without) refuses the list,
+// with the same answer whether it looks its roots up (BUNDLE) or has the uploaded one (CUSTOM)
+static void rows_undecodable(void)
+{
+    if (!env_takes_any_extra()) {
+        return; // Mbed TLS: by version and place in the list
+    }
+    server_cfg_t cfg = server_of(V13, leaf256);
+    cfg.more[0] = cert_make("ed25519 beside", KEY_ED25519, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    roots(root256, NULL, NULL);
+    bundle("an Ed25519 certificate sent along", &cfg, 0xFFFFFFFFu);
+    refused("an Ed25519 certificate sent along", &cfg, root256, 0xFFFFFFFFu);
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2927,6 +2907,7 @@ int main(void)
     GROUP(rows_server_names);
     GROUP(rows_unneeded);
     GROUP(rows_size);
+    GROUP(rows_undecodable);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
