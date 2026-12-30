@@ -267,21 +267,43 @@ client matches on those.
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
 Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`; no product has it yet), where it
-differs from the module's:
+differs from the module's. It comes in two builds, on Mbed TLS (`tls_engine.c`) and on wolfSSL
+(`tls_engine_wolf.c`).
+
+In both builds:
 
 - BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
   A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
   server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
+
+The Mbed TLS build:
+
 - secp521r1 is for signatures only, in software. Its signature algorithm (ecdsa_secp521r1_sha512) is offered, so TLS
   1.3 accepts a server with a P-521 key; a TLS 1.2 server with one is refused, because TLS 1.2 ties the certificate's
   curve to the groups offered.
 - Every random draw reseeds the library's generator from the TRNG, so a TRNG that stops is noticed by the next step
   that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is already up draws nothing.
-  The wolfSSL build reseeds once in a handshake and checks before every later draw that the TRNG still gives words.
-- A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
-  4.1.1.
-- In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and
-  a critical name constraint is refused even when it permits the name (Mbed TLS).
+- A server name with an underscore or with a trailing dot does not match its certificate (94): Mbed TLS 4.1.2 is
+  stricter than the module's 4.1.1.
+- Name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and a
+  critical name constraint is refused even when it permits the name.
+- A certificate of a CA's own name (a renewed key) counts against that CA's path length limit.
+
+The wolfSSL build:
+
+- No secp521r1: a chain that needs it is refused (93), and `$22` rejects such a CA (CURVE).
+- One reseed of the generator for a handshake, then a check before every later draw that the TRNG still gives words.
+- Only the certificates on the way from the server's certificate to its issuers are judged; others it sends (an expired
+  one beside the good one, a duplicate) are left out. A certificate the library cannot decode at all (an Ed25519 key,
+  say) refuses the list all the same (`93 ... 0xFFFFFFFF`).
+- A list of more than 6 certificates or 12,288 bytes is refused (`93 ... 0x00000100`) before any signature in it is
+  checked, under every trust mode. A handshake checks at most 16 signatures and 5,000 ms of them by estimate (five
+  with RSA-4096 keys); one more refuses the chain (`93 ... 0x00000008`).
+- Name constraints and an intermediate's extended key usage are enforced.
+- Server names: an IP address literal, a label ending in `-` or a last label of digits matches no certificate (94,
+  nothing is sent). A wildcard does not cover a name that has a label in punycode (`xn--`) anywhere in it: such a
+  server needs a certificate with the whole name.
+- A wildcard directly under a top level name (`*.test`) matches nothing; under PIN an RSA key of 1024 bits is refused.
 
 | Flag | Meaning |
 |---|---|
