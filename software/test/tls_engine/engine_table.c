@@ -982,6 +982,127 @@ static void rows_no_common_group(void)
     CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
 }
 
+// ---- TLS 1.2 ----
+
+static void rows_tls12_policy(void)
+{
+    static const struct { int rsa, server_order, want; const char *name, *list; } pick[] = {
+        { 0, 0, 0xCCA9, "ChaCha20 first for an ECDSA server that takes the client's order",
+          "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305" },
+        { 1, 0, 0xCCA8, "ChaCha20 first for an RSA server that takes the client's order",
+          "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305" },
+        { 1, 1, 0xC02F, "a server with its own order gets it",
+          "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-CHACHA20-POLY1305" },
+    };
+    for (unsigned i = 0; i < sizeof(pick) / sizeof(pick[0]); i++) {
+        ROW("%s", pick[i].name);
+        const cert_t *leaf = pick[i].rsa ? leaf_rsa : leaf256;
+        server_cfg_t cfg = server_of(V12, leaf);
+        cfg.ciphers12 = pick[i].list;
+        cfg.server_order = pick[i].server_order;
+        conn_t *c = custom(&cfg, pick[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
+        expect_up(c, V12, pick[i].want, 29, 1, leaf);
+        drop(c);
+    }
+
+    static const struct { int rsa; const char *name, *list; } refused[] = {
+        { 1, "ECDHE-RSA with CBC only",
+          "ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:ECDHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384" },
+        { 0, "ECDHE-ECDSA with CBC only",
+          "ECDHE-ECDSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA256:ECDHE-ECDSA-AES256-SHA384" },
+        { 1, "static RSA with CBC (commodoreserver.com's other suite)", "AES128-SHA" },
+        { 1, "static RSA with GCM", "AES128-GCM-SHA256:AES256-GCM-SHA384" },
+        { 1, "finite-field DHE", "DHE-RSA-AES128-GCM-SHA256:DHE-RSA-CHACHA20-POLY1305" },
+    };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        ROW("TLS 1.2 refused: %s", refused[i].name);
+        server_cfg_t cfg = server_of(V12, refused[i].rsa ? leaf_rsa : leaf256);
+        cfg.ciphers12 = refused[i].list;
+        conn_t *c = custom(&cfg, refused[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_NONE);
+        CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+    }
+
+    for (int rsa = 0; rsa < 2; rsa++) {
+        ROW("renegotiation asked for by an %s server: refused", rsa ? "RSA" : "ECDSA");
+        const cert_t *leaf = rsa ? leaf_rsa : leaf256;
+        server_cfg_t cfg = server_of(V12, leaf);
+        conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
+        expect_up(c, V12, 0, 29, 1, leaf);
+        CHECK(server_client_hellos(c->srv) == 1 && c->alerts_out == 0, "before the request");
+        CHECK(server_renegotiate(c->srv), "the server could not ask");
+        from_server(c);
+        for (int i = 0; i < 10 && c->r.state == TLS_STATE_ESTABLISHED; i++) {
+            step(c, NULL, 0, 0);
+        }
+        CHECK(server_got_no_renegotiation(c->srv) == 1, "%d no_renegotiation alerts at the server",
+              server_got_no_renegotiation(c->srv));
+        CHECK(server_client_hellos(c->srv) == 1 && c->hello2_len == 0, "a second ClientHello");
+        CHECK(c->alerts_out >= 1 && c->got_len == 0, "alerts %d, plaintext %d", c->alerts_out, c->got_len);
+        drop(c);
+    }
+}
+
+// ---- records above 4 KiB ----
+
+static void rows_record_sizes(void)
+{
+    static uint8_t data[16384];
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = (uint8_t)(i * 11 + 5);
+    }
+    static const struct { int version, id, overhead; const char *name; } suite[] = {
+        { V12, 0xCCA9, 16, "ECDHE-ECDSA-CHACHA20-POLY1305" },
+        { V12, 0xC02B, 24, "ECDHE-ECDSA-AES128-GCM-SHA256" }, // 8 bytes of explicit nonce, 16 of tag
+        { V13, 0x1303, 17, "TLS_CHACHA20_POLY1305_SHA256" },  // 16 of tag, 1 of content type
+    };
+    static const int size[] = { 4096, 4097, 16384 };
+    for (unsigned s = 0; s < sizeof(suite) / sizeof(suite[0]); s++) {
+        for (unsigned z = 0; z < sizeof(size) / sizeof(size[0]); z++) {
+            int n = size[z];
+            ROW("%d bytes each way, suite %04X", n, suite[s].id);
+            server_cfg_t cfg = server_of(suite[s].version, leaf256);
+            if (suite[s].version == V12) {
+                cfg.ciphers12 = suite[s].name;
+            } else {
+                cfg.suites13 = suite[s].name;
+            }
+            conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+            expect_up(c, suite[s].version, suite[s].id, 29, suite[s].version == V12, leaf256);
+            step(c, NULL, 0, 0); // takes what is left of the handshake (session tickets)
+            CHECK(c->to_client_len == 0, "%d bytes waiting", c->to_client_len);
+
+            // From the server: one record of n bytes
+            CHECK(server_write(c->srv, data, n) == n, "server write");
+            from_server(c);
+            CHECK(c->to_client_len == 5 + n + suite[s].overhead &&
+                  ((c->to_client[3] << 8) | c->to_client[4]) == n + suite[s].overhead,
+                  "not one record: %d bytes", c->to_client_len);
+            for (int i = 0; i < 100 && c->got_len < n && c->r.state == TLS_STATE_ESTABLISHED; i++) {
+                step(c, NULL, 0, 0);
+            }
+            CHECK(c->got_len == n && !memcmp(c->got, data, (size_t)n), "client got %d bytes, ret %d", c->got_len,
+                  c->ret);
+
+            // To the server: n bytes, in steps of 1500
+            for (int done = 0; done < n && c->r.state == TLS_STATE_ESTABLISHED;) {
+                int part = (n - done < 1500) ? n - done : 1500;
+                step(c, data + done, part, TLS_STEP_NO_READ);
+                if (c->ret == ESP_OK) {
+                    done += part;
+                } else if (c->ret != ESP_ERR_NO_MEM) {
+                    break;
+                }
+            }
+            for (int i = 0; i < 40 && c->srv_got_len < n; i++) {
+                step(c, NULL, 0, 0);
+            }
+            CHECK(c->srv_got_len == n && !memcmp(c->srv_got, data, (size_t)n), "server got %d bytes", c->srv_got_len);
+            drop(c);
+        }
+    }
+}
+
 int main(void)
 {
     env_init();
@@ -1003,6 +1124,8 @@ int main(void)
     rows_abort_slots_steps();
     rows_retry();
     rows_no_common_group();
+    rows_tls12_policy();
+    rows_record_sizes();
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
