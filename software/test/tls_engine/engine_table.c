@@ -864,8 +864,7 @@ static void rows_same_key_intermediate(void)
     }
 }
 
-// Name constraints: wolfSSL enforces them; Mbed TLS does not read the extension, so it ignores one that is not
-// critical and cannot parse a certificate with a critical one
+// Name constraints (more of their forms: rows_name_constraint_forms)
 static void rows_name_constraints(void)
 {
     cert_next_name_constraints("permitted;DNS:example.org");
@@ -879,23 +878,14 @@ static void rows_name_constraints(void)
         server_cfg_t cfg = server_of(v, outside);
         cfg.inter = bound;
         conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-        if (env_has_name_constraints()) {
-            expect_failed(c, TLS_FAIL_CERT_VERIFY);
-            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
-        } else {
-            expect_up(c, v, 0, env_group(v), v == V12, outside);
-            drop(c);
-        }
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
         ROW("a name inside critical name constraints, 0x%04x", v);
         cfg = server_of(v, inside);
         cfg.inter = strict;
         c = custom(&cfg, root256, PEER_NORMAL, 0);
-        if (env_has_name_constraints()) {
-            expect_up(c, v, 0, env_group(v), v == V12, inside);
-            drop(c);
-        } else {
-            expect_failed(c, TLS_FAIL_NONE);
-        }
+        expect_up(c, v, 0, env_group(v), v == V12, inside);
+        drop(c);
     }
 }
 
@@ -3243,6 +3233,181 @@ static void rows_ca_purpose(void)
     refused("a renewed key of the root, for code signing", &cfg, root256, VERIFY_EXT_KEY_USAGE);
 }
 
+// ---- name constraints ----
+
+// One chain under name constraints: ca0 is the CA's on the trusted root, ca1 on an intermediate below it, ca2 on one
+// below that; NULL: no such intermediate (ca0: a root without them). san and cn are the server certificate's
+typedef struct {
+    const char *name, *root, *inter, *below, *cn, *san, *sni;
+    int ok;
+} nc_t;
+
+static void nc_row(const nc_t *t)
+{
+    char what[140];
+    server_cfg_t cfg = { 0 };
+    const cert_t *root = root256, *issuer;
+    if (t->root) {
+        cert_next_key_slot(15);
+        cert_next_name_constraints(t->root);
+        root = cert_make("nc root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    issuer = root;
+    if (t->inter) {
+        cert_next_name_constraints(t->inter);
+    }
+    cert_t *one = cert_make("nc inter", KEY_P256, issuer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    issuer = one;
+    cfg.more[0] = one;
+    if (t->below) {
+        cert_next_name_constraints(t->below);
+        cert_t *two = cert_make("nc inter two", KEY_P384, one, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        issuer = two;
+        cfg.more[0] = two;
+        cfg.more[1] = one;
+    }
+    cfg.leaf = cert_make(t->cn ? t->cn : "nc leaf", KEY_P256, issuer, t->san, 0, -DAY, 2 * DAY,
+                         (issuer == one) || (issuer == root) ? "SHA256" : "SHA384");
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            snprintf(what, sizeof(what), "%s", t->name);
+            ROW("name constraints: %s, %s, 0x%04x", what, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+            set_ca(root, 7);
+            server_cfg_t s = cfg;
+            s.version_min = s.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = t->sni ? t->sni : "leaf.test" };
+            conn_t *c = start(&s, &o, PEER_NORMAL);
+            pump(c);
+            if (t->ok) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                      c->r.fail_reason, c->r.verify_flags);
+            } else {
+                expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+            }
+            drop(c);
+        }
+    }
+}
+
+#define BOTH_SAN "DNS:leaf.test"
+
+static void rows_name_constraint_forms(void)
+{
+    static const nc_t t[] = {
+        { "permitted, inside", NULL, "permitted;DNS:test", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "permitted, the name itself", NULL, "permitted;DNS:leaf.test", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "permitted, outside", NULL, "permitted;DNS:example.org", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "permitted, a suffix that is no label", NULL, "permitted;DNS:eaf.test", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "permitted, subdomains only, the name itself", NULL, "permitted;DNS:.leaf.test", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "permitted, one of two", NULL, "permitted;DNS:example.org,permitted;DNS:LEAF.test", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "permitted, a second name of the server outside", NULL, "permitted;DNS:leaf.test", NULL, NULL,
+          "DNS:leaf.test,DNS:other.example", NULL, 0 },
+        { "excluded, the name", NULL, "excluded;DNS:leaf.test", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "excluded, above the name", NULL, "excluded;DNS:test", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "excluded, another", NULL, "excluded;DNS:example.org", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "excluded, a second name of the server", NULL, "excluded;DNS:other.example", NULL, NULL,
+          "DNS:leaf.test,DNS:other.example", NULL, 0 },
+        { "critical, permitted, inside", NULL, "critical,permitted;DNS:leaf.test", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "critical, permitted, outside", NULL, "critical,permitted;DNS:example.org", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "critical, excluded, the name", NULL, "critical,excluded;DNS:leaf.test", NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "critical, excluded, another", NULL, "critical,excluded;DNS:example.org", NULL, NULL, BOTH_SAN, NULL, 1 },
+        // two intermediates
+        { "two up, outside", NULL, "permitted;DNS:example.org", "permitted;DNS:leaf.test", NULL, BOTH_SAN, NULL, 0 },
+        { "one up, outside", NULL, "permitted;DNS:leaf.test", "permitted;DNS:example.org", NULL, BOTH_SAN, NULL, 0 },
+        { "nested, inside both", NULL, "permitted;DNS:test", "critical,permitted;DNS:leaf.test", NULL, BOTH_SAN, NULL, 1 },
+        { "excluded two up", NULL, "excluded;DNS:leaf.test", "permitted;DNS:test", NULL, BOTH_SAN, NULL, 0 },
+        // on the trusted root
+        { "on the root, inside", "permitted;DNS:leaf.test", NULL, NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "on the root, outside", "permitted;DNS:example.org", NULL, NULL, NULL, BOTH_SAN, NULL, 0 },
+        { "on the root, critical, inside", "critical,permitted;DNS:leaf.test", NULL, NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "on the root, critical, excluded", "critical,excluded;DNS:test", NULL, NULL, NULL, BOTH_SAN, NULL, 0 },
+        // a wildcard stands for every name it covers
+        { "wildcard, all of it permitted", NULL, "permitted;DNS:leaf.test", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 1 },
+        { "wildcard, permitted below a dot", NULL, "permitted;DNS:.leaf.test", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 1 },
+        { "wildcard, only the name asked permitted", NULL, "permitted;DNS:a.leaf.test", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 0 },
+        { "wildcard, one of its names excluded", NULL, "excluded;DNS:b.leaf.test", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 0 },
+        { "wildcard, what is below its names excluded", NULL, "excluded;DNS:x.b.leaf.test", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 1 },
+        { "wildcard, another excluded", NULL, "excluded;DNS:example.org", NULL, NULL, "DNS:*.leaf.test",
+          "a.leaf.test", 1 },
+        // the common name stands for the server when it has no DNS name
+        { "common name, inside", NULL, "permitted;DNS:leaf.test", NULL, "leaf.test", NULL, NULL, 1 },
+        { "common name, outside", NULL, "permitted;DNS:example.org", NULL, "leaf.test", NULL, NULL, 0 },
+        { "common name beside a DNS name, not asked", NULL, "permitted;DNS:leaf.test", NULL, "other.example", BOTH_SAN,
+          NULL, 1 },
+        // addresses
+        { "address inside", NULL, "permitted;IP:10.0.0.0/255.0.0.0", NULL, NULL, "DNS:leaf.test,IP:10.1.2.3", NULL, 1 },
+        { "address outside", NULL, "permitted;IP:192.168.0.0/255.255.0.0", NULL, NULL, "DNS:leaf.test,IP:10.1.2.3",
+          NULL, 0 },
+        { "address excluded", NULL, "critical,excluded;IP:10.0.0.0/255.0.0.0", NULL, NULL, "DNS:leaf.test,IP:10.1.2.3",
+          NULL, 0 },
+        { "address not excluded", NULL, "critical,excluded;IP:11.0.0.0/255.0.0.0", NULL, NULL,
+          "DNS:leaf.test,IP:10.1.2.3", NULL, 1 },
+        { "an IPv6 address under IPv4 subtrees", NULL, "permitted;IP:10.0.0.0/255.0.0.0", NULL, NULL,
+          "DNS:leaf.test,IP:2001:db8::1", NULL, 0 },
+        { "no address under address subtrees", NULL, "permitted;IP:10.0.0.0/255.0.0.0", NULL, NULL, BOTH_SAN, NULL, 1 },
+        { "an address under DNS subtrees only", NULL, "permitted;DNS:leaf.test", NULL, NULL, "DNS:leaf.test,IP:10.1.2.3",
+          NULL, 1 },
+    };
+    for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        nc_row(&t[i]);
+    }
+
+    // An intermediate's own names are bound too
+    cert_next_name_constraints("permitted;DNS:leaf.test");
+    cert_t *top = cert_make("nc bound", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *named_inter = cert_make("nc named", KEY_P384, top, "other.example", 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .more = { named_inter, top } };
+    cfg.leaf = cert_make("nc leaf", KEY_P256, named_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    roots(root256, NULL, NULL);
+    refused("name constraints: an intermediate's own name outside", &cfg, root256, VERIFY_NOT_TRUSTED);
+
+    // More subtrees than are looked at
+    static char many[8000];
+    int at = snprintf(many, sizeof(many), "permitted;DNS:leaf.test");
+    for (int i = 0; i < 130; i++) {
+        at += snprintf(many + at, sizeof(many) - (size_t)at, ",permitted;DNS:n%d.example", i);
+    }
+    nc_t lots = { "131 permitted subtrees", NULL, many, NULL, NULL, BOTH_SAN, NULL, 0 };
+    cert_next_name_constraints(many);
+    cert_t *wide = cert_make("nc wide", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t w = { .inter = wide };
+    w.leaf = cert_make("nc leaf", KEY_P256, wide, lots.san, 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("name constraints: 131 permitted subtrees, 0x%04x", v);
+        server_cfg_t one = w;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+    }
+
+    // Name forms other than DNS names and addresses: wolfSSL evaluates them, the Mbed TLS engine does not. It refuses
+    // a critical extension that holds one and passes over one that is not critical (table_env.h)
+    static const struct { const char *name, *value, *san; int wolf, mbed; } other[] = {
+        { "critical e-mail subtrees, no e-mail name", "critical,permitted;email:example.org", BOTH_SAN, 1, 0 },
+        { "e-mail subtrees not critical, no e-mail name", "permitted;email:example.org", BOTH_SAN, 1, 1 },
+        { "an e-mail name outside, not critical", "permitted;email:example.org", "DNS:leaf.test,email:a@other.test",
+          0, 1 },
+        { "critical URI subtrees, no URI name", "critical,permitted;URI:example.org", BOTH_SAN, 1, 0 },
+        { "a DNS name outside beside an e-mail subtree, not critical",
+          "permitted;email:example.org,permitted;DNS:example.org", BOTH_SAN, 0, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        nc_t o = { other[i].name, NULL, other[i].value, NULL, NULL, other[i].san, NULL,
+                   env_has_all_name_forms() ? other[i].wolf : other[i].mbed };
+        nc_row(&o);
+    }
+}
+
 // The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
 // as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
 static void rows_rsa_limits(void)
@@ -3610,6 +3775,7 @@ int main(void)
     GROUP(rows_allocations);
     GROUP(rows_hostile_bytes);
     GROUP(rows_ca_purpose);
+    GROUP(rows_name_constraint_forms);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);
     tls_close_all();

@@ -127,7 +127,7 @@ int env_takes_short_rsa_pin(void)
     return 0;
 }
 
-int env_has_name_constraints(void)
+int env_has_all_name_forms(void)
 {
     return 1;
 }

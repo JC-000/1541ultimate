@@ -18,6 +18,7 @@
 #include "table_env.h"
 #include "mbedtls/x509_crt.h"
 #include "root_table.h"
+#include "tls_x509_rules.h"
 
 static field_engine_t fe;
 static pthread_mutex_t driver_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -152,7 +153,7 @@ void env_set_roots(const uint8_t *const der[], const int len[], int count)
         mbedtls_x509_crt crt;
         mbedtls_x509_crt_init(&crt);
         if ((i >= 8) || (at + len[i] > (int)sizeof(roots_der)) ||
-            (mbedtls_x509_crt_parse_der(&crt, der[i], (size_t)len[i]) != 0)) {
+            (u1541_x509_crt_parse_der(&crt, der[i], (size_t)len[i]) != 0)) {
             printf("env: root %d of the test table does not fit or parse\n", i);
             exit(2);
         }
@@ -200,9 +201,10 @@ int env_takes_short_rsa_pin(void)
     return 1; // PIN clears every verify flag, the weak key one too
 }
 
-int env_has_name_constraints(void)
+// DNS names and addresses (system/tls_x509_rules.h)
+int env_has_all_name_forms(void)
 {
-    return 0; // Mbed TLS 4.1 does not read the extension
+    return 0;
 }
 
 int env_alerts_p521_server(void)

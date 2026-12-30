@@ -160,9 +160,12 @@ TLS_FLAGS_tls_psa_crypto_random = -Dmbedtls_ctr_drbg_random=u1541_ctr_drbg_rando
 # What one handshake may verify (tls_verify_guard.h)
 TLS_FLAGS_tls_pk = -Dpsa_verify_hash=u1541_psa_verify_hash
 TLS_FLAGS_tls_pk_wrap = -Dpsa_verify_hash=u1541_psa_verify_hash
-# How long the server's certificate list may be, before it is parsed
-TLS_FLAGS_tls_ssl_tls = -Dmbedtls_ssl_read_record=u1541_ssl_read_record
-TLS_FLAGS_tls_ssl_tls13_generic = -Dmbedtls_ssl_read_record=u1541_ssl_read_record
+# How long the server's certificate list may be, before it is parsed. Its certificates are parsed with name constraints
+# that are critical (tls_x509_rules.h)
+TLS_PARSE_RENAMES = -Dmbedtls_x509_crt_parse_der=u1541_x509_crt_parse_der \
+    -Dmbedtls_x509_crt_parse_der_nocopy=u1541_x509_crt_parse_der_nocopy
+TLS_FLAGS_tls_ssl_tls = -Dmbedtls_ssl_read_record=u1541_ssl_read_record $(TLS_PARSE_RENAMES)
+TLS_FLAGS_tls_ssl_tls13_generic = -Dmbedtls_ssl_read_record=u1541_ssl_read_record $(TLS_PARSE_RENAMES)
 
 $(foreach s,$(TLS_LIB_SRCS),$(eval $(call tls_object,$(s),$(TLS_OUT),$$(TLS_LIB_FLAGS),gnu11)))
 $(foreach s,$(TLS_ENGINE_SRCS),$(eval $(call tls_object,$(s),$(TLS_OUT),$$(TLS_ENGINE_FLAGS),gnu11)))
@@ -178,6 +181,8 @@ $(TLS_LIB): $(TLS_OBJS) $(PATH_SW)/system/tls_soft.mk
 	    { echo "verifications go round tls_verify_guard.c ($$f.o)"; exit 1; }; done
 	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_ssl_read_record" || \
 	    { echo "the server's list is not measured ($$f.o)"; exit 1; }; done
+	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_x509_crt_parse_der" || \
+	    { echo "the server's certificates are not parsed through tls_x509_rules.c ($$f.o)"; exit 1; }; done
 	$(call tls_archive,$@,$(TLS_OBJS))
 
 # a changed header, the configuration's included, compiles its objects again

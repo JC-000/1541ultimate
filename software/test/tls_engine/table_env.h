@@ -31,8 +31,8 @@ int env_takes_short_rsa_pin(void);
 int env_takes_same_key_intermediate(void);
 // Whether a wildcard directly under a top level name ("*.test") covers names there
 int env_takes_top_level_wildcard(void);
-// Whether the name constraints of a CA certificate are read and enforced
-int env_has_name_constraints(void);
+// Whether name constraints on e-mail addresses, URIs and the other forms beside DNS names and addresses are evaluated
+int env_has_all_name_forms(void);
 // Whether a TLS 1.3 server with a secp521r1 key is answered by an alert (the signature algorithm is not offered), and
 // not by a refusal of its certificate
 int env_alerts_p521_server(void);

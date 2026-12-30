@@ -37,7 +37,9 @@
 #include "tls_x509_rules.h"
 #define tls_clock_now()         tls_port_now()
 #define tls_clock_set(seconds)  (-1)
+#define tls_crt_parse_der       u1541_x509_crt_parse_der // critical name constraints are read (tls_x509_rules.h)
 #else
+#define tls_crt_parse_der       mbedtls_x509_crt_parse_der
 #define tls_clock_now()         time(NULL)
 static int tls_clock_set(time_t seconds)
 {
@@ -945,7 +947,7 @@ int tls_set_ca(const uint8_t *der, int der_len, uint16_t ca_tag, uint8_t *reject
     mbedtls_x509_crt_init(&ca->crt);
     ca->tag = ca_tag;
     ca->refs = 1;
-    int ret = mbedtls_x509_crt_parse_der(&ca->crt, der, der_len);
+    int ret = tls_crt_parse_der(&ca->crt, der, der_len);
     if (ret == 0) {
         *reject = tls_ca_reject(&ca->crt);
         if (*reject != TLS_CA_REJECT_NONE) {

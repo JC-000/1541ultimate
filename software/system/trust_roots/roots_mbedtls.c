@@ -2,6 +2,7 @@
 #include "mbedtls/platform.h"
 #include "psa/crypto.h"
 #include "roots_mbedtls.h"
+#include "tls_x509_rules.h"
 
 static int out_of_memory(int ret)
 {
@@ -35,7 +36,7 @@ static int load(const root_table_t *t, const mbedtls_x509_buf *name, int dated, 
             size_t len;
             const uint8_t *der = root_table_der(t, i, &len);
             mbedtls_x509_crt_init(crt);
-            ret = mbedtls_x509_crt_parse_der_nocopy(crt, der, len);
+            ret = u1541_x509_crt_parse_der_nocopy(crt, der, len);
             if ((ret == 0) && (in_date(crt) == dated)) {
                 *tail = crt; // mbedtls_x509_crt_free() of the head frees those behind it
                 tail = &crt->next;

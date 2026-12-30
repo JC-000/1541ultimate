@@ -2,6 +2,21 @@
  * tls_x509_rules.h: what the Mbed TLS engine asks of a chain that Mbed TLS 4.1 does not ask itself, so that it refuses
  * what the wolfSSL engine refuses. Called from the engine's verify callback, which the library calls for every
  * certificate of the chain it built, from the top down to the server's own (depth 0).
+ *
+ * Name constraints (RFC 5280 4.2.1.10), of every CA on the chain, the trust anchor included, over every certificate
+ * below it:
+ *   dNSName     the subject alternative names, and the common name of a server certificate that has no DNS name among
+ *               them. A wildcard name has to be inside a permitted subtree as a whole, and is refused when an excluded
+ *               subtree holds one of its names
+ *   iPAddress   the subject alternative names
+ *   any other form (directoryName, rfc822Name, URI, ...) is not evaluated: a critical extension that holds one is
+ *               refused, one that is not critical is passed over for that form
+ * Refused too: an extension that cannot be read, a subtree with a minimum or maximum, more than
+ * TLS_X509_MAX_SUBTREES permitted or excluded subtrees, and more than TLS_X509_MAX_COMPARISONS comparisons of a name
+ * with a subtree in one verification.
+ *
+ * The library does not parse a certificate with a critical name constraints extension: the calls that parse the
+ * server's and the trust anchors' certificates go through u1541_x509_crt_parse_der*() (tls_soft.mk, run_port.sh).
  */
 #ifndef TLS_X509_RULES_H
 #define TLS_X509_RULES_H
@@ -13,10 +28,19 @@
 extern "C" {
 #endif
 
+#define TLS_X509_MAX_SUBTREES    128   // as wolfSSL
+#define TLS_X509_MAX_COMPARISONS 16384 // bounds what a list made for it can cost
+
 // The certificates of one verification seen so far. Zero it for a new handshake
 typedef struct {
-    uint8_t seen; // of this verification
+    const mbedtls_x509_crt *above[MBEDTLS_X509_MAX_VERIFY_CHAIN_SIZE];
+    uint32_t comparisons;
+    uint8_t seen;
 } tls_x509_rules_t;
+
+// As the library's mbedtls_x509_crt_parse_der() and _nocopy(), which refuse a critical name constraints extension
+int u1541_x509_crt_parse_der(mbedtls_x509_crt *chain, const unsigned char *der, size_t len);
+int u1541_x509_crt_parse_der_nocopy(mbedtls_x509_crt *chain, const unsigned char *der, size_t len);
 
 // Adds verify bits for what the certificate at 'depth' breaks. trusted: the library found no fault of trust with it
 // (before the engine's own handling of the bit)

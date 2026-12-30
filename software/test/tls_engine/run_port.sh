@@ -44,6 +44,8 @@ if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libmbed.a" ]; then
     done
     for file in ssl_tls ssl_tls13_generic; do
         $CC -std=gnu11 $FLAGS $SAN $INCLUDES -Dmbedtls_ssl_read_record=u1541_ssl_read_record \
+            -Dmbedtls_x509_crt_parse_der=u1541_x509_crt_parse_der \
+            -Dmbedtls_x509_crt_parse_der_nocopy=u1541_x509_crt_parse_der_nocopy \
             -c "$MBED/library/$file.c" -o "$OUT/obj/$file.o"
     done
     for source in "$T"/core/*.c "$T"/drivers/builtin/src/*.c "$T"/extras/*.c "$T"/platform/*.c \
@@ -62,9 +64,10 @@ make -s -C "$SYSTEM/trust_roots" check
 nm "$OUT/obj/psa_crypto_random.o" | grep -q 'u1541_ctr_drbg_random' || {
     echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
 for symbol in pk:u1541_psa_verify_hash pk_wrap:u1541_psa_verify_hash ssl_tls:u1541_ssl_read_record \
-        ssl_tls13_generic:u1541_ssl_read_record; do
+        ssl_tls13_generic:u1541_ssl_read_record \
+        ssl_tls:u1541_x509_crt_parse_der ssl_tls13_generic:u1541_x509_crt_parse_der; do
     nm "$OUT/obj/${symbol%:*}.o" | grep -q "U _*${symbol#*:}" || {
-        echo "the library goes round tls_verify_guard.c (${symbol%:*}.o)"; exit 1; }
+        echo "the library goes round tls_verify_guard.c or tls_x509_rules.c (${symbol%:*}.o)"; exit 1; }
 done
 
 rm -rf "$OUT/path" "$OUT/env" "$OUT/product"
