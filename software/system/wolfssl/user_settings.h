@@ -5,7 +5,8 @@
  * Build the library with -DWOLFSSL_USER_SETTINGS and this directory on the
  * include path. The library sources are not changed.
  *
- * TLS 1.3 client only. ECC (P-256, P-384) and X25519 exist only as callbacks to
+ * A TLS client: 1.3, and 1.2 with ECDHE and an AEAD suite (no CBC, no static RSA
+ * or DHE key exchange, no renegotiation, no tickets, no client certificate). ECC (P-256, P-384) and X25519 exist only as callbacks to
  * the field engine (wolf_ecc_cb.c): the software code for them is not compiled,
  * so an operation that does not reach the engine fails.
  *
@@ -15,13 +16,24 @@
  *   WOLF_GLUE_MLDSA     ML-DSA verification
  *   WOLF_GLUE_AES_FAST  AES-GCM with table lookups that leak through the cache
  *   WOLF_GLUE_NO_MUL    for a CPU without a hardware multiplier
+ *   WOLF_GLUE_NO_TLS12  TLS 1.3 only
  */
 #ifndef WOLF_GLUE_USER_SETTINGS_H
 #define WOLF_GLUE_USER_SETTINGS_H
 
 /* protocol */
 #define WOLFSSL_TLS13
-#define WOLFSSL_NO_TLS12
+#ifdef WOLF_GLUE_NO_TLS12
+  #define WOLFSSL_NO_TLS12
+#else
+  /* The extended master secret is offered, not required: servers without it are
+   * taken, and wolf_ecc_ems() says which a connection is */
+  #define HAVE_EXTENDED_MASTER
+  /* Sends an empty renegotiation_info and requires the server's; it does not
+   * renegotiate. HAVE_SECURE_RENEGOTIATION stays undefined: a HelloRequest is
+   * answered with the no_renegotiation warning */
+  #define HAVE_SERVER_RENEGOTIATION_INFO
+#endif
 #define NO_OLD_TLS
 #define NO_WOLFSSL_SERVER
 #define HAVE_TLS_EXTENSIONS

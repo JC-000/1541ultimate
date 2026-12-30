@@ -14,6 +14,8 @@ ECCTEST  = $(GLUE)/tests
 OUTPUT   = output
 RESULT   = result
 WOLFSSL_DIR ?= $(OUTPUT)/wolfssl
+# For tls12_server, the TLS 1.2 peer of the handshake test: OpenSSL 3
+OPENSSL_DIR ?= $(firstword $(wildcard /opt/homebrew/opt/openssl /usr/local/opt/openssl) /usr)
 
 CC      = cc
 # Without the alignment check: the 64 bit GHASH of the library (aes.c, host code
@@ -30,7 +32,7 @@ HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test
 .PHONY: all test clean fetch nosoftecc noaestables residue rv32residue nodirect devidsites
 .SECONDARY:
 
-all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
+all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(RESULT)/tls12_server $(OUTPUT)/certs/done
 
 fetch:
 	sh ./fetch_wolfssl.sh $(WOLFSSL_DIR)
@@ -83,6 +85,10 @@ $(RESULT)/handshake_test: $(TEST)/handshake_test.c $(OBJS) $(OUTPUT)/aes_counted
 $(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) $(WARN) $(SERVER_INC) $< $(OUTPUT)/libserver.a -o $@
+
+$(RESULT)/tls12_server: $(TEST)/tls12_server.c
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) $(WARN) -I$(OPENSSL_DIR)/include $< -L$(OPENSSL_DIR)/lib -lssl -lcrypto -o $@
 
 $(OUTPUT)/certs/done: $(TEST)/gen_certs.sh $(TEST)/alter_sig.py
 	sh $(TEST)/gen_certs.sh $(OUTPUT)/certs
@@ -141,7 +147,7 @@ devidsites: | fetch
 
 test: all nosoftecc noaestables residue nodirect devidsites
 	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
-	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
+	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs $(RESULT)/tls12_server
 
 clean:
 	rm -rf $(OUTPUT) $(RESULT)

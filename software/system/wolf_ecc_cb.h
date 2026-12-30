@@ -65,8 +65,10 @@ int wolf_ecc_register(int available);
 int wolf_ecc_recover(void);
 void wolf_ecc_unregister(void);
 
-// Device id, TLS 1.3 cipher suite order (ChaCha20 first), groups and verify
-// callback of a context. The callback passes over one kind of certificate only: an
+// Device id, cipher suites (TLS 1.3, then TLS 1.2 with ECDHE and AEAD; ChaCha20
+// first in each), groups and verify callback of a context. TLS 1.2 is only
+// offered by a context of wolfTLS_client_method(); one of
+// wolfTLSv1_3_client_method() stays at 1.3. The callback passes over one kind of certificate only: an
 // expired or badly signed CA certificate in the server's chain whose name and key
 // a trusted CA has anyway, such as a cross certificate when both roots are loaded.
 // Do not put another verify callback in its place.
@@ -110,11 +112,17 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 // GHASH key and round keys on the stack; these clear it on the way out. The task
 // needs 4.5 KB of stack below the call. After another call that derives
 // keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
-// function.
+// function. These also wipe the TLS 1.2 master secret that the library would keep
+// in the session object once a handshake is done.
 int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
 void wolf_ecc_scrub_stack(void);
+
+// Whether the master secret of this connection is bound to its handshake: 1 for
+// TLS 1.3, and for TLS 1.2 when the extended master secret (RFC 7627) was
+// negotiated; 0 for TLS 1.2 without it, and before the handshake is done.
+int wolf_ecc_ems(const WOLFSSL *ssl);
 
 // To say why a handshake failed: wolfSSL reports any error in the check of a
 // certificate as -155 (ASN_SIG_CONFIRM_E), a forged signature and a faulty engine

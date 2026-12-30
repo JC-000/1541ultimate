@@ -543,6 +543,21 @@ static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
            trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
 }
 
+// In the order of preference. TLS 1.3 is preferred to 1.2 by the protocol
+// version, whatever the order here. A TLS 1.2 suite that is not listed (CBC,
+// static RSA, DHE) is not offered
+#define SUITES13 "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:TLS13-AES256-GCM-SHA384"
+#ifdef WOLFSSL_NO_TLS12
+#define SUITES SUITES13
+#elif defined(NO_RSA)
+#define SUITES SUITES13 ":ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:" \
+               "ECDHE-ECDSA-AES256-GCM-SHA384"
+#else
+#define SUITES SUITES13 ":ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:" \
+               "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:" \
+               "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+#endif
+
 int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
 {
     static const int groups[] = {
@@ -557,8 +572,7 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
     wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, chain_verify);
     wolfSSL_CTX_SetCertCbCtx(ctx, wolfSSL_CTX_GetCertManager(ctx));
     if (wolfSSL_CTX_SetDevId(ctx, WOLF_ECC_DEVID) != WOLFSSL_SUCCESS ||
-        wolfSSL_CTX_set_cipher_list(ctx, "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:"
-                                         "TLS13-AES256-GCM-SHA384") != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_cipher_list(ctx, SUITES) != WOLFSSL_SUCCESS ||
         wolfSSL_CTX_set_groups(ctx, list, (int)(sizeof(list) / sizeof(list[0]))) != WOLFSSL_SUCCESS) {
         return BAD_FUNC_ARG;
     }
@@ -623,9 +637,24 @@ __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
     wc_ForceZero(below, sizeof(below));
 }
 
+// The library leaves the TLS 1.2 master secret in the session object until the
+// object is freed, for resumption and renegotiation, which this client does not
+// do. The record keys are derived by the time the handshake is done
+static void forget_master_secret(WOLFSSL *ssl)
+{
+#ifndef WOLFSSL_NO_TLS12
+    if (ssl && ssl->options.handShakeDone && !ssl->options.tls1_3 && ssl->session) {
+        wc_ForceZero(ssl->session->masterSecret, sizeof(ssl->session->masterSecret));
+    }
+#else
+    (void)ssl;
+#endif
+}
+
 int wolf_ecc_connect(WOLFSSL *ssl)
 {
     int ret = wolfSSL_connect(ssl);
+    forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
 }
@@ -633,6 +662,7 @@ int wolf_ecc_connect(WOLFSSL *ssl)
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 {
     int ret = wolfSSL_read(ssl, data, size);
+    forget_master_secret(ssl); // these two do a handshake that is still owed
     wolf_ecc_scrub_stack();
     return ret;
 }
@@ -640,8 +670,24 @@ int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
 {
     int ret = wolfSSL_write(ssl, data, size);
+    forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
+}
+
+int wolf_ecc_ems(const WOLFSSL *ssl)
+{
+    if (!ssl || !ssl->options.handShakeDone) {
+        return 0;
+    }
+    if (ssl->options.tls1_3) {
+        return 1;
+    }
+#ifdef HAVE_EXTENDED_MASTER
+    return ssl->options.haveEMS != 0;
+#else
+    return 0;
+#endif
 }
 
 const wolf_ecc_stats_t *wolf_ecc_stats(void)
