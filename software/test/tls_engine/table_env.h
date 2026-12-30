@@ -33,8 +33,6 @@ int env_takes_same_key_intermediate(void);
 int env_takes_top_level_wildcard(void);
 // Whether the name constraints of a CA certificate are read and enforced
 int env_has_name_constraints(void);
-// Whether BUNDLE, given two roots of one name, finds the signer of a certificate that has no authority key identifier
-int env_finds_twin_without_key_id(void);
 // Whether secp521r1 certificate signatures are verified in this build
 int env_verifies_p521(void);
 // Whether a CA without keyCertSign in the chain, and a chain too long, are certificate verdicts (93)
@@ -43,6 +41,8 @@ int env_names_chain_faults(void);
 int env_parses_unknown_critical(void);
 // Whether SET_CA answers "not a CA" for CA:FALSE with keyCertSign and for no basicConstraints
 int env_names_ca_fault(void);
+// Whether a certificate the chain does not need, signed under the name of an anchor but not by it, is passed over
+int env_passes_over_stray_signature(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.

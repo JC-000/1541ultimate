@@ -114,17 +114,21 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
         size_t name_len = 0;
         const uint8_t *name = roots_wolf_issuer(certs[i].buffer, certs[i].length, &name_len);
         unsigned first = 0, n = name ? root_table_find_subject(r->table, name, name_len, &first) : 0;
-        // Every root of that name. One that is loaded already, for another certificate, is not added twice
+        r->named = r->named || n;
+        // Every root of that name, of several only one that signed. One that is loaded already, for another
+        // certificate, is not added twice. A root out of its dates is not an anchor (the library's load refuses it),
+        // and so cannot stand in the way of another path. Any other failure leaves the root out too: what needs it is
+        // refused
         for (unsigned k = first; k < first + n; k++) {
             size_t len;
             const uint8_t *der = root_table_der(r->table, k, &len);
+            if ((n > 1) && !wolf_ecc_signed_by(certs[i].buffer, certs[i].length, der, (unsigned)len)) {
+                continue;
+            }
             int ret = wolf_ecc_add_anchor(der, (long)len);
-            r->named = 1;
             if (ret == MEMORY_E) {
                 return ret;
             }
-            // A root out of its dates is not an anchor (the library's load refuses it), and so cannot stand in the way
-            // of another path. Any other failure leaves the root out too: what needs it is refused
         }
     }
     return 0;

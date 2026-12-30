@@ -1153,11 +1153,20 @@ static void rows_bundle(void)
     cert_t *under_b = cert_make("under b", KEY_P256, twin_b, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
     roots(twin_a, twin_b, NULL);
     cfg = server_of(V13, under_a);
-    if (env_finds_twin_without_key_id()) { // which of the two the other kind asks depends on the table's order
-        bundle("two roots of one name, signed by one", &cfg, 0);
-        cfg = server_of(V13, under_b);
-        bundle("two roots of one name, signed by the other", &cfg, 0);
-    }
+    bundle("two roots of one name, signed by one", &cfg, 0);
+    cfg = server_of(V13, under_b);
+    bundle("two roots of one name, signed by the other", &cfg, 0);
+    // Each of the two has signed a certificate of the server's list: the one on the way up from its certificate counts
+    cert_t *beside_a = cert_make("beside a", KEY_P256, twin_a, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *beside_b = cert_make("beside b", KEY_P256, twin_b, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, under_a);
+    cfg.inter = beside_b;
+    // wolfSSL asks one anchor for the certificate beside the path too, and refuses a chain over its signature
+    uint32_t beside = env_passes_over_stray_signature() ? 0 : VERIFY_NOT_TRUSTED;
+    bundle("two roots of one name, signed by one, the other beside the path", &cfg, beside);
+    cfg = server_of(V13, under_b);
+    cfg.inter = beside_a;
+    bundle("two roots of one name, signed by the other, the one beside the path", &cfg, beside);
     roots(twin_a, NULL, NULL);
     cfg = server_of(V13, under_b);
     bundle("the name matches, the key does not", &cfg, VERIFY_NOT_TRUSTED);
@@ -1326,7 +1335,7 @@ static void rows_bundle_fake_root(void)
         cfg = (server_cfg_t){ .leaf = leaf, .more = { crossed, nobody } };
         snprintf(name, sizeof(name), "%s: the fake name certified by an unknown root", how);
         bundle(name, &cfg, VERIFY_NOT_TRUSTED);
-        if (!ids && env_finds_twin_without_key_id()) { // two certificates of the name, told apart by trying
+        if (!ids) { // two certificates of the name, told apart by trying
             roots(real, nobody, NULL); // now the signer of that certificate is trusted: the path through it is good
             snprintf(name, sizeof(name), "%s: the same, that root in the table", how);
             bundle(name, &cfg, 0);

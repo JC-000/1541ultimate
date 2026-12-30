@@ -90,12 +90,6 @@ int env_has_name_constraints(void)
     return 1;
 }
 
-// wolfSSL asks one anchor: by key identifier, else the first of the name. Public CAs' certificates carry identifiers
-int env_finds_twin_without_key_id(void)
-{
-    return 0;
-}
-
 int env_verifies_p521(void)
 {
     return 0;
@@ -112,6 +106,11 @@ int env_parses_unknown_critical(void)
 }
 
 int env_names_ca_fault(void)
+{
+    return 0;
+}
+
+int env_passes_over_stray_signature(void)
 {
     return 0;
 }

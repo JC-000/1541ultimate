@@ -166,11 +166,6 @@ int env_has_name_constraints(void)
     return 0; // Mbed TLS 4.1 does not read the extension
 }
 
-int env_finds_twin_without_key_id(void)
-{
-    return 1;
-}
-
 int env_verifies_p521(void)
 {
     return 1;
@@ -187,6 +182,11 @@ int env_parses_unknown_critical(void)
 }
 
 int env_names_ca_fault(void)
+{
+    return 1;
+}
+
+int env_passes_over_stray_signature(void)
 {
     return 1;
 }

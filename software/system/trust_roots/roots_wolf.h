@@ -3,6 +3,10 @@
  * root_table_t: every root of the table that a certificate of the server's names as its issuer is added as a trust
  * anchor. It decides nothing about the chain: the library verifies it against what was added, and a root that was not
  * picked can only make it refuse.
+ *
+ * Where several roots share a name the library would ask one of them only when the certificate carries no key
+ * identifier. So of those only the ones that signed a certificate of the server's are added. This checks signatures
+ * inside the handshake call; no two roots of the shipped table share a name.
  */
 #ifndef ROOTS_WOLF_H
 #define ROOTS_WOLF_H
