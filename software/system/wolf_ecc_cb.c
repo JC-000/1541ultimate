@@ -712,6 +712,7 @@ typedef struct {
     uint16_t path_length;
     unsigned char no_dns_name; // alternative names, none of them a DNS name
     unsigned char bad_date;
+    unsigned char ca_without_san; // says CA:TRUE and has no alternative names
 } node_t;
 
 static int date_holds(const byte *date, int which);
@@ -801,6 +802,7 @@ static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
         node->usable = (usable == 1);
         node->has_path_length = cert->pathLengthSet;
         node->path_length = cert->pathLength;
+        node->ca_without_san = cert->isCA && !cert->extSubjAltNameSet;
         if (cert->extSubjAltNameSet) {
             const DNS_entry *name = cert->altNames;
             while (name && name->type != ASN_DNS_TYPE) {
@@ -1153,6 +1155,13 @@ static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const
         }
         if (ret == 0 && anchors->name_checked && nodes[0].no_dns_name) {
             ret = WOLF_ECC_CHAIN_NO_DNS_NAME;
+        }
+        // The library holds the common name of a CA against no name constraints, and matches the host with it. Only
+        // the trusted CA itself, shown as the server's own, has nothing above it to break
+        if (ret == 0 && anchors->name_checked && nodes[0].ca_without_san &&
+            !(anchors->anchor && anchors->anchor_len == certs[0].length &&
+              XMEMCMP(anchors->anchor, certs[0].buffer, certs[0].length) == 0)) {
+            ret = WOLF_ECC_CHAIN_CA_AS_SERVER;
         }
     }
     if (ret == 0) {

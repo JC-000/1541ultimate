@@ -3394,9 +3394,10 @@ static void rows_name_constraint_forms(void)
 // about being a CA
 static void rows_name_constraint_common_name(void)
 {
-    static const struct { const char *name, *bc; } shape[] = {
-        { "no basicConstraints", "" },
-        { "CA:FALSE", "critical,CA:FALSE" },
+    static const struct { const char *name, *bc; int ca; } shape[] = {
+        { "no basicConstraints", "", 0 },
+        { "CA:FALSE", "critical,CA:FALSE", 0 },
+        { "CA:TRUE", "critical,CA:TRUE", 1 },
     };
     static const struct { const char *name, *value; int ok; } under[] = {
         { "outside the permitted", "critical,permitted;DNS:example.org", 0 },
@@ -3408,11 +3409,37 @@ static void rows_name_constraint_common_name(void)
             char name[120];
             snprintf(name, sizeof(name), "common name only, %s, %s", shape[i].name, under[j].name);
             nc_t t = { name, NULL, under[j].value, NULL, "leaf.test", NULL, NULL,
-                       under[j].ok };
+                       under[j].ok && (!shape[i].ca || env_takes_ca_server_without_san()) };
             nc_leaf_constraints = shape[i].bc;
             nc_row(&t);
             nc_leaf_constraints = NULL;
         }
+    }
+
+    // Without constraints: what each engine does with a CA:TRUE server certificate that has no alternative names
+    cert_t *leaf;
+    cert_next_constraints("critical,CA:TRUE");
+    leaf = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    // And the trusted CA shown as the server's own (a self-signed server certificate, uploaded): nothing is above it
+    cert_next_key_slot(17);
+    SHAPE(.key_usage = "critical,digitalSignature,keyCertSign");
+    cert_t *own = cert_make("leaf.test", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("a CA:TRUE server certificate with a common name only, unconstrained, 0x%04x", v);
+        server_cfg_t one = { .version_min = v, .version_max = v, .leaf = leaf };
+        conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+        if (env_takes_ca_server_without_san()) {
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+        }
+        ROW("a self-signed server certificate that is the trusted CA, common name only, 0x%04x", v);
+        server_cfg_t self = { .version_min = v, .version_max = v, .leaf = own };
+        c = custom(&self, own, PEER_NORMAL, 0);
+        CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+        drop(c);
     }
 }
 

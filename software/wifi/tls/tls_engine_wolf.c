@@ -679,7 +679,8 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
     } else if (s->anchors.refused == WOLF_ECC_CHAIN_NO_DNS_NAME) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_NAME;
-    } else if (s->anchors.refused == WOLF_ECC_CHAIN_PATH_LENGTH) {
+    } else if ((s->anchors.refused == WOLF_ECC_CHAIN_PATH_LENGTH) ||
+               (s->anchors.refused == WOLF_ECC_CHAIN_CA_AS_SERVER)) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_NOT_TRUSTED;
     } else if (s->budget.refused) {

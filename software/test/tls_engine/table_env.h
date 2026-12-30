@@ -70,6 +70,10 @@ int env_verifications(void);
 void env_count_parses(void);
 int env_parses(void);
 
+// Whether a server certificate that says CA:TRUE and has no alternative names, and is not the trusted CA itself, is taken.
+// The wolfSSL engine refuses it: the library does not hold its common name against name constraints
+int env_takes_ca_server_without_san(void);
+
 // Whether a certificate of a CA's own name is left out of the CAs counted against that CA's path length
 int env_passes_renewed_below_limit(void);
 

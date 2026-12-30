@@ -145,6 +145,9 @@ typedef struct {
 // A certificate on the way has a date that is none, a month 13 say: the
 // library compares it all the same
 #define WOLF_ECC_CHAIN_BAD_DATE 4
+// The server's certificate says CA:TRUE and has no alternative names, and is not the trusted CA: the library would
+// match its common name without holding it against name constraints
+#define WOLF_ECC_CHAIN_CA_AS_SERVER 5
 
 // Whether the body of a Certificate message (behind its handshake header) is
 // over the limits. Reads nothing past len
