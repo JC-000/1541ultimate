@@ -44,6 +44,9 @@ struct tls_backend_t {
 };
 
 extern const tls_backend_t tls_backend_offload; // the WiFi module (io/wifi/tls_backend_offload.cc)
+// TLS on this processor (io/wifi/tls_local.cc), in a build with TLS_SOFT
+extern const tls_backend_t tls_backend_mbedtls;
+extern const tls_backend_t tls_backend_wolfssl;
 
 // The policy: the back end that new work should use. Never NULL. The network target decides when it may take over.
 const tls_backend_t *tls_backend_wanted(void);

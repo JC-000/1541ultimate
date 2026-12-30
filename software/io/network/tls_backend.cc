@@ -8,11 +8,25 @@
 #endif
 
 // The back ends this build links, and the one used when the bench setting does not name another of them.
+// A build with TLS_SOFT links its back end beside the module's and uses it unless told otherwise. A device whose FPGA
+// cannot run it then answers 90: there is no fall back to the module.
 #ifndef TLS_BACKEND_LIST
+#if defined(TLS_SOFT_MBEDTLS)
+#define TLS_BACKEND_LIST &tls_backend_offload, &tls_backend_mbedtls
+#elif defined(TLS_SOFT_WOLFSSL)
+#define TLS_BACKEND_LIST &tls_backend_offload, &tls_backend_wolfssl
+#else
 #define TLS_BACKEND_LIST &tls_backend_offload
 #endif
+#endif
 #ifndef TLS_BACKEND_DEFAULT
+#if defined(TLS_SOFT_MBEDTLS)
+#define TLS_BACKEND_DEFAULT TLS_BACKEND_ID_MBEDTLS
+#elif defined(TLS_SOFT_WOLFSSL)
+#define TLS_BACKEND_DEFAULT TLS_BACKEND_ID_WOLFSSL
+#else
 #define TLS_BACKEND_DEFAULT TLS_BACKEND_ID_MODULE
+#endif
 #endif
 
 static const tls_backend_t *const backends[] = { TLS_BACKEND_LIST };
