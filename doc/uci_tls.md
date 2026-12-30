@@ -266,6 +266,13 @@ client matches on those.
 
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
+Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`; no product has it yet), where it
+differs from the module's:
+
+- BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
+  A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
+  server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
+
 | Flag | Meaning |
 |---|---|
 | bit 0 REQUIRE_TLS13 | offer TLS 1.3 only. Clear: offer TLS 1.3 and hardened TLS 1.2 |

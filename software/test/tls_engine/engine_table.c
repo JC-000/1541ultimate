@@ -835,6 +835,36 @@ static void rows_bundle(void)
     cfg = server_of(V13, under_early);
     bundle("a root of the table that is not yet valid", &cfg, VERIFY_FUTURE);
 
+    // An out-of-date root of the table does not stand in the way of another path, and is what is reported when there
+    // is none. old_root and its cross certificate share name and key
+    cert_t *by = cert_make("cross signer", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *old_cross = cert_make("expired root", KEY_P256, by, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *early_cross = cert_make("future root", KEY_P256, by, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    roots(old_root, by, NULL);
+    cfg = server_of(V13, under_old);
+    cfg.more[0] = old_cross;
+    bundle("an expired root of the table, and a valid cross-signed path", &cfg, 0);
+    cert_t *old_inter = cert_make("inter under expired", KEY_P256, old_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("leaf two below", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cfg.inter = old_inter;
+    bundle("the same below an intermediate", &cfg, 0);
+    roots(early_root, by, NULL);
+    cfg = server_of(V13, under_early);
+    cfg.more[0] = early_cross;
+    bundle("a not yet valid root of the table, and a valid cross-signed path", &cfg, 0);
+    roots(old_root, NULL, NULL);
+    cfg = server_of(V13, under_old);
+    cfg.more[0] = old_cross;
+    bundle("an expired root, a cross path whose signer is not in the table", &cfg, VERIFY_EXPIRED);
+    cfg.more[0] = old_root;
+    bundle("an expired root that the server sends too", &cfg, VERIFY_EXPIRED);
+    cfg.more[0] = NULL;
+    cfg.leaf = cert_make("wrongname under old", KEY_P256, old_root, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    bundle("an expired root and the wrong name", &cfg, VERIFY_EXPIRED | VERIFY_NAME);
+    cert_t *old_other = cert_make("expired root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, cert_make("another key", KEY_P384, old_other, "leaf.test", 0, -DAY, 2 * DAY, "SHA384"));
+    bundle("an expired root of that name whose key did not sign", &cfg, VERIFY_NOT_TRUSTED);
+
     ROW("BUNDLE: clock unset is status 92, whatever the table holds");
     env_set_clock(0);
     open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };

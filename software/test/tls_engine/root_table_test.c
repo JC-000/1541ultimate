@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "mbedtls/platform.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
@@ -61,6 +62,7 @@ int main(void)
 {
     const root_table_t *t = &root_table_bundle;
     env_init();
+    env_set_clock((uint32_t)time(NULL)); // the callback gives only roots within their dates
     CHECK(psa_crypto_init() == PSA_SUCCESS, "psa");
     CHECK(t->count >= 100, "%u roots", t->count);
 
@@ -123,7 +125,9 @@ int main(void)
                       (!e->skid_len || !memcmp(crt.subject_key_id.p, der + e->skid, e->skid_len)),
                       "entry %u: key identifier, %zu and %u bytes", i, crt.subject_key_id.len, e->skid_len);
                 int found = 0;
-                CHECK(callback(t, subject, e->subject_len, der, &found) >= 1 && found, "entry %u: callback", i);
+                int dated = !mbedtls_x509_time_is_past(&crt.valid_to) && !mbedtls_x509_time_is_future(&crt.valid_from);
+                callback(t, subject, e->subject_len, der, &found);
+                CHECK(found == dated, "entry %u: callback", i);
             }
         }
         mbedtls_x509_crt_free(&crt);
