@@ -46,6 +46,19 @@ struct server {
     int secret_len;
 };
 
+static EVP_PKEY *rsa_with_exponent(int bits, unsigned long exponent)
+{
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
+    BIGNUM *e = BN_new();
+    EVP_PKEY *k = NULL;
+    MUST(c && e && BN_set_word(e, exponent) && (EVP_PKEY_keygen_init(c) > 0) &&
+         (EVP_PKEY_CTX_set_rsa_keygen_bits(c, bits) > 0) && (EVP_PKEY_CTX_set1_rsa_keygen_pubexp(c, e) > 0) &&
+         (EVP_PKEY_generate(c, &k) > 0));
+    BN_free(e);
+    EVP_PKEY_CTX_free(c);
+    return k;
+}
+
 // Keys are reused between certificates of a type: an RSA-4096 key takes a while. A self-signed root of another
 // name with the same key is still another anchor, and "another root" uses slot 1. An intermediate has a key of its own
 // (slot 2), as real ones do.
@@ -63,6 +76,10 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
         case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
         case KEY_RSA3072: k = EVP_RSA_gen(3072); break;
+        case KEY_RSA2048_E3: k = rsa_with_exponent(2048, 3); break;
+        case KEY_RSA2048_E65539: k = rsa_with_exponent(2048, 65539); break;
+        case KEY_RSA4096_E32: k = rsa_with_exponent(4096, 0xfffffffbUL); break;
+        case KEY_RSA4608: k = EVP_RSA_gen(4608); break;
         default: k = EVP_RSA_gen(4096); break;
         }
         MUST(k);

@@ -224,6 +224,11 @@ int env_caps_chain(void)
     return 1;
 }
 
+int env_bounds_rsa(void)
+{
+    return 1;
+}
+
 // The glue's device with a counter in front of it: the signature verifications it is given
 static int verifications;
 

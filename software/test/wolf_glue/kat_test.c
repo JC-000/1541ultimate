@@ -789,13 +789,14 @@ static void rsa_rule(void)
 #ifndef WOLF_GLUE_NO_RSA
     static const struct { int bits; uint64_t e; int allowed; } c[] = {
         { 2048, 65537, 1 },       { 2048, 3, 1 },           { 2048, 43147, 1 },
-        { 2048, 0xFFFFFFFFu, 1 }, { 4096, 65537, 1 },       { 2047, 65537, 0 },
+        { 2048, 65539, 0 },       { 2048, 0xFFFFFFFFu, 0 }, { 4096, 65537, 1 },
+        { 4096, 3, 1 },           { 4097, 65537, 0 },       { 2047, 65537, 0 },
         { 2040, 65537, 0 },       { 1024, 65537, 0 },       { 2048, 1, 0 },
         { 2048, 2, 0 },           { 2048, 65536, 0 },       { 2048, 0x100000001ull, 0 },
     };
 
     for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
-        byte n[512], e[8];
+        byte n[520], e[8];
         word32 length = (word32)(c[i].bits + 7) / 8;
         // Only the sizes count: an odd number with exactly that many bits
         memset(n, 0x5A, sizeof(n));

@@ -2874,7 +2874,31 @@ static void rows_size(void)
     cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     hostile("five CAs of an expired root's name", &cfg, old_root);
 
-    // RSA-4096, 850 ms each on the device: five verifications fit into 5,000 ms, a sixth does not
+    // RSA-3072, 480 ms each: nine fit into the 4,500 ms of a handshake, a tenth does not
+    if (env_caps_chain()) {
+        cert_next_key_slot(3);
+        cert_t *mid_root = cert_make("many mid", KEY_RSA3072, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t mid = { 0 };
+        for (int i = 0; i < 5; i++) {
+            cert_next_key_slot(11 + i);
+            mid.more[i] = cert_make("many mid", KEY_RSA3072, mid_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        cert_next_key_slot(4);
+        cert_t *nobody = cert_make("many mid", KEY_RSA3072, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        mid.leaf = cert_make("forged mid leaf", KEY_P256, nobody, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        for (int v = V12; v <= V13; v++) {
+            ROW("the time budget of a handshake, 0x%04x", v);
+            server_cfg_t one = mid;
+            one.version_min = one.version_max = v;
+            env_count_verifications();
+            conn_t *c = custom(&one, mid_root, PEER_NORMAL, 0);
+            int n = env_verifications();
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK((n < 0) || (n <= 9), "%d verifications of RSA-3072", n);
+        }
+    }
+
+    // RSA-4096, 850 ms each on the device: five verifications fit into 4,500 ms, a sixth does not
     cert_t *big = cert_make("big root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     ladder(&cfg, big, 3, KEY_RSA4096, 0);
     sized("three RSA-4096 CAs", &cfg, big, 0, 5);
@@ -3089,6 +3113,64 @@ static void rows_root_path_length(void)
         snprintf(what, sizeof(what), "a root of path length 0, one intermediate, %s", how);
         refused_both(what, SENT(c[5], c[2]), c[0]);
 #undef MAKE
+    }
+}
+
+// The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
+// as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
+static void rows_rsa_limits(void)
+{
+    cert_t *root = cert_make("rsa limit root", KEY_RSA2048, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .leaf = cert_make("e3 leaf", KEY_RSA2048_E3, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    connects("a server key with exponent 3", &cfg, root);
+    if (!env_bounds_rsa()) {
+        return;
+    }
+    static const struct { const char *name; key_type_t key; } bad[] = {
+        { "exponent 65539", KEY_RSA2048_E65539 },
+        { "a 32 bit exponent", KEY_RSA4096_E32 },
+        { "4608 bits", KEY_RSA4608 },
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char what[120];
+        cert_t *end = cert_make("big key leaf", bad[i].key, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *inter = cert_make("big key inter", bad[i].key, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *under = cert_make("under big key", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *top = cert_make("big key root", bad[i].key, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *below = cert_make("under big root", KEY_P256, top, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        const struct { const char *where; server_cfg_t cfg; const cert_t *root; } at[] = {
+            { "the server's own key", { .leaf = end }, root },
+            { "an intermediate's key", { .leaf = under, .inter = inter }, root },
+            { "a trusted root's key", { .leaf = below }, top },
+        };
+        for (unsigned k = 0; k < sizeof(at) / sizeof(at[0]); k++) {
+            roots(at[k].root, NULL, NULL);
+            uint8_t der[4096], reject = 0;
+            int len = cert_der(at[k].root, der, sizeof(der));
+            int uploaded = tls_set_ca(der, len, 7, &reject) == ESP_OK;
+            CHECK(uploaded == (at[k].root == root), "SET_CA with %s: taken %d, reject %u", bad[i].name, uploaded, reject);
+            for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+                static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+                if (((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) || ((trust == TLS_TRUST_CUSTOM) && !uploaded) ||
+                    ((trust == TLS_TRUST_PIN) && (k != 0))) {
+                    continue;
+                }
+                for (int v = V12; v <= V13; v++) {
+                    snprintf(what, sizeof(what), "%s: %s", at[k].where, bad[i].name);
+                    ROW("RSA limits: %s, %s, 0x%04x", what, mode[trust], v);
+                    server_cfg_t one = at[k].cfg;
+                    one.version_min = one.version_max = v;
+                    uint8_t pin[32];
+                    cert_spki_sha256(one.leaf, pin);
+                    open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+                    conn_t *c = start(&one, &o, PEER_NORMAL);
+                    pump(c);
+                    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                    CHECK(c->r.verify_flags != 0, "verify 0x%x", c->r.verify_flags);
+                    drop(c);
+                }
+            }
+        }
     }
 }
 
@@ -3390,6 +3472,7 @@ int main(void)
     GROUP(rows_path_length);
     GROUP(rows_renewed);
     GROUP(rows_root_path_length);
+    GROUP(rows_rsa_limits);
     GROUP(rows_leaf_form);
     GROUP(rows_ca_as_server);
     GROUP(rows_allocations);

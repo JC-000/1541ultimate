@@ -260,6 +260,12 @@ int env_caps_chain(void)
     return 0;
 }
 
+// Not on this tree: the guard of the soft-CPU back end has the rule (softcpu/tls-local)
+int env_bounds_rsa(void)
+{
+    return 0;
+}
+
 void env_count_verifications(void)
 {
 }

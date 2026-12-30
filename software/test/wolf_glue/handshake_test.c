@@ -1249,13 +1249,14 @@ static void short_keys(void)
 static void rsa_keys(void)
 {
 #ifndef WOLF_GLUE_NO_RSA
-    static const char *const refused[] = { "rsa1024e", "rsa1952", "rsa2040", "rsa2048e33" };
-    static const char *const accepted[] = { "rsa2048e3", "rsa2048e32", "rsa3072", "rsa4096" };
+    static const char *const refused[] = { "rsa1024e",   "rsa1952",    "rsa2040",
+                                           "rsa2048e33", "rsa2048e32", "rsa2048e17" };
+    static const char *const accepted[] = { "rsa2048e3", "rsa3072", "rsa4096" };
     static const ops_t ops = { 0, 0, 0, 0, 0, 0, 1, 1 };
     char name[40], root[40], chain[40], key[40];
     hs_t h = { name, root, chain, key, "any", WOLFSSL_ECC_X25519, NULL };
 
-    for (int i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         const char *k = refused[i];
         snprintf(name, sizeof(name), "%s leaf", k);
         snprintf(root, sizeof(root), "rsa-root");
@@ -1276,7 +1277,7 @@ static void rsa_keys(void)
         snprintf(key, sizeof(key), "%s-end", k);
         must_fail(&h, ASN_SIG_CONFIRM_E, "the key of the root is not allowed");
     }
-    for (int i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {
         const char *k = accepted[i];
         snprintf(name, sizeof(name), "%s chain", k);
         snprintf(root, sizeof(root), "%s-root", k);
@@ -1294,7 +1295,8 @@ static void root_loading(void)
     static const struct { const char *name; int result; } roots[] = {
 #ifndef WOLF_GLUE_NO_RSA
         { "rsa-root", 0 },                      { "rsa2048e3-root", 0 },
-        { "rsa2048e32-root", 0 },               { "rsa3072-root", 0 },
+        { "rsa2048e32-root", RSA_KEY_SIZE_E },  { "rsa3072-root", 0 },
+        { "rsa2048e17-root", RSA_KEY_SIZE_E },
         { "rsa4096-root", 0 },                  { "rsa1024e-root", RSA_KEY_SIZE_E },
         { "rsa1952-root", RSA_KEY_SIZE_E },     { "rsa2040-root", RSA_KEY_SIZE_E },
         { "rsa2048e33-root", RSA_KEY_SIZE_E }, { "pss2048-root", 0 },

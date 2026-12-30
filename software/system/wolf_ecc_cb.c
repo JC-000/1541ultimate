@@ -326,12 +326,16 @@ static int x_shared(curve25519_key *private_key, curve25519_key *public_key, byt
 
 #ifndef NO_RSA
 // The rule of wolf_ecc_cb.h. The library's own minimum is on the DER length of a
-// CA key, which a long exponent fills up, and it does not bound the exponent
+// CA key, which a long exponent fills up, and it does not bound the exponent.
+// The maximum is what the estimates of the budget below are for: an operation
+// costs by the length of the exponent as much as by the modulus. The same limits
+// as the Mbed TLS engine's (TLS_VERIFY_MAX_RSA_EXPONENT)
 static int rsa_key_allowed(RsaKey *key)
 {
-    int e = mp_count_bits(&key->e);
+    int n = mp_count_bits(&key->n);
 
-    return mp_count_bits(&key->n) >= WOLFSSL_MIN_RSA_BITS && e >= 2 && e <= 32 && mp_isodd(&key->e);
+    return n >= WOLFSSL_MIN_RSA_BITS && n <= WOLF_ECC_RSA_MAX_BITS && mp_count_bits(&key->e) >= 2 &&
+           mp_isodd(&key->e) && mp_cmp_d(&key->e, WOLF_ECC_RSA_MAX_EXPONENT) != MP_GT;
 }
 #endif
 
@@ -997,6 +1001,7 @@ static int walk_byte(wolf_ecc_list_walk_t *w, unsigned char b)
             w->count = 0;
             w->bytes = 0;
             w->state = (w->type == 11 && w->message >= 3) ? WALK_LIST : WALK_SKIP;
+            w->listed |= (w->type == 11);
             w->skip = w->message;
         } else if (w->state == WALK_LIST) {
             w->got = 0;

@@ -700,6 +700,12 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         }
         s->root_dates = (uint8_t)dated_root_of_path(s);
         r->verify_flags = verify_flags_of(s);
+    } else if ((wolf_ecc_stats()->error == RSA_KEY_SIZE_E) || (err == WC_KEY_SIZE_E)) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY; // an RSA key that is not used (wolf_ecc_cb.h): the handshake signature's
+        r->verify_flags = VERIFY_BAD_KEY;
+    } else if (!s->leaf_seen && (err == BUFFER_E) && (wolf_ecc_list_seen() || s->walk.listed)) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY; // a key in a certificate that is longer than the library holds
+        r->verify_flags = VERIFY_NEVER_RAN;
     } else if (!s->leaf_seen && (err == NOT_CA_ERROR)) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY; // an issuer on the way up is no CA: the library tells no callback
         r->verify_flags = VERIFY_NOT_TRUSTED;
@@ -727,6 +733,7 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     wolf_ecc_stats_clear();
     wolf_ecc_set_cert_observer(cert_seen, s);
     wolf_ecc_set_budget(&s->budget);
+    wolf_ecc_list_seen(); // in TLS 1.3: says whether a failure came with or after the certificate list
     int64_t start = esp_timer_get_time();
     int ret = wolf_ecc_connect(s->ssl);
     s->stats.handshake_us += (uint32_t)(esp_timer_get_time() - start);

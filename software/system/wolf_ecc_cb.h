@@ -12,8 +12,9 @@
  * NO_VALID_DEVID.
  *
  * RSA is done in software, but the device sees every RSA key first and refuses one
- * that has less than 2048 bits in its modulus, or a public exponent that is even,
- * below 3 or longer than 32 bits. This holds for the keys of the leaf, of the
+ * that has less than 2048 or more than 4096 bits in its modulus, or a public
+ * exponent that is even, below 3 or above 65537 (3 and 65537 are what the 38
+ * public servers looked at and the root table use, one root 43147). This holds for the keys of the leaf, of the
  * intermediates and of the trust anchors.
  *
  * All calls, wolfSSL's included, are made by one task. field_engine_lock() is
@@ -33,6 +34,9 @@ extern "C" {
 #endif
 
 #define WOLF_ECC_DEVID 0x1541
+
+#define WOLF_ECC_RSA_MAX_BITS     4096
+#define WOLF_ECC_RSA_MAX_EXPONENT 65537
 
 // What wolf_ecc_scrub_stack() clears below its caller. It has to reach further
 // down than any connection call goes: the deepest one measured on rv32 (-Os) is
@@ -150,7 +154,7 @@ typedef struct {
     uint32_t skip;    // of what is passed over
     uint32_t bytes;   // of the certificates so far
     uint8_t rec[5], head[4];
-    uint8_t rec_got, got, rec_type, type, count, state, over, done;
+    uint8_t rec_got, got, rec_type, type, count, state, over, done, listed; // listed: a Certificate message began
 } wolf_ecc_list_walk_t;
 int wolf_ecc_list_walk(wolf_ecc_list_walk_t *walk, const unsigned char *data, size_t len);
 // What tls13.c calls in place of ProcessPeerCerts(), see above
@@ -165,7 +169,7 @@ int wolf_ecc_list_seen(void);
 // many milliseconds by the estimates of wolf_ecc_cb.c. One more is refused
 // (the verification fails) and 'refused' is set. Zero it for a new handshake
 #define WOLF_ECC_VERIFY_MAX_COUNT   16
-#define WOLF_ECC_VERIFY_MAX_COST_MS 5000
+#define WOLF_ECC_VERIFY_MAX_COST_MS 4500 // and the rest of that call stays under 5 s, as for the Mbed TLS engine
 typedef struct {
     uint16_t verifications;
     uint16_t cost_ms;
