@@ -18,6 +18,8 @@
 #define VERIFY_NOT_TRUSTED 0x08u
 #define VERIFY_FUTURE      0x200u
 #define VERIFY_BAD_MD      0x4000u
+#define VERIFY_KEY_USAGE     0x0800u
+#define VERIFY_EXT_KEY_USAGE 0x1000u
 
 #define V12 0x0303
 #define V13 0x0304
@@ -815,6 +817,57 @@ static void rows_same_key_intermediate(void)
     }
 }
 
+// What a certificate is good for and which names it covers. Each row says whether the engine of tls_engine.c takes it
+static void rows_names_and_use(void)
+{
+    cert_t *wild = cert_make("wild", KEY_P256, root256, "*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *top = cert_make("top wild", KEY_P256, root256, "*.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *part = cert_make("part", KEY_P256, root256, "le*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *cn_only = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("serverAuth");
+    cert_t *server_use = cert_make("server use", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_usage("critical,cRLSign");
+    cert_t *wrong_usage = cert_make("usage", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *not_ca = cert_make("inter not a ca", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_not_ca = cert_make("under it", KEY_P256, not_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    struct { const char *name; const cert_t *leaf, *inter; const char *sni; int up; uint32_t bits; } t[] = {
+        { "a wildcard over the first label", wild, NULL, "leaf.sub.test", 1, 0 },
+        { "a wildcard does not cover two labels", wild, NULL, "a.leaf.sub.test", 0, VERIFY_NAME },
+        { "a wildcard inside a label", part, NULL, "leaf.sub.test", 0, VERIFY_NAME },
+        { "a wildcard under a top level name", top, NULL, "leaf.test", env_takes_top_level_wildcard(), VERIFY_NAME },
+        { "the name in the common name only", cn_only, NULL, "leaf.test", 1, 0 },
+        { "a certificate for client authentication only", client_only, NULL, "leaf.test", 0, VERIFY_EXT_KEY_USAGE },
+        { "a certificate for server authentication", server_use, NULL, "leaf.test", 1, 0 },
+        { "a key usage without signatures", wrong_usage, NULL, "leaf.test", 0, VERIFY_KEY_USAGE },
+        { "an issuer that is not a CA", under_not_ca, not_ca, "leaf.test", 0, VERIFY_NOT_TRUSTED },
+    };
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("%s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            cfg.inter = t[i].inter;
+            open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = t[i].sni };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            if (t[i].up) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state,
+                      c->ret, c->r.fail_reason, c->r.verify_flags);
+                drop(c);
+            } else if (v == V12 && t[i].bits == VERIFY_KEY_USAGE) {
+                // In TLS 1.2 the OpenSSL server has no suite for such a key, and says so itself
+                expect_failed(c, TLS_FAIL_NONE);
+                CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+            } else {
+                expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+            }
+        }
+    }
+}
+
 // A server that asks for a client certificate gets an empty answer, never a certificate
 static void rows_client_certificate(void)
 {
@@ -1541,6 +1594,7 @@ int main(void)
     GROUP(rows_certificates);
     GROUP(rows_ca_dates);
     GROUP(rows_same_key_intermediate);
+    GROUP(rows_names_and_use);
     GROUP(rows_client_certificate);
     GROUP(rows_pin);
     GROUP(rows_bundle);

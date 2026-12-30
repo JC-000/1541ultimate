@@ -37,6 +37,8 @@ _Static_assert(TLS_OUT_BUF_SIZE > TLS_STEP_IN_MAX + TLS_RECORD_ROOM, "one step o
 #define VERIFY_NAME         0x00000004u
 #define VERIFY_NOT_TRUSTED  0x00000008u
 #define VERIFY_FUTURE       0x00000200u
+#define VERIFY_KEY_USAGE     0x00000800u
+#define VERIFY_EXT_KEY_USAGE 0x00001000u
 #define VERIFY_BAD_MD       0x00004000u
 #define VERIFY_BAD_KEY      0x00010000u
 #define VERIFY_NEVER_RAN    0xFFFFFFFFu
@@ -170,6 +172,13 @@ static uint32_t verify_flags_of(const tls_session_t *s)
     case ASN_SIG_HASH_E:
     case HASH_TYPE_E:
         flags |= VERIFY_BAD_MD;
+        break;
+    case EXTKEYUSE_AUTH_E:
+        flags |= VERIFY_EXT_KEY_USAGE;
+        break;
+    case KEYUSE_SIGNATURE_E:
+    case KEYUSE_ENCIPHER_E:
+        flags |= VERIFY_KEY_USAGE;
         break;
     case RSA_KEY_SIZE_E:
         flags |= VERIFY_BAD_KEY;

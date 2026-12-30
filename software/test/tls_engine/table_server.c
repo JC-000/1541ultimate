@@ -62,6 +62,17 @@ static void add_ext(X509 *x, X509 *issuer, int nid, const char *value)
 }
 
 static long forced_serial = -1;
+static const char *forced_eku, *forced_ku;
+
+void cert_next_key_usage(const char *ku)
+{
+    forced_ku = ku;
+}
+
+void cert_next_eku(const char *eku)
+{
+    forced_eku = eku;
+}
 
 void cert_next_serial(long serial)
 {
@@ -88,11 +99,17 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     MUST(X509_set_pubkey(c->x, c->key));
     X509 *signer = issuer ? issuer->x : c->x;
     add_ext(c->x, signer, NID_basic_constraints, is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
-    add_ext(c->x, signer, NID_key_usage, is_ca ? "critical,keyCertSign" : "critical,digitalSignature");
+    add_ext(c->x, signer, NID_key_usage,
+            forced_ku ? forced_ku : is_ca ? "critical,keyCertSign" : "critical,digitalSignature");
+    forced_ku = NULL;
     if (san) {
         char value[300];
         snprintf(value, sizeof(value), "DNS:%s", san);
         add_ext(c->x, signer, NID_subject_alt_name, value);
+    }
+    if (forced_eku) {
+        add_ext(c->x, signer, NID_ext_key_usage, forced_eku);
+        forced_eku = NULL;
     }
     EVP_PKEY *signer_key = issuer ? issuer->key : c->key;
     if (!strncmp(md, "PSS-", 4)) {

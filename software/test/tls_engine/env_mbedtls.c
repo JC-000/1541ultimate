@@ -155,6 +155,11 @@ int env_takes_same_key_intermediate(void)
     return 1;
 }
 
+int env_takes_top_level_wildcard(void)
+{
+    return 1;
+}
+
 int env_has_pin(void)
 {
     return 1;

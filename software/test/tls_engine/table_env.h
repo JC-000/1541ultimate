@@ -31,6 +31,8 @@ int env_has_pin(void);
 int env_draws_after_open(void);
 // Whether an intermediate that has the public key of the trusted CA is taken for a certificate of its own
 int env_takes_same_key_intermediate(void);
+// Whether a wildcard directly under a top level name ("*.test") covers names there
+int env_takes_top_level_wildcard(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.
