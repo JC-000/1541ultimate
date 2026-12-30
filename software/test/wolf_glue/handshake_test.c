@@ -165,6 +165,9 @@ static int heap_empty;
 static size_t fail_size;
 static int fail_skip;
 
+// Called by connection() when it has its object, and after the handshake
+static void (*after_new)(void), (*after_connect)(void);
+
 // wolf_ecc_load_root() of <certs>/<name>.der
 static int load_root(WOLFSSL_CTX *ctx, const char *name)
 {
@@ -240,6 +243,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     result.error = wolf_ecc_connection_new(ctx, &ssl);
     if (ssl) {
         const char *host = h->host ? h->host : "localhost";
+        if (after_new) {
+            after_new();
+        }
         wolfSSL_SetIOReadCtx(ssl, &pair[0]);
         wolfSSL_SetIOWriteCtx(ssl, &pair[0]);
         CHECK(wolfSSL_check_domain_name(ssl, host) == WOLFSSL_SUCCESS, "name check");
@@ -248,11 +254,22 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
         if (h->cipher) {
             CHECK(wolfSSL_set_cipher_list(ssl, h->cipher) == WOLFSSL_SUCCESS, "cipher list");
         }
-        int share = h->key_share ? wolfSSL_UseKeyShare(ssl, (word16)h->key_share) : WOLFSSL_SUCCESS;
+        // A case that names a share replaces those of the client with that one,
+        // and counts from there. 0: as the client ships
+        int share = WOLFSSL_SUCCESS;
+        if (h->key_share) {
+            CHECK(wolfSSL_NoKeyShares(ssl) == WOLFSSL_SUCCESS, "no key shares");
+            wolf_ecc_stats_clear();
+            share = wolfSSL_UseKeyShare(ssl, (word16)h->key_share);
+        }
         if (share != WOLFSSL_SUCCESS) {
             result.error = share;
         } else {
-            if (wolf_ecc_connect(ssl) == WOLFSSL_SUCCESS) {
+            int connected = wolf_ecc_connect(ssl) == WOLFSSL_SUCCESS;
+            if (after_connect) {
+                after_connect();
+            }
+            if (connected) {
                 result.ok = wolf_ecc_write(ssl, "ping", 4) == 4 && wolf_ecc_read(ssl, answer, 4) == 4 &&
                             !strcmp(answer, "pong");
             }
@@ -357,6 +374,7 @@ static void good_handshakes(void)
     must_succeed(&case_a, &ops_a);
     must_succeed(&case_b, &ops_b);
 #ifndef WOLF_GLUE_NO_PQ
+    // The share the test names, alone
     hs_t c = { "X25519MLKEM768, P-256 chain", "p256-root", "p256-chain", "p256-leaf", "hybrid",
                WOLFSSL_X25519MLKEM768, NULL };
     must_succeed(&c, &ops_a);
@@ -962,6 +980,49 @@ static void root_loading(void)
     }
 }
 
+// The X25519 private keys that the device made, as the library's key objects hold
+// them, and the blocks of the heap taken while they are watched for
+#define SCALARS 4
+#define BLOCKS 512
+static unsigned char scalar[SCALARS][32];
+static int scalars;
+static size_t *block[BLOCKS];
+static int watching, blocks_lost, given_back_holding;
+
+static int holds_a_scalar(const unsigned char *p, size_t n)
+{
+    int found = 0;
+
+    for (int i = 0; i < scalars; i++) {
+        for (size_t at = 0; at + 32 <= n; at++) {
+            found += !memcmp(p + at, scalar[i], 32);
+        }
+    }
+    return found;
+}
+
+// How often a private key is on the heap in use
+static int on_the_heap(void)
+{
+    int found = 0;
+
+    for (int i = 0; i < BLOCKS; i++) {
+        found += block[i] ? holds_a_scalar((unsigned char *)(block[i] + 2), block[i][0]) : 0;
+    }
+    return found;
+}
+
+static void watch(size_t *from, size_t *to)
+{
+    for (int i = 0; i < BLOCKS; i++) {
+        if (block[i] == from) {
+            block[i] = to;
+            return;
+        }
+    }
+    blocks_lost += to != NULL;
+}
+
 // Heap in use by the library, for the case below
 static long heap_live;
 static void *heap_take(size_t n)
@@ -976,6 +1037,10 @@ static void *heap_take(size_t n)
     }
     *p = n;
     heap_live += (long)n;
+    if (watching) {
+        memset(p + 2, 0, n);
+        watch(NULL, p);
+    }
     return p + 2;
 }
 
@@ -984,6 +1049,10 @@ static void heap_give(void *p)
     if (p) {
         size_t *q = (size_t *)p - 2;
         heap_live -= (long)*q;
+        if (watching) {
+            given_back_holding += holds_a_scalar(p, *q);
+            watch(q, NULL);
+        }
         free(q);
     }
 }
@@ -1173,6 +1242,104 @@ static void engine_healthy_again(void)
     CHECK(wolf_ecc_register(1) == 0, "register again");
 }
 
+static int keep_scalar(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    int ret = wolf_ecc_cb(devId, info, ctx);
+
+    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_CURVE25519_KEYGEN &&
+        scalars < SCALARS) {
+        memcpy(scalar[scalars++], info->pk.curve25519kg.key->k, 32);
+    }
+    return ret;
+}
+
+static int held_after_new, held_after_connect;
+static void count_after_new(void) { held_after_new = on_the_heap(); }
+static void count_after_connect(void) { held_after_connect = on_the_heap(); }
+
+// The private key of the share that the server does not take is freed by the
+// library. It holds no copy of it then, and none is left on the heap once the
+// handshake is over, refused ones when the object is freed
+static void unused_shares(void)
+{
+    static const struct { const char *name, *server, *chain_name, *root; int ok; } cases[] = {
+        { "shares: hybrid taken", "hybrid", "p256", "p256-root", 1 },
+        { "shares: X25519 taken", "x25519", "p256", "p256-root", 1 },
+        { "shares: neither, P-384", "p384", "p384", "p384-root", 1 },
+        { "shares: refused handshake", "x25519", "p256", "p384-root", 0 },
+    };
+    // What the count is worth: a key that is given back as it is
+    watching = 1;
+    scalars = 1;
+    memset(scalar[0], 0x5A, 32);
+    unsigned char *planted = heap_take(64);
+    memcpy(planted + 8, scalar[0], 32);
+    CHECK(on_the_heap() == 1, "the count does not see a key on the heap");
+    given_back_holding = 0;
+    heap_give(planted);
+    CHECK(given_back_holding == 1, "the count does not see a key given back");
+    watching = 0;
+
+    wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+    CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, keep_scalar, NULL) == 0, "keeping device");
+    after_new = count_after_new;
+    after_connect = count_after_connect;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+#ifdef WOLF_GLUE_NO_PQ
+        if (!strcmp(cases[i].server, "hybrid")) {
+            continue;
+        }
+#endif
+        char chain[20], leaf[20];
+        snprintf(chain, sizeof(chain), "%s-chain", cases[i].chain_name);
+        snprintf(leaf, sizeof(leaf), "%s-leaf", cases[i].chain_name);
+        hs_t h = { cases[i].name, cases[i].root, chain, leaf, cases[i].server, 0, NULL };
+        scalars = 0;
+        given_back_holding = 0;
+        blocks_lost = 0;
+        held_after_new = held_after_connect = -1;
+        memset(block, 0, sizeof(block));
+        WOLFSSL_CTX *ctx = context_new();
+        load_roots(ctx, &h);
+        watching = 1;
+        result_t r = connection(ctx, &h);
+        watching = 0;
+        wolfSSL_CTX_free(ctx);
+        printf("  %-34s %s: %d keys, on the heap %d then %d, given back unwiped %d\n", h.name,
+               r.ok ? "ok" : "refused", scalars, held_after_new, held_after_connect, given_back_holding);
+        CHECK(r.ok == cases[i].ok, "%s: error %d", h.name, r.error);
+        CHECK(scalars == SHARES, "%s: %d keys", h.name, scalars);
+        CHECK(held_after_new == SHARES, "%s: %d on the heap after connection_new", h.name, held_after_new);
+        if (cases[i].ok) {
+            CHECK(held_after_connect == 0, "%s: %d on the heap after the handshake", h.name, held_after_connect);
+        }
+        CHECK(given_back_holding == 0, "%s: %d given back unwiped", h.name, given_back_holding);
+        CHECK(blocks_lost == 0, "%s: more blocks than are watched", h.name);
+    }
+    after_new = after_connect = NULL;
+    engine_healthy_again();
+}
+
+// A share that cannot be made: no object, an error that is told apart, and the
+// context is free for the next one
+static void share_fails(void)
+{
+    WOLFSSL_CTX *ctx = context_new();
+    WOLFSSL *ssl = (WOLFSSL *)ctx;
+
+    wolf_ecc_stats_clear();
+    fem_force_status(0xFFFFFFFFu);
+    int ret = wolf_ecc_connection_new(ctx, &ssl);
+    printf("  %-34s %d, device error %d\n", "engine fault making a share", ret, wolf_ecc_stats()->error);
+    CHECK(ret != 0 && !ssl, "share with a faulty engine: %d", ret);
+    CHECK(wolf_ecc_stats()->error == WC_HW_E, "device error %d", wolf_ecc_stats()->error);
+    engine_healthy_again();
+    ret = wolf_ecc_connection_new(ctx, &ssl);
+    CHECK(ret == 0 && ssl, "object after a failed share: %d", ret);
+    wolfSSL_free(ssl);
+    wolfSSL_CTX_free(ctx);
+}
+
 // 'operations' is the number of device operations of the handshake 'base'
 static void engine_faults(const hs_t *base, const char *label, int operations)
 {
@@ -1360,8 +1527,15 @@ int main(int argc, char **argv)
     reused_context();
     one_connection_object();
     clock_unset();
-    engine_faults(&case_a, "x25519", 5); // keygen, shared secret, three verifies
-    engine_faults(&case_b, "P-384", 5);
+    // As the client ships, so that the key generations of the shares are among the
+    // operations. Then: shared secret and three verifies; or the retry's key
+    // generation, its shared secret and three verifies
+    static const hs_t shipped_a = { "x25519 server", "p256-root", "p256-chain", "p256-leaf", "x25519", 0, NULL };
+    static const hs_t shipped_b = { "P-384 server", "p384-root", "p384-chain", "p384-leaf", "p384", 0, NULL };
+    engine_faults(&shipped_a, "x25519", SHARES + 4);
+    engine_faults(&shipped_b, "P-384", SHARES + 5);
+    share_fails();
+    unused_shares();
     recovery();
     no_engine();
     seed_source();

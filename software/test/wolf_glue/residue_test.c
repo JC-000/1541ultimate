@@ -470,6 +470,65 @@ static void aes_in_a_connection(const char *suite)
 }
 #endif
 
+// The key shares that wolf_ecc_connection_new() makes, outside the connect
+// wrapper. The device of this case also gives the random bytes, so that it is
+// known what the X25519 keys and ML-KEM are made of
+#define DRAWS 8
+static byte drawn[DRAWS][64], made[2][32];
+static int draw_size[DRAWS], draws, keys_made;
+
+static int share_cb(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    if (info->algo_type == WC_ALGO_TYPE_RNG && info->rng.sz <= sizeof(drawn[0]) && draws < DRAWS) {
+        fill(info->rng.out, (int)info->rng.sz, 2000u + (unsigned)draws);
+        draw_size[draws] = (int)info->rng.sz;
+        memcpy(drawn[draws++], info->rng.out, info->rng.sz);
+        return 0;
+    }
+    int ret = wolf_ecc_cb(devId, info, ctx);
+    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_CURVE25519_KEYGEN &&
+        keys_made < 2) {
+        memcpy(made[keys_made++], info->pk.curve25519kg.key->k, 32);
+    }
+    return ret;
+}
+
+static WOLFSSL_CTX *share_ctx;
+static WOLFSSL *share_ssl;
+static int share_result;
+
+static void call_connection_new(void)
+{
+    share_result = wolf_ecc_connection_new(share_ctx, &share_ssl);
+}
+
+static void shares_on_the_stack(void)
+{
+#ifndef WOLF_GLUE_NO_PQ
+    const int keys = 2, least = 3; // two X25519 keys and the seed of ML-KEM
+#else
+    const int keys = 1, least = 1;
+#endif
+    wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+    CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, share_cb, NULL) == 0, "share device");
+    share_ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(share_ctx && wolf_ecc_ctx_configure(share_ctx) == 0, "context");
+    on_own_stack(call_connection_new);
+    CHECK(share_result == 0, "connection with shares: %d", share_result);
+    CHECK(keys_made == keys && draws >= least && draws < DRAWS, "%d keys, %d draws", keys_made, draws);
+    for (int i = 0; i < keys_made; i++) {
+        nothing_left(made[i], 32, "connection_new: an X25519 private key");
+    }
+    for (int i = 0; i < draws; i++) {
+        for (int at = 0; at + 16 <= draw_size[i]; at += 16) {
+            CHECK(!on_the_stack(drawn[i] + at, 16), "connection_new: random draw %d, byte %d, left on the stack",
+                  i, at);
+        }
+    }
+    wolfSSL_free(share_ssl);
+    wolfSSL_CTX_free(share_ctx);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { int id, bytes; const char *name; } curves[] = {
@@ -577,9 +636,13 @@ int main(int argc, char **argv)
     nothing_left(k, 32, "X25519 shared secret: the private key");
     nothing_left(shared, 32, "X25519: the shared secret");
 
+    CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
+    shares_on_the_stack();
+    // The device of the client again
+    wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+    CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, wolf_ecc_cb, NULL) == 0, "device");
 #ifdef WC_AES_BITSLICED
     aes_on_the_device();
-    CHECK(wolfSSL_Init() == WOLFSSL_SUCCESS, "init");
     aes_in_a_connection("TLS13-AES128-GCM-SHA256");
     aes_in_a_connection("TLS13-AES256-GCM-SHA384");
 #endif

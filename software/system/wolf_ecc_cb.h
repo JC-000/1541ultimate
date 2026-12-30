@@ -91,9 +91,17 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 // while another one exists, whether it is in its handshake, established and idle,
 // or failed and not yet freed. wolfSSL_free() it first, or use a second context.
 //
+// It also makes the key shares of the first ClientHello, X25519MLKEM768 and then
+// X25519 (WOLF_GLUE_NO_PQ: X25519 alone), so this is where the first engine
+// operations of a connection run. Do not call wolfSSL_UseKeyShare() or
+// wolfSSL_NoKeyShares() on the object: a second call for the hybrid makes its
+// keys again and leaks the first ones unwiped.
+//
 // Returns 0 with the object in *ssl, or an error with NULL there:
 //   BAD_STATE_E   another connection object of the context exists
 //   MEMORY_E      wolfSSL_new() failed; it gives no reason, memory is the usual one
+//   other         a key share was not made; wolf_ecc_stats()->error says why if
+//                 it was the device
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
 // wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client: use these.

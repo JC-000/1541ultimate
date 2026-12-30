@@ -565,6 +565,29 @@ int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
     return 0;
 }
 
+// The key shares of the first ClientHello, in this order. The library would send
+// one, for the first group of the list; a server that has X25519 and not the
+// hybrid then asks again. The keys are made here, on the device, and the one the
+// server does not take is wiped and freed by the library at the end of the
+// handshake, or with the object
+static int offer_key_shares(WOLFSSL *ssl)
+{
+    static const word16 shares[] = {
+#ifndef WOLF_GLUE_NO_PQ
+        WOLFSSL_X25519MLKEM768,
+#endif
+        WOLFSSL_ECC_X25519
+    };
+
+    for (unsigned i = 0; i < sizeof(shares) / sizeof(shares[0]); i++) {
+        int ret = wolfSSL_UseKeyShare(ssl, shares[i]);
+        if (ret != WOLFSSL_SUCCESS) {
+            return ret;
+        }
+    }
+    return 0;
+}
+
 // The library keeps every intermediate it has verified in the context, without its
 // dates, and then takes it from there
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
@@ -576,7 +599,17 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
         return ret;
     }
     *ssl = wolfSSL_new(ctx);
-    return *ssl ? 0 : MEMORY_E;
+    if (!*ssl) {
+        return MEMORY_E;
+    }
+    ret = offer_key_shares(*ssl);
+    if (ret != 0) {
+        wolfSSL_free(*ssl);
+        *ssl = NULL;
+    }
+    // Key generation outside the connect wrapper: cleared like its stack
+    wolf_ecc_scrub_stack();
+    return ret;
 }
 
 // Cleared below the caller of a connection call. The AES key setup ends about
