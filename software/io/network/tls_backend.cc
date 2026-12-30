@@ -11,7 +11,9 @@
 // A build with TLS_SOFT links its back end beside the module's and uses it unless told otherwise. A device whose FPGA
 // cannot run it then answers 90: there is no fall back to the module.
 #ifndef TLS_BACKEND_LIST
-#if defined(TLS_SOFT_MBEDTLS)
+#if defined(TLS_SOFT_MBEDTLS) && defined(TLS_SOFT_WOLFSSL) // TLS_SOFT=both, a bench build
+#define TLS_BACKEND_LIST &tls_backend_offload, &tls_backend_mbedtls, &tls_backend_wolfssl
+#elif defined(TLS_SOFT_MBEDTLS)
 #define TLS_BACKEND_LIST &tls_backend_offload, &tls_backend_mbedtls
 #elif defined(TLS_SOFT_WOLFSSL)
 #define TLS_BACKEND_LIST &tls_backend_offload, &tls_backend_wolfssl
