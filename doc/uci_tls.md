@@ -297,13 +297,22 @@ What a server's certificates may cost is limited (`software/system/tls_verify_gu
   `93,CERTIFICATE NOT TRUSTED: 0x00000100`, refused before the first certificate is parsed.
 - One handshake verifies at most 16 signatures, and at most 4.5 s of them by estimate (an RSA-4096 signature counts
   0.85 s, so at most 5 of those). A signature past the limit counts as bad.
-- The worst one call of the library can cost a server's choosing is so, by estimate, 4.5 s of signatures and up to
-  0.5 s of parsing a list within the limits (thousands of subject alternative names): about 5 s.
+- The worst one call of the library can cost a server's choosing is so, by estimate, 4.5 s of signatures and the
+  reading of a list within the limits (thousands of subject alternative names): about 4.5 s with Mbed TLS, up to 5.2 s
+  with wolfSSL, which reads the names more often. Every signature tried also hashes what it signs again.
 - No secp521r1 signature is verified. A secp521r1 certificate that the chain does not need is read and ignored. A
   chain that needs one is `93,CERTIFICATE NOT TRUSTED: 0x00000008` (`95` if a certificate on the way is also out of
   date). ecdsa_secp521r1_sha512 is not offered, so a server whose own key is secp521r1 answers with an alert
   (`14,TLS ALERT RECEIVED: 40`). `$22` refuses a secp521r1 CA (`97,CUSTOM CA REJECTED: CURVE`). The list offered is
   0403 0503 0806 0805 0804 0601 0501 0401; a TLS 1.2 server that signs with ECDSA and SHA-512 only does not connect.
+- An RSA key of a server, an intermediate or a root, a pinned one included, has 2048 to 4096 bits and an odd public
+  exponent from 3 to 65537; any other is not used (`93 ... 0x00010000` for the server's own). `$22` refuses such a CA
+  (`97,CUSTOM CA REJECTED: RSA KEY < 2048`, the reason for every one of these rules).
+- A CA below the trust anchor whose extended key usage names neither serverAuth nor anyExtendedKeyUsage is refused
+  (`93 ... 0x00001000`).
+- A wildcard directly under a top level name (`*.test`) covers no name.
+- Name constraints are enforced, of every CA on the chain, the trust anchor included, for DNS names (and the common
+  name of a certificate without one) and IP addresses (`93 ... 0x00000008`).
 - None of this refuses any of the chains of the servers surveyed (at most 4 certificates, RSA up to 4096 bits,
   exponents 3 and 65537).
 
@@ -361,13 +370,14 @@ The Mbed TLS build:
   is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is
   already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG that stops after that is
   not noticed by it.
-- RSA keys over 4096 bits are not accepted anywhere in the list, and a certificate with a compressed EC point is not
-  parsed: either ends the handshake (`13`), needed for the chain or not. An RSA signature is not verified when the
-  public exponent is above 65537 (`93`).
+- A certificate behind the server's own that the library cannot read (RSA over 4096 bits, a compressed EC point, a
+  curve it was built without, an unknown critical extension) is left out; a chain that needs it is not trusted (`93`).
+  The server's own, an unknown kind of key or two signature algorithms that differ refuse the list (`93`).
 - A server name with an underscore or with a trailing dot does not match its certificate (94): Mbed TLS 4.1.2 is
   stricter than the module's 4.1.1.
-- Name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and a
-  critical name constraint is refused even when it permits the name.
+- Name constraints on other forms (directory names, e-mail addresses, URIs) are not evaluated: a critical extension
+  that holds one is refused, one that is not critical is passed over for that form. More than 128 permitted or excluded
+  subtrees, or 16,384 comparisons of a name with a subtree, refuse the chain.
 - A certificate of a CA's own name (a renewed key) counts against that CA's path length limit.
 
 The wolfSSL build:
@@ -379,8 +389,6 @@ The wolfSSL build:
 - Only the certificates on the way from the server's certificate to its issuers are judged; others it sends (an expired
   one beside the good one, a duplicate) are left out. A certificate the library cannot decode at all (an Ed25519 key,
   say) refuses the list all the same (`93 ... 0xFFFFFFFF`).
-- An RSA key of a server, an intermediate or a root has 2048 to 4096 bits and an odd public exponent from 3 to 65537;
-  any other is not used.
 - A certificate of a CA's own name (a renewed key) does not count against a path length limit, and the limit holds
   below it, a trusted root's own included. A CA of path length 0 with a renewed key of its own below it is refused,
   although RFC 5280 allows it.
@@ -388,11 +396,16 @@ The wolfSSL build:
   SHA-1 identifier: the library derives a SHA-256 one (TWCA Global Root CA in the built-in table, and an uploaded CA
   of this kind).
 - A server that splits the header of a handshake message across two records can fail the handshake (13).
-- Name constraints and an intermediate's extended key usage are enforced.
+- Name constraints on e-mail addresses, URIs and directory names are evaluated too.
 - Server names: an IP address literal, a label ending in `-` or a last label of digits matches no certificate (94,
   nothing is sent). A wildcard does not cover a name that has a label in punycode (`xn--`) anywhere in it: such a
   server needs a certificate with the whole name.
-- A wildcard directly under a top level name (`*.test`) matches nothing; under PIN an RSA key of 1024 bits is refused.
+- Unlike Mbed TLS it takes a trailing dot in the name asked or in the certificate, and an underscore.
+- It refuses what Mbed TLS takes: an issuer name in another string type or letter case than the CA's subject, an
+  authority key identifier that names another key, a serial number of 40 bytes, and a sent copy of a trusted RSA-4096
+  root can use up the signature limit of a long RSA-4096 chain. SHA3 certificate signatures are the other way round.
+- Of several certificates of one intermediate it picks one that can stand on the path; Mbed TLS takes the first of the
+  name. An intermediate with the public key of the trusted CA itself is refused.
 
 | Flag | Meaning |
 |---|---|
