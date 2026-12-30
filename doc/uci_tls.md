@@ -121,7 +121,7 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 
 Bytes 2 and 14 are the Ultimate's own bookkeeping of its entries, not counts the module reported. A session whose CLOSE was sent and not answered (the cleanup after an abort, a CLOSE whose wait ended on an abort or a reset or timed out) is booked as freed, and the module may hold it until the next OPEN, which takes that slot first, or until a C64 reset.
 
-A program sees the same commands and status codes whichever back end byte 15 names. One back end serves all handles: a change of back end takes effect only while no TLS entry is in use, and drops the custom CA.
+A program sees the same commands and status codes whichever back end byte 15 names. One back end serves all handles: a change of back end takes effect only while no TLS entry is in use, and drops the custom CA. The command at which the change takes effect (`$21`, `$24`, the start of a `$22` upload, or `$23 $FF`) first tells the old back end to close everything, which adds up to 0.5 s to it, about 1 s if that request cannot be sent.
 
 Bytes 3 and 5 do not say whether a device has TLS: test bit 0 of byte 4. A device where it never sets has none.
 
