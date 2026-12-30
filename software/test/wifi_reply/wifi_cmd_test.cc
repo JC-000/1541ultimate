@@ -996,6 +996,8 @@ static void test_call_reply_before_reset(void)
     CHECK(takes == 0);
     CHECK(uart.buffers_free == 0);
     check_clean();
+}
+
 // The TRNG under the entropy callback: a new word at every read, or a dead one
 static bool trng_dead;
 static uint16_t trng_next;
@@ -1049,6 +1051,8 @@ static void test_entropy(void)
     const trng_second_stats_t *stats = trng_mbedtls_second_stats();
     static int uci_server, other[4];
 
+    call_setup(); // no hook of the wifi_call tests is left to answer a request
+
     // Nothing registered: the TRNG alone, and nothing is sent
     random_setup(GATHER);
     gather();
@@ -1066,7 +1070,7 @@ static void test_entropy(void)
 
     // A task that was not registered never waits, the module ready or not
     random_setup(GATHER);
-    stub_task = &uci_server;
+    stub_task = (TaskHandle_t)&uci_server;
     gather();
     CHECK(uart.transmitted == 0 && waits == 0 && stats->no_wait == 1 && is_trng_only());
     CHECK(trng_mbedtls_make_up_second_source(reseed) == 0 && reseeds == 0);
@@ -1120,7 +1124,7 @@ static void test_entropy(void)
     for (int i = 0; i < 10; i++) {
         wifi_entropy_allow_this_task();
     }
-    stub_task = &other[0];
+    stub_task = (TaskHandle_t)&other[0];
     wifi_entropy_allow_this_task();
     random_setup(GATHER);
     reply_at = ON_TIME;
