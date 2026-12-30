@@ -11,6 +11,12 @@ static char default_hostname[42];
 
 #define ZONE_COUNT (sizeof(zone_names)/sizeof(const char *))
 
+#if TLS_BACKEND_CHOICE
+// A bench setting of builds that link more than one TLS back end (io/network/tls_backend.cc): the value is the back
+// end's id plus 1.
+static const char *tls_backend_names[] = { "Default", "WiFi Module", "Mbed TLS", "wolfSSL" };
+#endif
+
 // Network configuration settings
 struct t_cfg_definition network_config[] = {
     { CFG_NETWORK_HOSTNAME,        CFG_TYPE_STRING,     "Host Name",                        "%s", NULL,       3, 31, (int)default_hostname},
@@ -24,6 +30,9 @@ struct t_cfg_definition network_config[] = {
     { CFG_NETWORK_FTP_SERVICE,      CFG_TYPE_ENUM,      "FTP File Service",                 "%s", en_dis,     0,  1, 1 },
     { CFG_NETWORK_HTTP_SERVICE,     CFG_TYPE_ENUM,      "Web Remote Control Service",       "%s", en_dis,     0,  1, 1 },
     { CFG_NETWORK_REMOTE_SYSLOG_SERVER, CFG_TYPE_STRING,"Log to Syslog Server",             "%s", NULL,       8, 31, (int)"" },
+#if TLS_BACKEND_CHOICE
+    { CFG_NETWORK_TLS_BACKEND,      CFG_TYPE_ENUM,      "TLS Back End (bench)",             "%s", tls_backend_names, 0, 3, 0 },
+#endif
     { 0xFE,                        CFG_TYPE_SEP,        "",                                 "",   NULL,       0,  0, 0 },
     { 0xFE,                        CFG_TYPE_SEP,        "Time Synchronization",             "",   NULL,       0,  0, 0 },
     { CFG_NETWORK_NTP_EN,          CFG_TYPE_ENUM,       "SNTP Enable",                      "%s", en_dis,     0,  1, 1 },

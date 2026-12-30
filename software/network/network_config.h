@@ -12,6 +12,7 @@
 #define CFG_NETWORK_FTP_SERVICE            0x24
 #define CFG_NETWORK_HTTP_SERVICE           0x25
 #define CFG_NETWORK_REMOTE_SYSLOG_SERVER   0x26
+#define CFG_NETWORK_TLS_BACKEND            0x27 // bench builds only (TLS_BACKEND_CHOICE)
 #define CFG_NETWORK_NTP_EN                 0x30
 #define CFG_NETWORK_NTP_ZONE               0x31
 #define CFG_NETWORK_NTP_SRV1               0x32
