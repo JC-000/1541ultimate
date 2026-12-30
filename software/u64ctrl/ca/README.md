@@ -37,12 +37,14 @@ including ISRG Root X1 and X2 and none in `REMOVED`, and both recovery servers v
 `cacert.pem`, updates `CACERT_SHA256` and the date above, and prints the roots added and removed. Review that output,
 add the removed roots to `REMOVED` in `tests/lib/u64ctrl_ca_test.py`, run that test (again after a firmware build),
 and bump `IDENT_MINOR` in `main/rpc_dispatch.h` and in `software/wifi/raw_u64/main/rpc_dispatch.h`, which builds
-its bundle from the same file. The test also fails when the list is more than a year old
+its bundle from the same file. The soft-CPU TLS back ends carry the same roots in a committed table: run
+`make -C software/system/trust_roots generate` too (`check` there fails until it is done). The test also fails when the list is more than a year old
 (`MAX_AGE_DAYS`), without needing the network.
 
 If the test fails only because the list is older than `MAX_AGE_DAYS` and `refresh.py` says "no change", Mozilla's data
 has not changed for that long: confirm that with `refresh.py` (curl's copy is the committed one), then raise
 `MAX_AGE_DAYS` in the test.
 
-The module checks no revocation (no OCSP, CRL or CRLite) and no certificate dates (`CONFIG_MBEDTLS_HAVE_TIME_DATE` is
-unset), so a root Mozilla removes stays trusted until a firmware with a newer list is flashed.
+The module checks no revocation (no OCSP, CRL or CRLite), so a root Mozilla removes stays trusted until a firmware with
+a newer list is flashed. It checks the dates of the server's certificates (`CONFIG_MBEDTLS_HAVE_TIME_DATE`) but not of
+the bundle's roots, of which the bundle keeps name and key only.

@@ -28,6 +28,22 @@
 #include "sntp.h"
 #include "tls_engine.h"
 
+// The clock. On the module, the ESP32's, which an OPEN may set from the Ultimate's time. In the port
+// (software/system/tls_port) there is nothing to set: the one clock is the SNTP client's.
+#ifdef TLS_ENGINE_PORT
+#include "tls_port.h"
+#include "roots_mbedtls.h"
+#define tls_clock_now()         tls_port_now()
+#define tls_clock_set(seconds)  (-1)
+#else
+#define tls_clock_now()         time(NULL)
+static int tls_clock_set(time_t seconds)
+{
+    struct timeval tv = { .tv_sec = seconds, .tv_usec = 0 };
+    return settimeofday(&tv, NULL);
+}
+#endif
+
 #if !CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 || !CONFIG_MBEDTLS_SSL_PROTO_TLS1_2
 #error "The engine offers TLS 1.3 with a TLS 1.2 fallback: enable CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 and _TLS1_2"
 #endif
@@ -37,11 +53,15 @@
 #if !CONFIG_MBEDTLS_HAVE_TIME_DATE
 #error "Without CONFIG_MBEDTLS_HAVE_TIME_DATE certificate dates are ignored: an expired certificate would verify"
 #endif
+// The library's own switch: the symbol above is the ESP-IDF's, and only says what that build system was told
+#if !defined(MBEDTLS_HAVE_TIME_DATE)
+#error "Without MBEDTLS_HAVE_TIME_DATE certificate dates are ignored: an expired certificate would verify"
+#endif
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY
 #error "The bundle needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY: without it most servers' cross-signed chains fail"
 #endif
 #if !defined(MBEDTLS_SSL_EXTENDED_MASTER_SECRET)
-#error "TLS 1.2 needs the extended master secret, which this mbedTLS configuration leaves out"
+#error "TLS 1.2 must offer the extended master secret, which this mbedTLS configuration leaves out"
 #endif
 #if defined(MBEDTLS_SSL_RENEGOTIATION)
 #error "Renegotiation must stay off (CONFIG_MBEDTLS_SSL_RENEGOTIATION)"
@@ -82,6 +102,9 @@ typedef struct {
     uint8_t pin[TLS_PIN_LEN];
     uint8_t pin_mismatch;
     uint8_t bundle_rejected;
+#ifdef TLS_ENGINE_PORT
+    uint8_t no_root;           // BUNDLE: a certificate of the chain found no root within its dates
+#endif
     uint8_t ems_checked;
     tls_session_stats_t stats;
     int in_off;
@@ -118,7 +141,10 @@ static const int tls_ciphersuites[] = {
 // 2048-8192 (an 8192-bit modexp on the ESP32). mbedTLS keeps the pointer, so static.
 static const uint16_t tls_groups[] = {
     MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+#ifndef TLS_ENGINE_PORT // in the port secp521r1 is compiled in to verify signatures only, in software
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+#endif
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE
 };
 
@@ -184,6 +210,21 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
             *flags = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
         }
         break;
+#ifdef TLS_ENGINE_PORT
+    case TLS_TRUST_BUNDLE:
+        // The table gives only roots within their dates (roots_mbedtls.h). A chain that only another one completes is
+        // reported as expired, not as untrusted. Certificates come here from the top down, the leaf (with the server's
+        // whole list behind it) last, so "not trusted" is held until then; the results are ORed together
+        if (*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
+            *flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+            s->no_root = 1;
+        }
+        if ((depth == 0) && s->no_root) {
+            uint32_t dated = roots_mbedtls_out_of_date(tls_port_roots(), crt);
+            *flags |= dated ? dated : MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+        }
+        break;
+#endif
     default: // CUSTOM: mbedTLS's own chain verification against the uploaded CA
         break;
     }
@@ -215,12 +256,11 @@ static time_t tls_build_time(void)
 static uint8_t tls_set_clock(uint8_t time_source, uint32_t unix_time)
 {
     time_t floor = tls_build_time();
-    if (sntp_has_time() && (time(NULL) > floor)) {
+    if (sntp_has_time() && (tls_clock_now() > floor)) {
         return TLS_TIME_SNTP;
     }
     if ((time_source == TLS_TIME_NIOS) && ((time_t)unix_time > floor)) {
-        struct timeval tv = { .tv_sec = (time_t)unix_time, .tv_usec = 0 };
-        if (settimeofday(&tv, NULL) == 0) {
+        if (tls_clock_set((time_t)unix_time) == 0) {
             clock_set_by_nios = 1;
             return TLS_TIME_NIOS;
         }
@@ -238,6 +278,11 @@ static int tls_psa_ready(void)
             ESP_LOGE(TAG, "psa_crypto_init: %d", (int)status);
             return 0;
         }
+#ifdef TLS_ENGINE_PORT
+        if (!tls_port_psa_ready()) {
+            return 0;
+        }
+#endif
         psa_ready = 1;
     }
     return 1;
@@ -302,7 +347,7 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     }
     s->stats.state = TLS_STATE_HANDSHAKING;
     s->stats.time_source = time_source;
-    s->stats.esp_time = (time_source == TLS_TIME_NONE) ? 0 : (uint32_t)time(NULL);
+    s->stats.esp_time = (time_source == TLS_TIME_NONE) ? 0 : (uint32_t)tls_clock_now();
     mbedtls_ssl_init(&s->ssl);
     mbedtls_ssl_config_init(&s->conf);
 
@@ -317,10 +362,12 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         // The CBC suites are compiled in (wpa_supplicant needs AES-CBC): only this list keeps them out
         mbedtls_ssl_conf_ciphersuites(&s->conf, tls_ciphersuites);
         mbedtls_ssl_conf_groups(&s->conf, tls_groups);
-        // Offered here, and required after the ServerHello (tls_note_handshake): mbedTLS has no switch for that
+        // Offered here; whether the server took it is read from the ServerHello (tls_note_handshake)
         mbedtls_ssl_conf_extended_master_secret(&s->conf, MBEDTLS_SSL_EXTENDED_MS_ENABLED);
         // No session_ticket extension in TLS 1.2 (TLS 1.3 tickets are taken and dropped as before)
+#if defined(MBEDTLS_SSL_SESSION_TICKETS) // a configuration without them offers none
         mbedtls_ssl_conf_session_tickets(&s->conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
+#endif
         mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
         // One config per session: a CUSTOM or PIN config never has the bundle attached, since a config with the
         // bundle's CA callback makes mbedTLS ignore conf->ca_chain
@@ -334,6 +381,13 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
         if (p->trust == TLS_TRUST_BUNDLE) {
             ret = esp_crt_bundle_attach(&s->conf);
+        }
+#endif
+#ifdef TLS_ENGINE_PORT
+        // No ESP-IDF bundle: the roots are looked up in the port's table, per certificate, and the library does the
+        // rest of the verification, the dates of the root included
+        if (p->trust == TLS_TRUST_BUNDLE) {
+            mbedtls_ssl_conf_ca_cb(&s->conf, roots_mbedtls_ca_cb, (void *)tls_port_roots());
         }
 #endif
     }
@@ -388,7 +442,7 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
         *reason = TLS_OPEN_REASON_NO_CUSTOM_CA;
         return ESP_ERR_INVALID_STATE;
     }
-#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && !defined(TLS_ENGINE_PORT)
     if (p->trust == TLS_TRUST_BUNDLE) {
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -478,8 +532,8 @@ static int tls_sh_ext(const uint8_t *m, size_t len, uint16_t type, const uint8_t
 }
 
 // After each successful handshake step: records the negotiated group (no mbedTLS getter) from the TLS 1.3 ServerHello
-// key_share or the TLS 1.2 ServerKeyExchange curve, and requires EMS in a TLS 1.2
-// ServerHello, as mbedTLS has just parsed them. Also refuses a TLS 1.2 ServerHello that left the version above 1.2.
+// key_share or the TLS 1.2 ServerKeyExchange curve, and whether a TLS 1.2 ServerHello carries EMS, as mbedTLS has
+// just parsed them. Also refuses a TLS 1.2 ServerHello that left the version above 1.2.
 // Returns an mbedTLS error, with r->fail_reason set, when it refuses.
 static int tls_note_handshake(tls_session_t *s, int state_before, int version_before, tls_step_result_t *r)
 {
@@ -503,13 +557,15 @@ static int tls_note_handshake(tls_session_t *s, int state_before, int version_be
             mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_PROTOCOL_VERSION);
             return MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION;
         } else if (!s->ems_checked) {
-            // mbedtls_ssl_conf_extended_master_secret() only offers it: a server that does not echo it is accepted
-            // (ssl_tls12_client.c:742-759), so the engine refuses it here, before any key is derived. A ServerHello
-            // it cannot find counts as one without EMS: fail closed.
+            // EMS POLICY: a TLS 1.2 server without the extended master secret (RFC 7627) is accepted, and the
+            // session's ems says so (byte 7 of the open reply and of TLS_INFO). The attack EMS stops needs session
+            // resumption, renegotiation or client certificates, and this engine has none of them. mbedTLS offers
+            // it either way. A ServerHello that cannot be read is still refused: nothing could be said about it.
             s->ems_checked = 1;
-            s->stats.ems = m && (tls_sh_ext(m, len, 23, &d) == 0);
-            if (!s->stats.ems) {
-                ESP_LOGW(TAG, "TLS 1.2 server without the extended master secret: refused");
+            int ext = m ? tls_sh_ext(m, len, 23, &d) : -2;
+            s->stats.ems = (ext == 0);
+            if ((ext != 0) && (ext != -1)) {
+                ESP_LOGW(TAG, "TLS 1.2 ServerHello not readable: refused");
                 r->fail_reason = TLS_FAIL_NO_EMS;
                 mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
                                                MBEDTLS_SSL_ALERT_MSG_HANDSHAKE_FAILURE);
@@ -599,7 +655,7 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     }
     if (s->stats.group == 0) {
         // The group is never 0 once ESTABLISHED: if it was not found, the reads above no longer match this
-        // mbedTLS, and nothing they check (EMS) can be trusted either. Fail closed.
+        // mbedTLS, and what else was read from them (EMS) cannot be trusted either. Fail closed.
         ESP_LOGE(TAG, "Negotiated group not found in the server's messages: session refused");
         mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_INTERNAL_ERROR);
         return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
@@ -871,7 +927,7 @@ int tls_get_stats(uint8_t slot, uint16_t tag, tls_session_stats_t *stats)
     memset(stats, 0, sizeof(tls_session_stats_t));
     stats->state = TLS_STATE_CLOSED;
     if ((slot == TLS_SLOT_GLOBAL) && (tag == 0)) {
-        time_t now = time(NULL);
+        time_t now = tls_clock_now();
         if (now <= tls_build_time()) {
             stats->time_source = TLS_TIME_NONE;
         } else {

@@ -31,11 +31,12 @@
  * context serialization, debug. */
 
 /* Record buffers: a server may send 16 KiB records; we send at most 4 KiB.
- * VARIABLE_BUFFER_LENGTH shrinks them after the handshake if a small size is negotiated. */
+ * MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH stays off: with it a TLS 1.2 client shrinks its input buffer to the smaller of
+ * the two sizes (4 KiB) after the handshake although it asked the server for nothing, and a larger record from the
+ * server then ends the session (software/test/tls_engine, the 16 KiB record rows). */
 #define MBEDTLS_SSL_IN_CONTENT_LEN              16384
 #define MBEDTLS_SSL_OUT_CONTENT_LEN             4096
 #define MBEDTLS_SSL_MAX_FRAGMENT_LENGTH
-#define MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH
 
 /* X.509: parse and verify. The CA store is looked up per chain through a callback,
  * so the bundle stays in flash instead of being parsed into RAM. */

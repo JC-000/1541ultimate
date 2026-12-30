@@ -62,7 +62,7 @@ Success reply, 8 bytes, then `00,OK`:
 | 1..2 | negotiated version (`04 03` TLS 1.3, `03 03` TLS 1.2) |
 | 3..4 | cipher suite (`01 13` TLS_AES_128_GCM_SHA256) |
 | 5..6 | key exchange group (`1D 00` x25519, `17 00` secp256r1); never 0 |
-| 7 | bit 0 extended master secret used (1 on TLS 1.2, 0 on 1.3); other bits 0 |
+| 7 | bit 0 extended master secret used (TLS 1.2 only: 1 when the server took it, 0 when it has none; 0 on 1.3); other bits 0 |
 
 A failure replies with no data and one status, and leaves nothing open. Refusals are applied in this order, and
 nothing touches the network before step 5:
@@ -276,6 +276,22 @@ client matches on those.
 
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
+Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`; no product has it yet), where it
+differs from the module's:
+
+- BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
+  A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
+  server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
+- secp521r1 is for signatures only, in software. Its signature algorithm (ecdsa_secp521r1_sha512) is offered, so TLS
+  1.3 accepts a server with a P-521 key; a TLS 1.2 server with one is refused, because TLS 1.2 ties the certificate's
+  curve to the groups offered.
+- Every random draw reseeds the library's generator from the TRNG, so a TRNG that stops is noticed by the next step
+  that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is already up draws nothing.
+- A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
+  4.1.1.
+- In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and
+  a critical name constraint is refused even when it permits the name (Mbed TLS).
+
 | Flag | Meaning |
 |---|---|
 | bit 0 REQUIRE_TLS13 | offer TLS 1.3 only. Clear: offer TLS 1.3 and hardened TLS 1.2 |
@@ -286,9 +302,11 @@ Policy of the module's client, for both versions:
 - TLS 1.2 suites: ECDHE-ECDSA and ECDHE-RSA with AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305 (`C02B C02C C02F C030
   CCA9 CCA8`). TLS 1.3 suites `1301 1302 1303`. No CBC, static key exchange, finite-field DH, PSK or SHA-1/MD5
   signatures.
-- Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1.
-- TLS 1.2 requires the extended master secret (else `13,...: NO EMS`). No renegotiation, no session tickets or
-  resumption.
+- Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1 (the engine on the Ultimate does not offer
+  secp521r1; it verifies secp521r1 certificate signatures).
+- TLS 1.2 offers the extended master secret and accepts a server without it; bit 0 of byte 7 tells which. No
+  renegotiation, no client certificates, no session tickets or resumption: what the missing secret would matter for.
+  `13,...: NO EMS` is answered only for a TLS 1.2 ServerHello that cannot be read for it.
 - A TLS 1.3 KeyUpdate from the server is not supported (mbedTLS 4.1.1 treats it as an unexpected message): the READ or
   WRITE that meets it fails with `16,TLS SESSION FAILED: -0x7700` and the handle is closed. Servers send a KeyUpdate
   only near the record limit of the cipher, about 2^24 records, so a C64 transfer does not reach it.
