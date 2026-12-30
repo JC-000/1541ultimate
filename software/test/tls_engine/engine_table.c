@@ -71,6 +71,7 @@ typedef struct {
     int srv_got_len;
     uint8_t hello[2048]; // the first ciphertext the engine sent
     int hello_len;
+    int hello_done;       // the first ClientHello record is whole
     uint8_t hello2[2048]; // a second ClientHello, the answer to a HelloRetryRequest
     int hello2_len;
     int hrr;              // the server's first message was a HelloRetryRequest
@@ -159,15 +160,26 @@ static int step(conn_t *c, const uint8_t *pt, int pt_len, uint8_t flags)
         c->ct_in += n;
     }
     c->ct_out += ct_len;
-    if (ct_len) {
-        note_records(c, out, ct_len, !c->hello_len);
-        if (!c->hello_len) {
-            memcpy(c->hello, out, ct_len);
-            c->hello_len = ct_len;
-            if (c->peer == PEER_DOWNGRADE) {
-                hide_supported_versions(out, ct_len);
-            }
+    if (ct_len && !c->hello_done) {
+        // The server gets the first ClientHello when it is whole, which may take more than one step
+        int fits = c->hello_len + ct_len <= (int)sizeof(c->hello);
+        CHECK(fits, "a first flight of more than %d bytes", c->hello_len + ct_len);
+        if (fits) {
+            memcpy(c->hello + c->hello_len, out, ct_len);
+            c->hello_len += ct_len;
         }
+        if (!fits || (c->hello_len >= 5 && c->hello_len >= 5 + ((c->hello[3] << 8) | c->hello[4]))) {
+            c->hello_done = 1;
+            note_records(c, c->hello, c->hello_len, 1);
+            uint8_t first[sizeof(c->hello)];
+            memcpy(first, c->hello, (size_t)c->hello_len);
+            if (c->peer == PEER_DOWNGRADE) {
+                hide_supported_versions(first, c->hello_len);
+            }
+            server_put(c->srv, first, c->hello_len);
+        }
+    } else if (ct_len) {
+        note_records(c, out, ct_len, 0);
         server_put(c->srv, out, ct_len);
     }
     if (out_pt) {
@@ -353,6 +365,15 @@ static void expect_failed(conn_t *c, int reason)
 
 // ---- rows ----
 
+// PIN where there is none: the documented "not supported", and no session
+static void pin_refused(const open_t *o)
+{
+    uint8_t reason = 0xAA;
+    int ret = open_raw(0, 1, o, &reason);
+    CHECK(ret == ESP_ERR_NOT_SUPPORTED && reason == TLS_OPEN_REASON_NONE && !tls_sessions_open(), "ret %d reason %u",
+          ret, reason);
+}
+
 static void rows_api(void)
 {
     static char long_name[TLS_SNI_MAX_LEN + 2]; // one more than the longest
@@ -421,11 +442,17 @@ static void rows_api(void)
     cert_spki_sha256(leaf_expired, pin);
     server_cfg_t cfg = server_of(V13, leaf_expired);
     open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
-    conn_t *c = start(&cfg, &o, PEER_NORMAL);
-    pump(c);
-    expect_up(c, V13, 0, 0, 0, leaf_expired);
-    CHECK(stats_of(c, NULL).time_source == TLS_TIME_NONE && stats_of(c, NULL).esp_time == 0, "a time from nowhere");
-    drop(c);
+    conn_t *c;
+    if (env_has_pin()) {
+        c = start(&cfg, &o, PEER_NORMAL);
+        pump(c);
+        expect_up(c, V13, 0, 0, 0, leaf_expired);
+        CHECK(stats_of(c, NULL).time_source == TLS_TIME_NONE && stats_of(c, NULL).esp_time == 0,
+              "a time from nowhere");
+        drop(c);
+    } else {
+        pin_refused(&o);
+    }
     env_set_clock(now);
 
     ROW("clock set, global stats");
@@ -517,7 +544,7 @@ static void rows_suites_groups(void)
             cfg.ciphers12 = suite[i].name;
         }
         conn_t *c = custom(&cfg, suite[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, suite[i].version, suite[i].id, 0x001D, suite[i].version == V12, leaf);
+        expect_up(c, suite[i].version, suite[i].id, env_group(suite[i].version), suite[i].version == V12, leaf);
         exchange(c);
     }
     static const struct { const char *name; int id; } group[] = { { "X25519", 29 }, { "P-256", 23 }, { "P-384", 24 } };
@@ -569,12 +596,12 @@ static void rows_ems(void)
         ROW("TLS 1.2 %s server with the extended master secret", rsa ? "RSA" : "ECDSA");
         server_cfg_t cfg = server_of(V12, leaf);
         conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 1, leaf);
+        expect_up(c, V12, 0, env_group(V12), 1, leaf);
         drop(c);
         ROW("TLS 1.2 %s server without the extended master secret: accepted, ems 0", rsa ? "RSA" : "ECDSA");
         cfg.no_ems = 1;
         c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 0, leaf);
+        expect_up(c, V12, 0, env_group(V12), 0, leaf);
         exchange(c);
         drop(c);
     }
@@ -610,7 +637,7 @@ static void rows_signatures(void)
             expect_failed(c, TLS_FAIL_NONE);
             CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
         } else {
-            expect_up(c, sig[i].version, 0, 29, sig[i].version == V12, sig[i].leaf);
+            expect_up(c, sig[i].version, 0, env_group(sig[i].version), sig[i].version == V12, sig[i].leaf);
             drop(c);
         }
     }
@@ -665,9 +692,21 @@ static void parse_hello(const uint8_t *h, int len, hello_t *o)
     }
 }
 
+static int shares_are(const hello_t *h, const env_hello_t *want)
+{
+    if (h->n_shares != want->n_shares) {
+        return 0;
+    }
+    for (int i = 0; i < want->n_shares; i++) {
+        if (h->shares[i] != want->shares[i] || h->share_len[i] != want->share_len[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void rows_client_hello(void)
 {
-    static const uint16_t all[] = { 0x1303, 0x1302, 0x1301, 0xCCA8, 0xCCA9, 0xC02C, 0xC030, 0xC02B, 0xC02F };
     for (int only13 = 0; only13 < 2; only13++) {
         ROW("ClientHello%s", only13 ? " under REQUIRE_TLS13" : "");
         server_cfg_t cfg = server_of(V13, leaf256);
@@ -678,13 +717,13 @@ static void rows_client_hello(void)
         if (n && h.suites[n - 1] == 0x00FF) { // the renegotiation SCSV
             n--;
         }
-        int want = only13 ? 3 : 9;
-        CHECK(n == want && !memcmp(h.suites, all, (size_t)want * 2), "%d suites, first %04X", n, h.suites[0]);
-        CHECK(h.n_groups == 3 && h.groups[0] == 29 && h.groups[1] == 23 && h.groups[2] == 24, "%d groups",
-              h.n_groups);
-        CHECK(h.n_key_share_ext == 1 && h.n_shares == 1 && h.shares[0] == 29 && h.share_len[0] == 32,
-              "%d key_share extensions, %d shares, first %u of %d bytes", h.n_key_share_ext, h.n_shares, h.shares[0],
-              h.share_len[0]);
+        const env_hello_t *want = env_hello(only13);
+        CHECK(n == want->n_suites && !memcmp(h.suites, want->suites, (size_t)want->n_suites * 2),
+              "%d suites, first %04X %04X %04X", n, h.suites[0], h.suites[1], h.suites[2]);
+        CHECK(h.n_groups == want->n_groups && !memcmp(h.groups, want->groups, (size_t)want->n_groups * 2),
+              "%d groups, first %u", h.n_groups, h.groups[0]);
+        CHECK(h.n_key_share_ext == 1 && shares_are(&h, want), "%d key_share extensions, %d shares, first %u of %d bytes",
+              h.n_key_share_ext, h.n_shares, h.shares[0], h.share_len[0]);
         for (int i = 0; !env_has_hybrid() && i < h.n_groups; i++) {
             // SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024 and the two Kyber drafts
             uint16_t g = h.groups[i];
@@ -729,6 +768,81 @@ static void rows_certificates(void)
     }
 }
 
+// The uploaded CA's own dates, which SET_CA does not look at; and what is reported when two things are wrong
+static void rows_ca_dates(void)
+{
+    cert_t *old = cert_make("expired ca", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *early = cert_make("future ca", KEY_P256, NULL, NULL, 1, 365 * DAY, 730 * DAY, "SHA256");
+    cert_t *under_old = cert_make("under old ca", KEY_P256, old, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_early = cert_make("under early ca", KEY_P256, early, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    struct { const char *name; const cert_t *ca, *leaf; uint32_t bits; } t[] = {
+        { "an expired CA", old, under_old, VERIFY_EXPIRED },
+        { "a CA not yet valid", early, under_early, VERIFY_FUTURE },
+        { "an expired CA that did not sign the leaf", old, leaf256, VERIFY_NOT_TRUSTED },
+        { "a CA that did not sign the expired leaf", root384, leaf_expired, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "a CA that did not sign the leaf with the wrong name", root384, leaf_wrong_name,
+          VERIFY_NOT_TRUSTED | VERIFY_NAME },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("CUSTOM with %s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            conn_t *c = custom(&cfg, t[i].ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+    }
+}
+
+// An intermediate with the root's own key, under its own name
+static void rows_same_key_intermediate(void)
+{
+    cert_t *root = cert_make("shared key root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *second = cert_make("shared key second", KEY_P384, root, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *leaf = cert_make("under shared key", KEY_P256, second, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("an intermediate with the key of the CA, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf);
+        cfg.inter = second;
+        conn_t *c = custom(&cfg, root, PEER_NORMAL, 0);
+        if (env_takes_same_key_intermediate()) {
+            expect_up(c, v, 0, env_group(v), v == V12, leaf);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+        }
+    }
+}
+
+// A server that asks for a client certificate gets an empty answer, never a certificate
+static void rows_client_certificate(void)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("the server asks for a client certificate, optionally, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        cfg.client_cert = CLIENT_CERT_OPTIONAL;
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
+        CHECK(!server_got_client_cert(c->srv), "a certificate was sent");
+        exchange(c);
+
+        ROW("the server demands a client certificate, 0x%04x", v);
+        cfg.client_cert = CLIENT_CERT_MANDATORY;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        // TLS 1.3 is established on the client's side before the server has seen the empty answer
+        for (int i = 0; i < 10 && c->r.state == TLS_STATE_ESTABLISHED; i++) {
+            step(c, NULL, 0, 0);
+        }
+        CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+              c->r.alert_in == ((v == V12) ? 40 : 116), "state %u ret %d reason %u alert %u", c->r.state, c->ret,
+              c->r.fail_reason, c->r.alert_in);
+        CHECK(!server_established(c->srv) && !server_got_client_cert(c->srv), "the server went on");
+        CHECK(tls_sessions_open() == 0, "session still there");
+        drop(c);
+    }
+}
+
 // ---- BUNDLE: the roots of a table, here one the test makes ----
 
 static void roots(const cert_t *a, const cert_t *b, const cert_t *c)
@@ -744,7 +858,9 @@ static void roots(const cert_t *a, const cert_t *b, const cert_t *c)
             n++;
         }
     }
-    env_set_roots(p, len, n);
+    if (env_has_bundle()) {
+        env_set_roots(p, len, n);
+    }
 }
 
 // A BUNDLE connection that must come up (flags 0) or be refused with exactly these verify bits
@@ -755,10 +871,17 @@ static void bundle(const char *name, const server_cfg_t *cfg, uint32_t flags)
         server_cfg_t one = *cfg;
         one.version_min = one.version_max = v;
         open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+        if (!env_has_bundle()) {
+            uint8_t reason = 0xAA;
+            int ret = open_raw(0, 1, &o, &reason);
+            CHECK(ret == ESP_ERR_NOT_SUPPORTED && reason == TLS_OPEN_REASON_NONE && !tls_sessions_open(),
+                  "ret %d reason %u", ret, reason);
+            continue;
+        }
         conn_t *c = start(&one, &o, PEER_NORMAL);
         pump(c);
         if (!flags) {
-            expect_up(c, v, 0, 29, v == V12, one.leaf);
+            expect_up(c, v, 0, env_group(v), v == V12, one.leaf);
             exchange(c);
         } else {
             expect_failed(c, TLS_FAIL_CERT_VERIFY);
@@ -770,9 +893,6 @@ static void bundle(const char *name, const server_cfg_t *cfg, uint32_t flags)
 
 static void rows_bundle(void)
 {
-    if (!env_has_bundle()) {
-        return;
-    }
     server_cfg_t cfg = server_of(V13, leaf256);
     roots(other_root, root256, root_rsa);
     bundle("a P-256 chain to a root of the table", &cfg, 0);
@@ -892,9 +1012,16 @@ static void rows_pin(void)
         ROW("PIN: the right key, wrong name, unknown root, 0x%04x", v);
         server_cfg_t cfg = server_of(v, leaf_wrong_name);
         open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
-        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        conn_t *c;
+        if (!env_has_pin()) {
+            pin_refused(&o);
+            ROW("PIN: another key, 0x%04x", v);
+            pin_refused(&o);
+            continue;
+        }
+        c = start(&cfg, &o, PEER_NORMAL);
         pump(c);
-        expect_up(c, v, 0, 29, v == V12, leaf_wrong_name);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf_wrong_name);
         drop(c);
 
         ROW("PIN: another key, 0x%04x", v);
@@ -906,6 +1033,10 @@ static void rows_pin(void)
     ROW("PIN without a name");
     server_cfg_t cfg = server_of(V13, leaf_wrong_name);
     open_t o = { .trust = TLS_TRUST_PIN, .pin = pin };
+    if (!env_has_pin()) {
+        pin_refused(&o);
+        return;
+    }
     conn_t *c = start(&cfg, &o, PEER_NORMAL);
     pump(c);
     CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d", c->r.state, c->ret);
@@ -982,7 +1113,13 @@ static void rows_entropy_mid_handshake(void)
             env_entropy(0);
             pump(c);
             env_entropy(1);
-            // TLS 1.3 may need nothing random after its ClientHello, and then finishes
+            // An implementation that has all the randomness it needs when OPEN returns finishes. Else: TLS 1.3 may
+            // need nothing random after its ClientHello, and then finishes too
+            if (!env_draws_after_open()) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u reason %u", c->r.state, c->r.fail_reason);
+                drop(c);
+                continue;
+            }
             if (after && v == V13 && c->r.state == TLS_STATE_ESTABLISHED) {
                 drop(c);
                 continue;
@@ -993,7 +1130,7 @@ static void rows_entropy_mid_handshake(void)
     ROW("and the next session works again");
     server_cfg_t cfg = server_of(V13, leaf256);
     conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-    expect_up(c, V13, 0, 29, 0, leaf256);
+    expect_up(c, V13, 0, env_group(V13), 0, leaf256);
     drop(c);
 }
 
@@ -1052,8 +1189,8 @@ static void rows_abort_slots_steps(void)
         step(c0, NULL, 0, 0);
         step(c1, NULL, 0, 0);
     }
-    expect_up(c0, V13, 0, 29, 0, leaf256);
-    expect_up(c1, V13, 0, 29, 0, leaf256);
+    expect_up(c0, V13, 0, env_group(V13), 0, leaf256);
+    expect_up(c1, V13, 0, env_group(V13), 0, leaf256);
 
     ROW("an OPEN into a used slot frees what it held");
     uint16_t old = c0->tag;
@@ -1067,7 +1204,7 @@ static void rows_abort_slots_steps(void)
     CHECK(tls_step(0, c0->tag, 0x80, NULL, 0, NULL, 0, out, &a, &b, &r) == ESP_ERR_INVALID_ARG, "unknown flag");
     CHECK(tls_step(0, (uint16_t)(c0->tag + 50), 0, NULL, 0, NULL, 0, out, &a, &b, &r) == ESP_ERR_NOT_FOUND, "tag");
     pump(c0);
-    expect_up(c0, V13, 0, 29, 0, leaf256);
+    expect_up(c0, V13, 0, env_group(V13), 0, leaf256);
 
     ROW("more plaintext than a step's output holds");
     CHECK(tls_step(0, c0->tag, 0, NULL, 0, big, 1536, out, &a, &b, &r) != ESP_ERR_NOT_FOUND, "step");
@@ -1100,7 +1237,7 @@ static void rows_retry(void)
                     hello_t a, b;
                     parse_hello(c->hello, c->hello_len, &a);
                     parse_hello(c->hello2, c->hello2_len, &b);
-                    CHECK(a.n_shares == 1 && a.shares[0] == 29 && a.share_len[0] == 32, "first share");
+                    CHECK(shares_are(&a, env_hello(0)), "first shares: %d, %u", a.n_shares, a.shares[0]);
                     CHECK(b.n_key_share_ext == 1 && b.n_shares == 1 && b.shares[0] == group[g].id &&
                           b.share_len[0] == group[g].len, "second hello: %d shares, %u of %d bytes", b.n_shares,
                           b.shares[0], b.share_len[0]);
@@ -1119,14 +1256,22 @@ static void rows_retry(void)
 static void rows_no_common_group(void)
 {
     static const char *group13[] = { "X25519MLKEM768", "SecP256r1MLKEM768", "x448", "ffdhe2048" };
+    static const uint16_t id13[] = { 4588, 4587, 30, 256 };
     for (unsigned i = 0; i < sizeof(group13) / sizeof(group13[0]); i++) {
         ROW("a TLS 1.3 server with %s only", group13[i]);
-        if (env_has_hybrid() && strstr(group13[i], "MLKEM")) {
-            continue;
+        const env_hello_t *h = env_hello(0);
+        int offered = 0;
+        for (int j = 0; j < h->n_groups; j++) {
+            offered |= (h->groups[j] == id13[i]);
         }
         server_cfg_t cfg = server_of(V13, leaf256);
         cfg.groups = group13[i];
         conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (offered) {
+            expect_up(c, V13, 0, id13[i], 0, leaf256);
+            exchange(c);
+            continue;
+        }
         expect_failed(c, TLS_FAIL_NONE);
         CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
     }
@@ -1157,7 +1302,7 @@ static void rows_tls12_policy(void)
         cfg.ciphers12 = pick[i].list;
         cfg.server_order = pick[i].server_order;
         conn_t *c = custom(&cfg, pick[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, pick[i].want, 29, 1, leaf);
+        expect_up(c, V12, pick[i].want, env_group(V12), 1, leaf);
         drop(c);
     }
 
@@ -1184,7 +1329,7 @@ static void rows_tls12_policy(void)
         const cert_t *leaf = rsa ? leaf_rsa : leaf256;
         server_cfg_t cfg = server_of(V12, leaf);
         conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 1, leaf);
+        expect_up(c, V12, 0, env_group(V12), 1, leaf);
         CHECK(server_client_hellos(c->srv) == 1 && c->alerts_out == 0, "before the request");
         CHECK(server_renegotiate(c->srv), "the server could not ask");
         from_server(c);
@@ -1224,7 +1369,7 @@ static void rows_record_sizes(void)
                 cfg.suites13 = suite[s].name;
             }
             conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-            expect_up(c, suite[s].version, suite[s].id, 29, suite[s].version == V12, leaf256);
+            expect_up(c, suite[s].version, suite[s].id, env_group(suite[s].version), suite[s].version == V12, leaf256);
             step(c, NULL, 0, 0); // takes what is left of the handshake (session tickets)
             CHECK(c->to_client_len == 0, "%d bytes waiting", c->to_client_len);
 
@@ -1284,7 +1429,7 @@ static void chain_row(int version, const chain_t *k, const char *sigalg, int has
     cfg.inter = k->inter;
     cfg.sigalgs = sigalg;
     conn_t *c = custom(&cfg, k->root, PEER_NORMAL, 0);
-    expect_up(c, version, 0, 29, version == V12, k->leaf);
+    expect_up(c, version, 0, env_group(version), version == V12, k->leaf);
     if (hash) {
         int got_hash = 0, got_pss = -1;
         CHECK(server_signature(c->srv, &got_hash, &got_pss) && got_hash == hash && got_pss == pss,
@@ -1361,7 +1506,7 @@ static void rows_sha512_preferred(void)
             cfg.sigalgs = list;
             cfg.server_order = order;
             conn_t *c = custom(&cfg, p384 ? root384 : root256, PEER_NORMAL, 0);
-            expect_up(c, V12, 0, 29, 1, leaf);
+            expect_up(c, V12, 0, env_group(V12), 1, leaf);
             int hash = 0, pss = 0;
             CHECK(server_signature(c->srv, &hash, &pss), "no signature");
             if (env_offers_ecdsa_sha512() && order) {
@@ -1390,6 +1535,9 @@ int main(void)
     rows_ems();
     rows_signatures();
     rows_certificates();
+    rows_ca_dates();
+    rows_same_key_intermediate();
+    rows_client_certificate();
     rows_pin();
     rows_bundle();
     rows_versions_alerts();

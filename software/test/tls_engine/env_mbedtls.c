@@ -132,6 +132,39 @@ void env_set_roots(const uint8_t *const der[], const int len[], int count)
     roots_table.count = (unsigned)count;
 }
 
+// One X25519 share; TLS 1.3 suites then 1.2 ones, as tls_engine.c lists them
+const env_hello_t *env_hello(int only13)
+{
+    static const uint16_t suites[] = { 0x1303, 0x1302, 0x1301, 0xCCA8, 0xCCA9, 0xC02C, 0xC030, 0xC02B, 0xC02F };
+    static const uint16_t groups[] = { 29, 23, 24 };
+    static const uint16_t shares[] = { 29 };
+    static const int share_len[] = { 32 };
+    static env_hello_t h;
+    h = (env_hello_t){ suites, only13 ? 3 : 9, groups, 3, shares, share_len, 1 };
+    return &h;
+}
+
+uint16_t env_group(int version)
+{
+    (void)version;
+    return 29;
+}
+
+int env_takes_same_key_intermediate(void)
+{
+    return 1;
+}
+
+int env_has_pin(void)
+{
+    return 1;
+}
+
+int env_draws_after_open(void)
+{
+    return 1; // PSA draws every random byte when it is needed, the ClientHello's in the first step
+}
+
 int env_has_bundle(void)
 {
     return 1;

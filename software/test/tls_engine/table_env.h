@@ -12,6 +12,25 @@ void env_init(void);                     // once, before the first engine call
 void env_set_clock(uint32_t unix_time);  // what the one clock answers; 0: not set
 // 0: the entropy source is dead, and the next random draw finds that out. 1: alive again
 void env_entropy(int alive);
+// What this implementation puts in its first ClientHello, in order
+typedef struct {
+    const uint16_t *suites; // without the renegotiation SCSV
+    int n_suites;
+    const uint16_t *groups;
+    int n_groups;
+    const uint16_t *shares; // the key shares, and their lengths
+    const int *share_len;
+    int n_shares;
+} env_hello_t;
+const env_hello_t *env_hello(int only13);
+// The group a server with its default groups ends up with, in this version
+uint16_t env_group(int version);
+// Whether trust mode PIN is there; else OPEN answers ESP_ERR_NOT_SUPPORTED
+int env_has_pin(void);
+// Whether a handshake asks the entropy source for more once OPEN is through, so that a source that dies then ends it
+int env_draws_after_open(void);
+// Whether an intermediate that has the public key of the trusted CA is taken for a certificate of its own
+int env_takes_same_key_intermediate(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.

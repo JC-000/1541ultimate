@@ -31,7 +31,10 @@ typedef struct {
     const char *sigalgs;          // what the server may sign with; NULL: the default
     int no_ems;                   // TLS 1.2: does not echo extended_master_secret
     int server_order;             // the server's order of suites and signature algorithms wins, not the client's
+    int client_cert;              // CLIENT_CERT_*: asks the client for a certificate
 } server_cfg_t;
+
+enum { CLIENT_CERT_NO, CLIENT_CERT_OPTIONAL, CLIENT_CERT_MANDATORY };
 
 typedef struct server server_t;
 
@@ -52,5 +55,6 @@ int server_signature(const server_t *s, int *hash, int *pss);
 int server_renegotiate(server_t *s);
 int server_client_hellos(const server_t *s);   // how many the server has received
 int server_got_no_renegotiation(const server_t *s);
+int server_got_client_cert(const server_t *s); // whether the client sent a certificate
 
 #endif

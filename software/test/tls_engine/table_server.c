@@ -29,10 +29,11 @@ struct server {
 };
 
 // Keys are reused between certificates of a type: an RSA-4096 key takes a while. A self-signed root of another
-// name with the same key is still another anchor, and "another root" uses slot 1.
+// name with the same key is still another anchor, and "another root" uses slot 1. An intermediate has a key of its own
+// (slot 2), as real ones do.
 static EVP_PKEY *key_of(key_type_t type, int slot)
 {
-    static EVP_PKEY *keys[KEY_TYPES][2];
+    static EVP_PKEY *keys[KEY_TYPES][3];
     if (!keys[type][slot]) {
         EVP_PKEY *k = NULL;
         switch (type) {
@@ -73,7 +74,7 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     static long serial = 1;
     cert_t *c = calloc(1, sizeof(*c));
     MUST(c);
-    c->key = key_of(type, strstr(cn, "other") != NULL);
+    c->key = key_of(type, strstr(cn, "other") ? 1 : strstr(cn, "inter") ? 2 : 0);
     c->x = X509_new();
     MUST(c->x);
     X509_set_version(c->x, 2);
@@ -175,6 +176,10 @@ server_t *server_new(const server_cfg_t *cfg)
     }
     if (cfg->server_order) {
         SSL_CTX_set_options(s->ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    }
+    if (cfg->client_cert) {
+        SSL_CTX_set_verify(s->ctx, SSL_VERIFY_PEER |
+                           ((cfg->client_cert == CLIENT_CERT_MANDATORY) ? SSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), NULL);
     }
     SSL_CTX_set_dh_auto(s->ctx, 1); // for the row that offers finite-field DH only
     MUST(SSL_CTX_use_certificate(s->ctx, cfg->leaf->x) == 1);
@@ -299,4 +304,9 @@ int server_client_hellos(const server_t *s)
 int server_got_no_renegotiation(const server_t *s)
 {
     return s->no_renegotiation;
+}
+
+int server_got_client_cert(const server_t *s)
+{
+    return SSL_get0_peer_certificate(s->ssl) != NULL;
 }
