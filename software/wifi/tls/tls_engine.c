@@ -28,6 +28,21 @@
 #include "sntp.h"
 #include "tls_engine.h"
 
+// The clock. On the module, the ESP32's, which an OPEN may set from the Ultimate's time. In the port
+// (software/system/tls_port) there is nothing to set: the one clock is the SNTP client's.
+#ifdef TLS_ENGINE_PORT
+#include "tls_port.h"
+#define tls_clock_now()         tls_port_now()
+#define tls_clock_set(seconds)  (-1)
+#else
+#define tls_clock_now()         time(NULL)
+static int tls_clock_set(time_t seconds)
+{
+    struct timeval tv = { .tv_sec = seconds, .tv_usec = 0 };
+    return settimeofday(&tv, NULL);
+}
+#endif
+
 #if !CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 || !CONFIG_MBEDTLS_SSL_PROTO_TLS1_2
 #error "The engine offers TLS 1.3 with a TLS 1.2 fallback: enable CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 and _TLS1_2"
 #endif
@@ -215,12 +230,11 @@ static time_t tls_build_time(void)
 static uint8_t tls_set_clock(uint8_t time_source, uint32_t unix_time)
 {
     time_t floor = tls_build_time();
-    if (sntp_has_time() && (time(NULL) > floor)) {
+    if (sntp_has_time() && (tls_clock_now() > floor)) {
         return TLS_TIME_SNTP;
     }
     if ((time_source == TLS_TIME_NIOS) && ((time_t)unix_time > floor)) {
-        struct timeval tv = { .tv_sec = (time_t)unix_time, .tv_usec = 0 };
-        if (settimeofday(&tv, NULL) == 0) {
+        if (tls_clock_set((time_t)unix_time) == 0) {
             clock_set_by_nios = 1;
             return TLS_TIME_NIOS;
         }
@@ -302,7 +316,7 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     }
     s->stats.state = TLS_STATE_HANDSHAKING;
     s->stats.time_source = time_source;
-    s->stats.esp_time = (time_source == TLS_TIME_NONE) ? 0 : (uint32_t)time(NULL);
+    s->stats.esp_time = (time_source == TLS_TIME_NONE) ? 0 : (uint32_t)tls_clock_now();
     mbedtls_ssl_init(&s->ssl);
     mbedtls_ssl_config_init(&s->conf);
 
@@ -320,7 +334,9 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         // Offered here, and required after the ServerHello (tls_note_handshake): mbedTLS has no switch for that
         mbedtls_ssl_conf_extended_master_secret(&s->conf, MBEDTLS_SSL_EXTENDED_MS_ENABLED);
         // No session_ticket extension in TLS 1.2 (TLS 1.3 tickets are taken and dropped as before)
+#if defined(MBEDTLS_SSL_SESSION_TICKETS) // a configuration without them offers none
         mbedtls_ssl_conf_session_tickets(&s->conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
+#endif
         mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
         // One config per session: a CUSTOM or PIN config never has the bundle attached, since a config with the
         // bundle's CA callback makes mbedTLS ignore conf->ca_chain
@@ -871,7 +887,7 @@ int tls_get_stats(uint8_t slot, uint16_t tag, tls_session_stats_t *stats)
     memset(stats, 0, sizeof(tls_session_stats_t));
     stats->state = TLS_STATE_CLOSED;
     if ((slot == TLS_SLOT_GLOBAL) && (tag == 0)) {
-        time_t now = time(NULL);
+        time_t now = tls_clock_now();
         if (now <= tls_build_time()) {
             stats->time_source = TLS_TIME_NONE;
         } else {

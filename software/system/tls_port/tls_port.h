@@ -1,0 +1,22 @@
+/* tls_port.h: what tls_engine.c needs that ESP-IDF gives it on the module. See README.md. */
+#ifndef TLS_PORT_H
+#define TLS_PORT_H
+
+#include <stdint.h>
+#include <time.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// UTC seconds from sntp_utc_now(), 0 while it is not set. Never time().
+time_t tls_port_now(void);
+
+// Microseconds for the handshake time; only differences are used. Given by the platform.
+int64_t tls_port_time_us(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

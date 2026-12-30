@@ -1,0 +1,229 @@
+/* table_server.c: see table_server.h. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include "table_server.h"
+
+#define MUST(x) do { if (!(x)) { printf("server: %s:%d: %s\n", __FILE__, __LINE__, #x); \
+                                 ERR_print_errors_fp(stdout); exit(2); } } while (0)
+
+struct cert {
+    X509 *x;
+    EVP_PKEY *key;
+};
+
+struct server {
+    SSL_CTX *ctx;
+    SSL *ssl;
+    BIO *in, *out;
+    int failed;
+    char sni[256];
+};
+
+// Keys are reused between certificates of a type: an RSA-4096 key takes a while. A self-signed root of another
+// name with the same key is still another anchor, and "another root" uses slot 1.
+static EVP_PKEY *key_of(key_type_t type, int slot)
+{
+    static EVP_PKEY *keys[KEY_TYPES][2];
+    if (!keys[type][slot]) {
+        EVP_PKEY *k = NULL;
+        switch (type) {
+        case KEY_P256: k = EVP_EC_gen("P-256"); break;
+        case KEY_P384: k = EVP_EC_gen("P-384"); break;
+        case KEY_P521: k = EVP_EC_gen("P-521"); break;
+        case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
+        case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
+        default: k = EVP_RSA_gen(4096); break;
+        }
+        MUST(k);
+        keys[type][slot] = k;
+    }
+    return keys[type][slot];
+}
+
+static void add_ext(X509 *x, X509 *issuer, int nid, const char *value)
+{
+    X509V3_CTX v;
+    X509V3_set_ctx(&v, issuer, x, NULL, NULL, 0);
+    X509_EXTENSION *e = X509V3_EXT_conf_nid(NULL, &v, nid, value);
+    MUST(e);
+    MUST(X509_add_ext(x, e, -1));
+    X509_EXTENSION_free(e);
+}
+
+cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const char *san, int is_ca, long from_s,
+                  long to_s, const char *md)
+{
+    static long serial = 1;
+    cert_t *c = calloc(1, sizeof(*c));
+    MUST(c);
+    c->key = key_of(type, strstr(cn, "other") != NULL);
+    c->x = X509_new();
+    MUST(c->x);
+    X509_set_version(c->x, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(c->x), serial++);
+    X509_gmtime_adj(X509_getm_notBefore(c->x), from_s);
+    X509_gmtime_adj(X509_getm_notAfter(c->x), to_s);
+    X509_NAME *name = X509_get_subject_name(c->x);
+    MUST(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0));
+    X509_set_issuer_name(c->x, issuer ? X509_get_subject_name(issuer->x) : name);
+    MUST(X509_set_pubkey(c->x, c->key));
+    X509 *signer = issuer ? issuer->x : c->x;
+    add_ext(c->x, signer, NID_basic_constraints, is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
+    add_ext(c->x, signer, NID_key_usage, is_ca ? "critical,keyCertSign" : "critical,digitalSignature");
+    if (san) {
+        char value[300];
+        snprintf(value, sizeof(value), "DNS:%s", san);
+        add_ext(c->x, signer, NID_subject_alt_name, value);
+    }
+    MUST(X509_sign(c->x, issuer ? issuer->key : c->key, EVP_get_digestbyname(md)));
+    return c;
+}
+
+int cert_der(const cert_t *c, uint8_t *out, int max)
+{
+    int n = i2d_X509(c->x, NULL);
+    MUST((n > 0) && (n <= max));
+    unsigned char *p = out;
+    return i2d_X509(c->x, &p);
+}
+
+void cert_spki_sha256(const cert_t *c, uint8_t out[32])
+{
+    unsigned char *der = NULL;
+    int n = i2d_PUBKEY(c->key, &der);
+    unsigned int len = 0;
+    MUST((n > 0) && EVP_Digest(der, n, out, &len, EVP_sha256(), NULL));
+    OPENSSL_free(der);
+}
+
+static int sni_seen(SSL *ssl, int *alert, void *arg)
+{
+    server_t *s = arg;
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    (void)alert;
+    snprintf(s->sni, sizeof(s->sni), "%s", name ? name : "");
+    return SSL_TLSEXT_ERR_OK;
+}
+
+server_t *server_new(const server_cfg_t *cfg)
+{
+    server_t *s = calloc(1, sizeof(*s));
+    MUST(s);
+    s->ctx = SSL_CTX_new(TLS_server_method());
+    MUST(s->ctx);
+    SSL_CTX_set_security_level(s->ctx, 0); // the rows with what a client must refuse
+    MUST(SSL_CTX_set_min_proto_version(s->ctx, cfg->version_min));
+    MUST(SSL_CTX_set_max_proto_version(s->ctx, cfg->version_max));
+    if (cfg->ciphers12) {
+        MUST(SSL_CTX_set_cipher_list(s->ctx, cfg->ciphers12));
+    }
+    if (cfg->suites13) {
+        MUST(SSL_CTX_set_ciphersuites(s->ctx, cfg->suites13));
+    }
+    if (cfg->groups) {
+        MUST(SSL_CTX_set1_groups_list(s->ctx, cfg->groups));
+    }
+    if (cfg->sigalgs) {
+        MUST(SSL_CTX_set1_sigalgs_list(s->ctx, cfg->sigalgs));
+    }
+    if (cfg->no_ems) {
+        SSL_CTX_set_options(s->ctx, SSL_OP_NO_EXTENDED_MASTER_SECRET);
+    }
+    MUST(SSL_CTX_use_certificate(s->ctx, cfg->leaf->x) == 1);
+    MUST(SSL_CTX_use_PrivateKey(s->ctx, cfg->leaf->key) == 1);
+    if (cfg->inter) {
+        MUST(SSL_CTX_add1_chain_cert(s->ctx, cfg->inter->x) == 1);
+    }
+    SSL_CTX_set_tlsext_servername_callback(s->ctx, sni_seen);
+    SSL_CTX_set_tlsext_servername_arg(s->ctx, s);
+    s->ssl = SSL_new(s->ctx);
+    s->in = BIO_new(BIO_s_mem());
+    s->out = BIO_new(BIO_s_mem());
+    MUST(s->ssl && s->in && s->out);
+    BIO_set_mem_eof_return(s->in, -1);
+    SSL_set_bio(s->ssl, s->in, s->out);
+    SSL_set_accept_state(s->ssl);
+    return s;
+}
+
+void server_free(server_t *s)
+{
+    if (s) {
+        SSL_free(s->ssl);
+        SSL_CTX_free(s->ctx);
+        free(s);
+    }
+    ERR_clear_error();
+}
+
+void server_put(server_t *s, const uint8_t *data, int len)
+{
+    if (len) {
+        MUST(BIO_write(s->in, data, len) == len);
+    }
+}
+
+int server_get(server_t *s, uint8_t *out, int max)
+{
+    int n = BIO_read(s->out, out, max);
+    return n > 0 ? n : 0;
+}
+
+int server_run(server_t *s, uint8_t *plain, int max)
+{
+    int total = 0;
+    if (s->failed) {
+        return -1;
+    }
+    ERR_clear_error();
+    for (;;) {
+        int n = SSL_read(s->ssl, plain + total, max - total);
+        if (n > 0) {
+            total += n;
+            if (total == max) {
+                return total;
+            }
+            continue;
+        }
+        int e = SSL_get_error(s->ssl, n);
+        if ((e == SSL_ERROR_WANT_READ) || (e == SSL_ERROR_ZERO_RETURN)) {
+            return total;
+        }
+        s->failed = 1;
+        ERR_clear_error();
+        return total ? total : -1;
+    }
+}
+
+int server_write(server_t *s, const uint8_t *data, int len)
+{
+    return SSL_write(s->ssl, data, len);
+}
+
+void server_close_notify(server_t *s)
+{
+    SSL_shutdown(s->ssl);
+}
+
+int server_established(const server_t *s)
+{
+    return !s->failed && SSL_is_init_finished(s->ssl);
+}
+
+int server_got_close_notify(const server_t *s)
+{
+    return (SSL_get_shutdown(s->ssl) & SSL_RECEIVED_SHUTDOWN) != 0;
+}
+
+const char *server_sni(const server_t *s)
+{
+    return s->sni;
+}

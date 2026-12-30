@@ -90,6 +90,10 @@ typedef struct {
 int trng_mbedtls_set_second_source(const trng_second_source_t *source);
 const trng_second_stats_t *trng_mbedtls_second_stats(void);
 
+// Callbacks refused because the TRNG gave no words, since start-up. A caller that
+// sees it move knows that a failed library call failed for lack of entropy.
+uint32_t trng_mbedtls_failures(void);
+
 // The first seed may have been made before the source was there: at start-up, before
 // the module answered, or on a task that must not wait. The library seeds again only
 // after many requests. So the code that sets the library up calls this after

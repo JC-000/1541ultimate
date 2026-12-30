@@ -1,0 +1,74 @@
+#!/bin/sh
+# Builds tls_engine.c with the port layer (software/system/tls_port) against Mbed TLS 4.1.2, the configuration of
+# software/system/mbedtls and the field engine driver, checks that no object of that path calls the C library's clock,
+# and runs engine_table.c against an OpenSSL server in the same process.
+#   run_port.sh <mbedtls-4.1.2 directory> <output directory>
+# Needs cc, c++, OpenSSL 3 (OPENSSL_DIR), python3 with jinja2 and jsonschema.
+# JOBS: compilers. GUARD: a command the test binary runs under. LIB_REUSE=1: keep a library already built there.
+# ENGINE_SRC: another tls_engine.c (for a RED run). SAN: sanitizer flags.
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+SOFTWARE=$(cd "$HERE/../.." && pwd)
+SYSTEM=$SOFTWARE/system
+[ $# -eq 2 ] || { sed -n '2,8p' "$0"; exit 2; }
+MBED=$(cd "$1" && pwd)
+mkdir -p "$2"
+OUT=$(cd "$2" && pwd)
+CC=${CC:-cc}
+CXX=${CXX:-c++}
+JOBS=${JOBS:-4}
+OPENSSL_DIR=${OPENSSL_DIR:-/opt/homebrew/opt/openssl@3}
+ENGINE_SRC=${ENGINE_SRC:-$SOFTWARE/wifi/tls/tls_engine.c}
+SAN=${SAN--fsanitize=address,undefined -fno-sanitize-recover=undefined}
+
+T=$OUT/tfpsa
+INCLUDES="-I$SYSTEM -I$SYSTEM/mbedtls -I$SYSTEM/tests -I$MBED/include -I$MBED/library -I$T/include
+    -I$T/drivers/builtin/include -I$T/drivers/builtin/src -I$T/core -I$T/dispatch -I$T/extras
+    -I$T/platform -I$T/utilities"
+FLAGS="-O2 -g -DRUNS_ON_PC -DECC_PSA_DRIVER_TESTING -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
+    -DTF_PSA_CRYPTO_CONFIG_FILE=\"u1541_crypto_config.h\""
+PORT="-DTLS_ENGINE_PORT -I$SYSTEM/tls_port -I$SOFTWARE/wifi/tls -I$SOFTWARE/network"
+
+if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libmbed.a" ]; then
+    "$SYSTEM/mbedtls/prepare_tfpsa.sh" "$MBED" "$T" >/dev/null
+    rm -rf "$OUT/obj" "$OUT/libmbed.a"
+    mkdir -p "$OUT/obj"
+    echo "building the library"
+    for source in "$T"/core/*.c "$T"/drivers/builtin/src/*.c "$T"/extras/*.c "$T"/platform/*.c \
+            "$T"/utilities/*.c "$T"/dispatch/*.c "$MBED"/library/*.c; do
+        [ -f "$source" ] || continue
+        case $(basename "$source") in x509write*) continue ;; esac   # need PK writing, which is off
+        printf '%s\0%s\0' "$source" "$OUT/obj/$(basename "$source" .c).o"
+    done | xargs -0 -n 2 -P "$JOBS" sh -c '$0 -c "$1" -o "$2"' "$CC -std=gnu11 $FLAGS $SAN $(echo $INCLUDES)"
+    ar rcs "$OUT/libmbed.a" "$OUT"/obj/*.o 2>/dev/null
+fi
+
+rm -rf "$OUT/path" "$OUT/env"
+mkdir -p "$OUT/path" "$OUT/env"
+W="-Wall -Wextra -Werror"
+P="$CC -std=gnu11 $FLAGS $SAN $INCLUDES"
+# The library path: what the firmware would link
+for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c field_engine.c trng.c trng_mbedtls.c; do
+    $P $W -c "$SYSTEM/$source" -o "$OUT/path/${source%.c}.o"
+done
+$P $PORT $W -Wno-unused-parameter -Wno-sign-compare -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"
+$P $PORT $W -c "$SYSTEM/tls_port/tls_port.c" -o "$OUT/path/tls_port.o"
+$CXX $FLAGS $SAN $INCLUDES -I"$SOFTWARE/network" $W -c "$SYSTEM/mbedtls/platform_time.cc" -o "$OUT/path/platform_time.o"
+
+# The check must see a call: a probe that makes one has to fail it
+printf '#include <time.h>\nlong probe(void) { return (long)time(NULL); }\n' | $CC -x c -c - -o "$OUT/env/probe.o"
+if "$SYSTEM/tls_port/check_no_time.sh" "$OUT/env/probe.o" >/dev/null; then
+    echo "check_no_time does not see a call of time()"
+    exit 1
+fi
+"$SYSTEM/tls_port/check_no_time.sh" "$OUT/libmbed.a" "$OUT"/path/*.o
+
+# The environment and the table
+$P $W -c "$SYSTEM/tests/field_engine_model.c" -o "$OUT/env/field_engine_model.o"
+$P $PORT -I"$HERE" $W -c "$HERE/env_mbedtls.c" -o "$OUT/env/env_mbedtls.o"
+$CXX $FLAGS $SAN -I"$HERE" -I"$SOFTWARE/network" $W -c "$HERE/env_clock.cc" -o "$OUT/env/env_clock.o"
+$CC -std=gnu11 -O1 -g $SAN $W -I"$HERE" -I"$OPENSSL_DIR/include" -c "$HERE/table_server.c" -o "$OUT/env/table_server.o"
+$CC -std=gnu11 -O1 -g $SAN $PORT -I"$HERE" $W -c "$HERE/engine_table.c" -o "$OUT/env/engine_table.o"
+rm "$OUT/env/probe.o"
+$CXX $SAN "$OUT"/env/*.o "$OUT"/path/*.o "$OUT/libmbed.a" -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/engine_table"
+$GUARD "$OUT/engine_table"

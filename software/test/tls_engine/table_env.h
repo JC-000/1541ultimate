@@ -1,0 +1,24 @@
+/* table_env.h: what engine_table.c asks of the build under test, one file per implementation of tls_engine.h. */
+#ifndef TABLE_ENV_H
+#define TABLE_ENV_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void env_init(void);                     // once, before the first engine call
+void env_set_clock(uint32_t unix_time);  // what the one clock answers; 0: not set
+// 0: the entropy source is dead, and the next random draw finds that out. 1: alive again
+void env_entropy(int alive);
+// Whether trust mode BUNDLE verifies against anything in this build
+int env_has_bundle(void);
+// Whether a ClientHello that also offers TLS 1.3 can offer ecdsa+SHA-512 (0x0603) without secp521r1
+int env_offers_ecdsa_sha512(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

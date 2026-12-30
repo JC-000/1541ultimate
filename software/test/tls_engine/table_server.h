@@ -1,0 +1,46 @@
+/* table_server.h: the local TLS server of engine_table.c, an OpenSSL one in the same process behind memory buffers, so
+ * that it shares no code with the engine under test; and the certificates it and the table use, made at run time. */
+#ifndef TABLE_SERVER_H
+#define TABLE_SERVER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA4096, KEY_TYPES } key_type_t;
+
+typedef struct cert cert_t;
+
+#define DAY 86400L
+
+// A certificate for a fresh or cached key of this type. issuer NULL: self-signed. san NULL: none. Not before
+// now + from_s, not after now + to_s. md: "SHA256", "SHA384" or "SHA512"
+cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const char *san, int is_ca, long from_s,
+                  long to_s, const char *md);
+int cert_der(const cert_t *c, uint8_t *out, int max);
+void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
+
+typedef struct {
+    int version_min, version_max; // 0x0303, 0x0304
+    const cert_t *leaf, *inter;   // inter may be NULL
+    const char *ciphers12;        // OpenSSL names; NULL: the default
+    const char *suites13;
+    const char *groups;           // NULL: the default
+    const char *sigalgs;          // what the server may sign with; NULL: the default
+    int no_ems;                   // TLS 1.2: does not echo extended_master_secret
+} server_cfg_t;
+
+typedef struct server server_t;
+
+server_t *server_new(const server_cfg_t *cfg);
+void server_free(server_t *s);
+void server_put(server_t *s, const uint8_t *data, int len); // ciphertext from the client
+int server_get(server_t *s, uint8_t *out, int max);         // ciphertext for the client
+// Handshakes, then reads what there is into plain. Returns the plaintext length, or -1 after an error
+int server_run(server_t *s, uint8_t *plain, int max);
+int server_write(server_t *s, const uint8_t *data, int len);
+void server_close_notify(server_t *s);
+int server_established(const server_t *s);
+int server_got_close_notify(const server_t *s);
+const char *server_sni(const server_t *s);
+
+#endif

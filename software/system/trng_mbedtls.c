@@ -22,6 +22,7 @@ void trng_mbedtls_test_wiped(const void *buffer, size_t length);
 
 static const trng_second_source_t *second;
 static trng_second_stats_t stats;
+static uint32_t failures;
 // The library's generator has been given bytes of the second source
 static uint8_t holds_second;
 
@@ -49,6 +50,11 @@ int trng_mbedtls_set_second_source(const trng_second_source_t *source)
 const trng_second_stats_t *trng_mbedtls_second_stats(void)
 {
     return &stats;
+}
+
+uint32_t trng_mbedtls_failures(void)
+{
+    return failures;
 }
 
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
@@ -136,6 +142,7 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
                 // A first seed that fails leaves no generator, whatever it was
                 // given before. After a failed reseed this costs one more reseed.
                 holds_second = 0;
+                failures++;
                 return TRNG_ENTROPY_INSUFFICIENT;
             }
             for (size_t i = 0; i < n; i++) {
