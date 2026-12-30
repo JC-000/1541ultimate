@@ -199,6 +199,11 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void)
     return &stats;
 }
 
+void trng_mbedtls_new_generator(void)
+{
+    start_words = 0;
+}
+
 void trng_mbedtls_generator_dropped(void)
 {
     holds_second = 0;

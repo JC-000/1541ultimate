@@ -48,7 +48,7 @@ mkdir -p "$OUT/path" "$OUT/env"
 W="-Wall -Wextra -Werror"
 P="$CC -std=gnu99 $FLAGS $SAN $INCLUDES"
 # The library path: what the firmware would link
-for source in wolf_ecc_cb.c wolf_gcm.c wolf_seed.c trng_mbedtls.c trng.c field_engine.c ecc_engine.c ecc_fe.c x25519_fe.c; do
+for source in wolf_ecc_cb.c wolf_gcm.c wolf_seed.c trng_mbedtls.c trng_hash_wolfssl.c trng.c field_engine.c ecc_engine.c ecc_fe.c x25519_fe.c; do
     $P $W -c "$SYSTEM/$source" -o "$OUT/path/${source%.c}.o"
 done
 $P -std=gnu11 $PORT $W -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"

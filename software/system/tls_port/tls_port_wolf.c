@@ -25,7 +25,7 @@ int sntp_has_time(void)
 int entropy_source(void)
 {
     uint8_t probe[2];
-    if (!trng_present() || (trng_read(probe, sizeof(probe)) != TRNG_OK)) {
+    if (!trng_present() || (trng_read(probe, sizeof(probe)) != TRNG_OK) || trng_mbedtls_health_failed()) {
         return ENTROPY_NONE;
     }
     return ENTROPY_TRNG;

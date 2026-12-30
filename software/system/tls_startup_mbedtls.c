@@ -26,6 +26,7 @@ static tls_soft_result_t init(void)
     (void)tls_platform_mbedtls_mutex_missing(); // of an earlier time
     // The first seed is the TRNG's alone: a module that does not answer would be
     // waited for twice. before_handshake() adds its bytes.
+    trng_mbedtls_new_generator(); // wolfSSL's may have had the large batches
     trng_mbedtls_hold_second_source(1);
     uint32_t refused = trng_mbedtls_failures();
     psa_status_t status = psa_crypto_init();
