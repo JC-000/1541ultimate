@@ -48,6 +48,9 @@ for source in wolf_ecc_cb.c wolf_gcm.c wolf_seed.c trng_mbedtls.c trng.c field_e
 done
 $P -std=gnu11 $PORT $W -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"
 $P -std=gnu11 $PORT $W -c "$SYSTEM/tls_port/tls_port_wolf.c" -o "$OUT/path/tls_port_wolf.o"
+for source in root_table.c roots_wolf.c; do
+    [ -f "$SYSTEM/trust_roots/$source" ] && $P $W -c "$SYSTEM/trust_roots/$source" -o "$OUT/path/${source%.c}.o"
+done
 
 # The environment and the table
 $P $W -c "$SYSTEM/tests/field_engine_model.c" -o "$OUT/env/field_engine_model.o"

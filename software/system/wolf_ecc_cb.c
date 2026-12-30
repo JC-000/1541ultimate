@@ -499,7 +499,8 @@ static int check_rsa_key_of(const DecodedCert *cert)
     return ret;
 }
 
-int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
+// The RSA rule, then the library's load. 0, or an error
+static int load_anchor(WOLFSSL_CTX *ctx, const unsigned char *der, long size, int forget)
 {
     DecodedCert *cert = certificate_new(der, (word32)size);
     int ret;
@@ -511,7 +512,7 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
     certificate_free(cert);
     // A key that a server has sent is in the table already, and the library then
     // adds nothing for it and reports success. It would be gone with that entry
-    if (ret == 0) {
+    if (ret == 0 && forget) {
         ret = wolfSSL_CTX_UnloadIntermediateCerts(ctx);
         if (ret == WOLFSSL_SUCCESS) {
             ret = 0;
@@ -526,6 +527,55 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
         }
     }
     return ret;
+}
+
+int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
+{
+    return load_anchor(ctx, der, size, 1);
+}
+
+// Set only while a choose() runs
+static WOLFSSL_CTX *choosing;
+
+int wolf_ecc_add_anchor(const unsigned char *der, long size)
+{
+    // Nothing to forget: wolf_ecc_connection_new() has done that, and the connection
+    // has not verified a certificate yet
+    return choosing ? load_anchor(choosing, der, size, 0) : BAD_STATE_E;
+}
+
+// The one chain verify callback of this client. It gives no verdict: it has two
+// ways out, and 0, which would accept the chain unverified, is not one of them.
+// It suspends only once it is gone, so that the handshake resumes with the
+// library's own verification
+static int anchors_then_verify(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, int count, void *ctx)
+{
+    wolf_ecc_anchors_t *anchors = (wolf_ecc_anchors_t *)ctx;
+    int ret;
+
+    if (!anchors) {
+        return CHAIN_VERIFY_CB_E;
+    }
+    choosing = anchors->ctx;
+    ret = anchors->choose(anchors->arg, certs, count);
+    choosing = NULL;
+    if (ret != 0 || wolfSSL_SetChainVerifyCb(ssl, NULL) != WOLFSSL_SUCCESS) {
+        return CHAIN_VERIFY_CB_E;
+    }
+    return CHAIN_VERIFY_WANT_E;
+}
+
+int wolf_ecc_connection_anchors(WOLFSSL_CTX *ctx, WOLFSSL *ssl, wolf_ecc_anchors_t *anchors)
+{
+    int ret;
+
+    if (!ctx || !ssl || !anchors || !anchors->choose) {
+        return BAD_FUNC_ARG;
+    }
+    anchors->ctx = ctx;
+    wolfSSL_SetChainVerifyCtx(ssl, anchors);
+    ret = wolfSSL_SetChainVerifyCb(ssl, anchors_then_verify);
+    return (ret == WOLFSSL_SUCCESS) ? 0 : ret;
 }
 
 // Whether the context trusts a CA with the name and the key of this certificate
@@ -560,7 +610,7 @@ static int chain_accepts(int preverify, WOLFSSL_X509_STORE_CTX *store)
     }
     return depth > 0 && depth < store->totalCerts &&
            (store->error == ASN_AFTER_DATE_E || store->error == ASN_BEFORE_DATE_E ||
-            store->error == ASN_SIG_CONFIRM_E) &&
+            store->error == ASN_SIG_CONFIRM_E || store->error == HASH_TYPE_E) &&
            trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
 }
 
@@ -866,6 +916,10 @@ static void forget_master_secret(WOLFSSL *ssl)
 int wolf_ecc_connect(WOLFSSL *ssl)
 {
     int ret = wolfSSL_connect(ssl);
+    // anchors_then_verify() has suspended the handshake, and has removed itself: once
+    if (ret != WOLFSSL_SUCCESS && wolfSSL_get_error(ssl, ret) == CHAIN_VERIFY_WANT_E) {
+        ret = wolfSSL_connect(ssl);
+    }
     forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;

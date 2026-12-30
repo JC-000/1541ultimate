@@ -69,7 +69,7 @@ void wolf_ecc_unregister(void);
 // first in each), groups and verify callback of a context. TLS 1.2 is only
 // offered by a context of wolfTLS_client_method(); one of
 // wolfTLSv1_3_client_method() stays at 1.3. The callback passes over one kind of certificate only: an
-// expired or badly signed CA certificate in the server's chain whose name and key
+// expired or badly signed (or signed with a hash this build lacks, SHA-1) CA certificate in the server's chain whose name and key
 // a trusted CA has anyway, such as a cross certificate when both roots are loaded.
 // Do not put another verify callback in its place.
 int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx);
@@ -86,6 +86,27 @@ int wolf_ecc_ctx_tls13_suites(WOLFSSL_CTX *ctx);
 // context exists, under way or idle. Those connections are not touched: nothing
 // is loaded and BAD_STATE_E is returned. Free them first.
 int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
+
+// Trust anchors that are picked when the certificates of the server are there, for
+// a connection whose context holds none. choose() is called once, before any of
+// the certificates is verified, with them in the order sent (DER, the server's
+// own first). The only thing it may do about trust is wolf_ecc_add_anchor().
+// The library then verifies the chain against what has been added, exactly as if
+// it had been loaded at the start: no callback of this or of the application's
+// says whether a chain is good. choose() returns 0, or an error, which fails the
+// handshake. *anchors must outlive the handshake; ctx is filled in here.
+typedef struct {
+    int (*choose)(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count);
+    void *arg;
+    WOLFSSL_CTX *ctx;
+} wolf_ecc_anchors_t;
+
+// After wolf_ecc_connection_new(ctx, &ssl), before the handshake. 0, or an error:
+// then free the connection
+int wolf_ecc_connection_anchors(WOLFSSL_CTX *ctx, WOLFSSL *ssl, wolf_ecc_anchors_t *anchors);
+// From inside choose() only (BAD_STATE_E elsewhere): as wolf_ecc_load_root(), and
+// refused for the same reasons, the dates included
+int wolf_ecc_add_anchor(const unsigned char *der, long size);
 
 // wolfSSL_new() for this client: use it for every connection. It first forgets the
 // intermediates that earlier connections of the context brought, which would
@@ -219,6 +240,7 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx);
 #pragma GCC poison wolfSSL_connect wolfSSL_connect_TLSv13 wolfSSL_read wolfSSL_write
 #pragma GCC poison wolfSSL_read_ex wolfSSL_write_ex wolfSSL_peek wolfSSL_recv wolfSSL_send
 #pragma GCC poison wolfSSL_shutdown
+#pragma GCC poison wolfSSL_SetChainVerifyCb wolfSSL_CTX_SetChainVerifyCb
 #endif
 
 #endif

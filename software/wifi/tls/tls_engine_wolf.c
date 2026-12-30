@@ -5,7 +5,8 @@
  * Needs, from the start-up code: wolfSSL_Init() and wolf_ecc_register(); from the build: software/system/tls_port
  * (tls_port_wolf.c, tls_port_time_us()) and wolf_glue_time().
  *
- * Trust modes CUSTOM and PIN. BUNDLE answers ESP_ERR_NOT_SUPPORTED. */
+ * Trust modes CUSTOM, BUNDLE (the root table of system/trust_roots, the roots picked when the server's certificates
+ * are there: roots_wolf.h) and PIN. */
 #include <string.h>
 #include <stdlib.h>
 #include "esp_err.h"
@@ -18,6 +19,7 @@
 #include "tls_engine.h"
 #include "tls_port.h"
 #include "wolf_ecc_cb.h"
+#include "roots_wolf.h"
 #include <wolfssl/error-ssl.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/memory.h>
@@ -50,6 +52,8 @@ typedef struct {
     uint8_t trust;
     uint8_t opts;
     wolf_ecc_pin_t pin;        // PIN: the glue's verify callback fills it
+    roots_wolf_t roots;        // BUNDLE: what the table gave
+    wolf_ecc_anchors_t anchors;
     uint8_t anchor[TLS_CA_MAX_LEN]; // the CUSTOM CA this session was opened with
     int anchor_len;
     uint32_t anchor_dates;     // VERIFY_EXPIRED or VERIFY_FUTURE: the anchor was not loaded for its dates
@@ -236,7 +240,16 @@ static uint32_t verify_flags_of(const tls_session_t *s)
         flags |= VERIFY_NOT_TRUSTED;
         break;
     }
-    if (!s->anchor_named) {
+    if (s->trust == TLS_TRUST_BUNDLE) {
+        if (!s->roots.named) {
+            flags |= VERIFY_NOT_TRUSTED;
+        } else if (s->roots.dates && (flags & VERIFY_NOT_TRUSTED)) {
+            // No path was found, and a root that was left out for its dates had signed: that is what is wrong
+            flags &= ~VERIFY_NOT_TRUSTED;
+            flags |= (s->roots.dates & ROOTS_WOLF_EXPIRED) ? VERIFY_EXPIRED : 0;
+            flags |= (s->roots.dates & ROOTS_WOLF_FUTURE) ? VERIFY_FUTURE : 0;
+        }
+    } else if (!s->anchor_named) {
         flags |= VERIFY_NOT_TRUSTED; // nothing the server sent even claims to come from the anchor
     } else if (s->anchor_dates) {
         // The anchor was left out for its dates, so the library found no signer. That is what is wrong, not trust
@@ -330,7 +343,7 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
     s->stats.time_source = tls_clock_source(); // NONE only with PIN
     s->stats.esp_time = (s->stats.time_source == TLS_TIME_NONE) ? 0 : (uint32_t)tls_port_now();
     memcpy(s->name, p->sni, p->sni_len);
-    if (p->trust == TLS_TRUST_CUSTOM) {
+    if (p->trust == TLS_TRUST_CUSTOM) { // the uploaded CA is nothing to BUNDLE
         memcpy(s->anchor, custom_ca, custom_ca_len);
         s->anchor_len = custom_ca_len;
     }
@@ -368,6 +381,12 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         int64_t start = esp_timer_get_time();
         ret = wolf_ecc_connection_new(s->ctx, &s->ssl);
         s->stats.handshake_us = (uint32_t)(esp_timer_get_time() - start);
+    }
+    if ((ret == 0) && (s->trust == TLS_TRUST_BUNDLE)) {
+        s->roots.table = tls_port_roots();
+        s->anchors.choose = roots_wolf_choose;
+        s->anchors.arg = &s->roots;
+        ret = wolf_ecc_connection_anchors(s->ctx, s->ssl, &s->anchors);
     }
     if (ret == 0) {
         wolfSSL_SetIOReadCtx(s->ssl, s);
@@ -421,11 +440,6 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
         *reason = TLS_OPEN_REASON_NO_CUSTOM_CA;
         return ESP_ERR_INVALID_STATE;
     }
-    // WP8: BUNDLE (the root table of system/trust_roots) is not implemented. Refused here, before anything is made.
-    if (p->trust == TLS_TRUST_BUNDLE) {
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-
     tls_session_t *s = NULL;
     tls_rng_gate_take_refusal(); // one left by an earlier session is not this one's
     int ret = tls_setup(&s, tag, p);

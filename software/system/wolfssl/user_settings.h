@@ -56,6 +56,20 @@
  * the cross certificate of a new root among them. Without this every one of them
  * has to have a known signer. */
 #define WOLFSSL_ALT_CERT_CHAINS
+/* The one use: trust mode BUNDLE picks its roots once it has the certificates the
+ * server sent. The callback is in place until then, never accepts, takes itself
+ * away and suspends the handshake, and the library verifies as it always does
+ * (wolf_ecc_connection_anchors). Such a callback that returns 0 REPLACES all
+ * verification: wolf_ecc_cb.h forbids setting one anywhere else. */
+#define WOLFSSL_CHAIN_VERIFY_CB
+/* A self issued certificate without authority key identifier that is loaded as a
+ * trust anchor is not asked to prove its own signature: the trust is in its being
+ * loaded. One signature check less for 84 of the 112 roots of the table */
+#define WOLFSSL_CA_NO_SELF_SIG_VERIFY
+/* Serial number 0 is taken in every certificate, not only in a root loaded as an
+ * anchor: without it a server that sends such an old root along (archive.org does)
+ * cannot be read at all */
+#define WOLFSSL_ASN_ALLOW_0_SERIAL
 
 /* platform: all calls on one task, the application does the socket I/O */
 #define SINGLE_THREADED

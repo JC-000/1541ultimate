@@ -4,12 +4,14 @@
  * through env_wolf_time.cc. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "field_engine_model.h"
 #include "tls_port.h"
 #include "trng.h"
 #include "wolf_ecc_cb.h"
 #include "table_env.h"
+#include "table_server.h"
 
 static int dead_trng;
 
@@ -88,18 +90,52 @@ int env_has_name_constraints(void)
     return 1;
 }
 
+// wolfSSL asks one anchor: by key identifier, else the first of the name. Public CAs' certificates carry identifiers
+int env_finds_twin_without_key_id(void)
+{
+    return 0;
+}
+
 int env_has_bundle(void)
 {
-    return 0; // WP8
+    return 1;
+}
+
+// The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own
+static uint8_t roots_der[16384];
+static root_entry_t roots_entries[8];
+static root_table_t roots_table = { roots_der, roots_entries, 0 };
+
+const root_table_t *tls_port_roots(void)
+{
+    return &roots_table;
+}
+
+static int by_subject(const void *a, const void *b)
+{
+    const root_entry_t *x = a, *y = b;
+    size_t n = (x->subject_len < y->subject_len) ? x->subject_len : y->subject_len;
+    int c = memcmp(roots_der + x->der + x->subject, roots_der + y->der + y->subject, n);
+    return c ? c : (int)x->subject_len - (int)y->subject_len;
 }
 
 void env_set_roots(const uint8_t *const der[], const int len[], int count)
 {
-    (void)der;
-    (void)len;
-    (void)count;
-    printf("env: no bundle here\n");
-    exit(2);
+    int at = 0;
+    for (int i = 0; i < count; i++) {
+        if ((i >= 8) || (at + len[i] > (int)sizeof(roots_der))) {
+            printf("env: root %d of the test table does not fit\n", i);
+            exit(2);
+        }
+        int n = 0;
+        int subject = cert_der_subject(der[i], len[i], &n);
+        memcpy(roots_der + at, der[i], (size_t)len[i]);
+        roots_entries[i] = (root_entry_t){ .der = (uint32_t)at, .der_len = (uint16_t)len[i],
+                                           .subject = (uint16_t)subject, .subject_len = (uint16_t)n };
+        at += len[i];
+    }
+    qsort(roots_entries, (size_t)count, sizeof(roots_entries[0]), by_subject);
+    roots_table.count = (unsigned)count;
 }
 
 // 0x0603 is in wolfSSL's list without secp521r1
