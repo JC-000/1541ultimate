@@ -58,6 +58,13 @@ static void add_ext(X509 *x, X509 *issuer, int nid, const char *value)
     X509_EXTENSION_free(e);
 }
 
+static long forced_serial = -1;
+
+void cert_next_serial(long serial)
+{
+    forced_serial = serial;
+}
+
 cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const char *san, int is_ca, long from_s,
                   long to_s, const char *md)
 {
@@ -68,7 +75,8 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     c->x = X509_new();
     MUST(c->x);
     X509_set_version(c->x, 2);
-    ASN1_INTEGER_set(X509_get_serialNumber(c->x), serial++);
+    ASN1_INTEGER_set(X509_get_serialNumber(c->x), (forced_serial >= 0) ? forced_serial : serial++);
+    forced_serial = -1;
     X509_gmtime_adj(X509_getm_notBefore(c->x), from_s);
     X509_gmtime_adj(X509_getm_notAfter(c->x), to_s);
     X509_NAME *name = X509_get_subject_name(c->x);
@@ -141,6 +149,11 @@ server_t *server_new(const server_cfg_t *cfg)
     MUST(SSL_CTX_use_PrivateKey(s->ctx, cfg->leaf->key) == 1);
     if (cfg->inter) {
         MUST(SSL_CTX_add1_chain_cert(s->ctx, cfg->inter->x) == 1);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (cfg->more[i]) {
+            MUST(SSL_CTX_add1_chain_cert(s->ctx, cfg->more[i]->x) == 1);
+        }
     }
     SSL_CTX_set_tlsext_servername_callback(s->ctx, sni_seen);
     SSL_CTX_set_tlsext_servername_arg(s->ctx, s);

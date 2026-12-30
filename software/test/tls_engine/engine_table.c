@@ -677,6 +677,144 @@ static void rows_certificates(void)
     }
 }
 
+// ---- BUNDLE: the roots of a table, here one the test makes ----
+
+static void roots(const cert_t *a, const cert_t *b, const cert_t *c)
+{
+    const cert_t *list[] = { a, b, c };
+    static uint8_t der[3][4096];
+    const uint8_t *p[3];
+    int len[3], n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (list[i]) {
+            len[n] = cert_der(list[i], der[n], sizeof(der[n]));
+            p[n] = der[n];
+            n++;
+        }
+    }
+    env_set_roots(p, len, n);
+}
+
+// A BUNDLE connection that must come up (flags 0) or be refused with exactly these verify bits
+static void bundle(const char *name, const server_cfg_t *cfg, uint32_t flags)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("BUNDLE: %s, 0x%04x", name, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+        conn_t *c = start(&one, &o, PEER_NORMAL);
+        pump(c);
+        if (!flags) {
+            expect_up(c, v, 0, 29, v == V12, one.leaf);
+            exchange(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == flags, "verify 0x%x, want 0x%x", c->r.verify_flags, flags);
+        }
+        drop(c);
+    }
+}
+
+static void rows_bundle(void)
+{
+    if (!env_has_bundle()) {
+        return;
+    }
+    server_cfg_t cfg = server_of(V13, leaf256);
+    roots(other_root, root256, root_rsa);
+    bundle("a P-256 chain to a root of the table", &cfg, 0);
+    cfg = server_of(V13, leaf_rsa);
+    bundle("an RSA chain to a root of the table", &cfg, 0);
+    cfg = server_of(V13, leaf384);
+    bundle("a P-384 chain, its root not in the table", &cfg, VERIFY_NOT_TRUSTED);
+    roots(root384, NULL, NULL);
+    bundle("a P-384 chain to a root of the table", &cfg, 0);
+    cfg = server_of(V13, leaf256);
+    bundle("a root that is not in the table", &cfg, VERIFY_NOT_TRUSTED);
+    cfg.more[0] = root256;
+    bundle("the server sends the root that is not in the table", &cfg, VERIFY_NOT_TRUSTED);
+    cfg = server_of(V13, leaf_wrong_name);
+    bundle("not in the table and the wrong name", &cfg, VERIFY_NOT_TRUSTED | VERIFY_NAME);
+    roots(root256, NULL, NULL);
+    bundle("in the table, the wrong name", &cfg, VERIFY_NAME);
+    cfg = server_of(V13, leaf_expired);
+    bundle("an expired leaf", &cfg, VERIFY_EXPIRED);
+    roots(NULL, NULL, NULL);
+    cfg = server_of(V13, leaf256);
+    bundle("an empty table", &cfg, VERIFY_NOT_TRUSTED);
+
+    // CUSTOM's CA is nothing to BUNDLE
+    roots(root256, NULL, NULL);
+    set_ca(other_root, 7);
+    cfg = server_of(V13, leaf_other);
+    bundle("a chain to the uploaded CUSTOM CA only", &cfg, VERIFY_NOT_TRUSTED);
+    tls_close_all();
+
+    // Two roots that share a name: whichever comes first in the table, the one that signed is found
+    cert_t *twin_a = cert_make("twin", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *twin_b = cert_make("twin", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *under_a = cert_make("under a", KEY_P256, twin_a, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_b = cert_make("under b", KEY_P256, twin_b, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    roots(twin_a, twin_b, NULL);
+    cfg = server_of(V13, under_a);
+    bundle("two roots of one name, signed by one", &cfg, 0);
+    cfg = server_of(V13, under_b);
+    bundle("two roots of one name, signed by the other", &cfg, 0);
+    roots(twin_a, NULL, NULL);
+    bundle("the name matches, the key does not", &cfg, VERIFY_NOT_TRUSTED);
+
+    // A renewed root: the same name and key, one certificate of it over
+    cert_t *renew_old = cert_make("renewed", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *renew_new = cert_make("renewed", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_renewed = cert_make("under renewed", KEY_P256, renew_new, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    roots(renew_old, renew_new, NULL);
+    cfg = server_of(V13, under_renewed);
+    bundle("an expired and a valid certificate of one root", &cfg, 0);
+
+    // Dates of the root itself
+    cert_t *old_root = cert_make("expired root", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *early_root = cert_make("future root", KEY_P256, NULL, NULL, 1, 365 * DAY, 730 * DAY, "SHA256");
+    cert_t *under_old = cert_make("under old", KEY_P256, old_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_early = cert_make("under early", KEY_P256, early_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    roots(old_root, early_root, NULL);
+    cfg = server_of(V13, under_old);
+    bundle("an expired root of the table", &cfg, VERIFY_EXPIRED);
+    cfg = server_of(V13, under_early);
+    bundle("a root of the table that is not yet valid", &cfg, VERIFY_FUTURE);
+
+    ROW("BUNDLE: clock unset is status 92, whatever the table holds");
+    env_set_clock(0);
+    open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+    uint8_t reason = 0;
+    int ret = open_raw(0, 1, &o, &reason);
+    CHECK(ret == ESP_ERR_INVALID_STATE && reason == TLS_OPEN_REASON_NO_TIME, "ret %d reason %u", ret, reason);
+    env_set_clock(now);
+
+    // Cross signing: the new root's key also certified by an old root, which signs itself with serial number 0 (as the
+    // Go Daddy Class 2 root that archive.org sends does). The server sends intermediate, cross certificate, old root.
+    cert_next_serial(0);
+    cert_t *class2 = cert_make("serial zero", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *new_root = cert_make("new root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *cross = cert_make("new root", KEY_P384, class2, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter = cert_make("inter under new", KEY_P256, new_root, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *leaf = cert_make("leaf under new", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = leaf, .inter = inter, .more = { cross, class2 } };
+    roots(new_root, NULL, NULL);
+    bundle("cross-signed, the table has the new root; the server also sends an old root with serial 0", &cfg, 0);
+    roots(class2, NULL, NULL);
+    bundle("cross-signed, the table has only the old root, serial 0", &cfg, 0);
+    cert_t *cross_old = cert_make("new root", KEY_P384, class2, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cfg.more[0] = cross_old;
+    roots(new_root, NULL, NULL);
+    bundle("an expired cross certificate behind a root of the table", &cfg, 0);
+    roots(class2, NULL, NULL);
+    bundle("an expired cross certificate that the chain needs", &cfg, VERIFY_EXPIRED);
+    roots(root256, NULL, NULL);
+    cfg.more[0] = cross;
+    bundle("cross-signed, neither root in the table", &cfg, VERIFY_NOT_TRUSTED);
+}
+
 static void rows_pin(void)
 {
     uint8_t pin[32];
@@ -884,6 +1022,7 @@ int main(void)
     rows_signatures();
     rows_certificates();
     rows_pin();
+    rows_bundle();
     rows_versions_alerts();
     rows_entropy_mid_handshake();
     rows_abort_slots_steps();

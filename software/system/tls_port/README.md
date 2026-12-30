@@ -13,6 +13,8 @@ headers of those names in other objects.
 | `software/wifi/tls/tls_engine.c` | host and firmware |
 | `tls_port.c` | host and firmware |
 | `tls_port_freertos.c` | firmware |
+| `tls_port_roots.c` | firmware: the table trust mode BUNDLE reads (a host test gives its own) |
+| `../trust_roots/{root_table,root_bundle,roots_mbedtls}.c` | host and firmware: the roots, their lookup, the Mbed TLS CA callback |
 | `../mbedtls/platform_time.cc` | host and firmware: the one clock, `sntp_utc_now()` |
 
 What the engine needs before `tls_open()` and this directory does not do (start-up code):
