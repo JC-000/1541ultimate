@@ -41,8 +41,6 @@ int env_names_chain_faults(void);
 int env_parses_unknown_critical(void);
 // Whether SET_CA answers "not a CA" for CA:FALSE with keyCertSign and for no basicConstraints
 int env_names_ca_fault(void);
-// Whether a certificate the chain does not need, signed under the name of an anchor but not by it, is passed over
-int env_passes_over_stray_signature(void);
 // Seeds that the entropy callback has given or refused to give a generator, since the start
 uint32_t env_seeds(void);
 // The entropy source dies once it has given one more seed. env_entropy(1) brings it back
@@ -66,6 +64,13 @@ int env_takes_trailing_dot(void);
 // Whether names are matched that are no host name by the strict rule: a label ending in '-', a last label of digits, an
 // IP address literal against an iPAddress entry
 int env_takes_odd_names(void);
+
+// Whether a certificate sent along that the library cannot read in full (an unknown critical extension, a curve it was
+// built without) is left out like any other that the chain does not need
+int env_takes_any_extra(void);
+
+// Whether an intermediate restricted by its extended key usage to another purpose than server authentication is refused
+int env_checks_ca_purpose(void);
 
 #ifdef __cplusplus
 }

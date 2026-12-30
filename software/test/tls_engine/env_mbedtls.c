@@ -220,11 +220,6 @@ int env_names_ca_fault(void)
     return 1;
 }
 
-int env_passes_over_stray_signature(void)
-{
-    return 1;
-}
-
 int env_has_bundle(void)
 {
     return 1;
@@ -258,4 +253,14 @@ int env_takes_trailing_dot(void)
 int env_takes_odd_names(void)
 {
     return 1;
+}
+
+int env_takes_any_extra(void)
+{
+    return 0;
+}
+
+int env_checks_ca_purpose(void)
+{
+    return 0;
 }

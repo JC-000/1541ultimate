@@ -440,10 +440,13 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         ret = wolf_ecc_connection_new(s->ctx, &s->ssl);
         s->stats.handshake_us = (uint32_t)(esp_timer_get_time() - start);
     }
-    if ((ret == 0) && (s->trust == TLS_TRUST_BUNDLE)) {
-        s->roots.table = tls_port_roots();
-        s->anchors.choose = roots_wolf_choose;
-        s->anchors.arg = &s->roots;
+    if ((ret == 0) && (s->trust != TLS_TRUST_PIN)) {
+        // The certificates that are not on the way to an issuer are left out; BUNDLE also picks its roots then
+        if (s->trust == TLS_TRUST_BUNDLE) {
+            s->roots.table = tls_port_roots();
+            s->anchors.choose = roots_wolf_choose;
+            s->anchors.arg = &s->roots;
+        }
         ret = wolf_ecc_connection_anchors(s->ctx, s->ssl, &s->anchors);
     }
     if (ret == 0) {

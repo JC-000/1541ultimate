@@ -95,14 +95,16 @@ int wolf_ecc_ctx_tls13_suites(WOLFSSL_CTX *ctx);
 // is loaded and BAD_STATE_E is returned. Free them first.
 int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 
-// Trust anchors that are picked when the certificates of the server are there, for
-// a connection whose context holds none. choose() is called once, before any of
-// the certificates is verified, with them in the order sent (DER, the server's
-// own first). The only thing it may do about trust is wolf_ecc_add_anchor().
-// The library then verifies the chain against what has been added, exactly as if
-// it had been loaded at the start: no callback of this or of the application's
-// says whether a chain is good. choose() returns 0, or an error, which fails the
-// handshake. *anchors must outlive the handshake; ctx is filled in here.
+// What a connection does when the certificates of the server are there, before
+// any of them is verified. First the list is cut down to the way from the
+// server's certificate to its issuers: a certificate that is not on it is not
+// judged. Then choose(), if there is one, is called once with what is left (DER,
+// the server's own first), to pick trust anchors for a context that holds none.
+// The only thing it may do about trust is wolf_ecc_add_anchor(). The library
+// then verifies the chain against the anchors, exactly as if they had been
+// loaded at the start: no callback of this or of the application's says whether
+// a chain is good. choose() returns 0, or an error, which fails the handshake.
+// *anchors must outlive the handshake; ctx is filled in here.
 typedef struct {
     int (*choose)(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count);
     void *arg;

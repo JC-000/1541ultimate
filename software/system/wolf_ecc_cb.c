@@ -576,6 +576,176 @@ int wolf_ecc_add_anchor(const unsigned char *der, long size)
     return choosing ? load_anchor(choosing, der, size, 0) : BAD_STATE_E;
 }
 
+// ---- which certificates the library is given ----
+//
+// The library verifies every certificate that the server sends, and ends the
+// handshake over one that nothing needs: an expired one beside the good one, last
+// year's server certificate. So the list is cut down to the way from the server's
+// certificate to its issuers, before the library has verified anything. What is
+// left is judged as ever, by the library, so no certificate is accepted that was
+// not: leaving one out can only take a signer away. The selection fails closed:
+// whatever it cannot find out refuses the handshake.
+
+// What selection reads of one certificate
+typedef struct {
+    byte subject[KEYID_SIZE];
+    byte issuer[KEYID_SIZE];
+    byte skid[KEYID_SIZE];
+    byte akid[KEYID_SIZE];
+    unsigned char has_skid, has_akid;
+    unsigned char usable; // nothing about it would keep it off a path
+    unsigned char kept;
+} node_t;
+
+static int date_holds(const byte *date, int which);
+
+// Whether a certificate could stand on a path: a CA for this purpose, within its
+// dates, with a key and a signature this client takes. 1, 0, or an error
+static int usable_issuer(const DecodedCert *cert)
+{
+    int ret;
+
+    if ((cert->version >= 2 && !cert->isCA) ||
+        (cert->extKeyUsageSet && !(cert->extKeyUsage & KEYUSE_KEY_CERT_SIGN)) ||
+        (cert->extExtKeyUsageSet && !(cert->extExtKeyUsage & (EXTKEYUSE_ANY | EXTKEYUSE_SERVER_AUTH))) ||
+        !date_holds(cert->afterDate, ASN_AFTER) || !date_holds(cert->beforeDate, ASN_BEFORE) ||
+        cert->signatureOID == CTC_SHAwRSA || cert->signatureOID == CTC_SHAwECDSA ||
+        cert->signatureOID == CTC_MD5wRSA) {
+        return 0;
+    }
+    ret = check_rsa_key_of(cert);
+    if (ret == RSA_KEY_SIZE_E) {
+        return 0;
+    }
+    return ret ? ret : 1;
+}
+
+// The library has decoded every certificate before the callback runs, so a
+// failure here is one of ours (no memory), save for the two findings it leaves
+// to the verification
+static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
+{
+    DecodedCert *cert = (DecodedCert *)XMALLOC(sizeof(DecodedCert), NULL, DYNAMIC_TYPE_DCERT);
+    int ret;
+
+    if (!cert) {
+        return MEMORY_E;
+    }
+    wc_InitDecodedCert(cert, der->buffer, der->length, NULL);
+    ret = wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL);
+    if (ret == 0 || ret == ASN_CRIT_EXT_E || ret == KEYUSAGE_E) {
+        int usable = 0;
+        if (ret == 0) {
+            usable = usable_issuer(cert);
+        }
+        XMEMCPY(node->subject, cert->subjectHash, KEYID_SIZE);
+        XMEMCPY(node->issuer, cert->issuerHash, KEYID_SIZE);
+        XMEMCPY(node->skid, cert->extSubjKeyId, KEYID_SIZE);
+        XMEMCPY(node->akid, cert->extAuthKeyId, KEYID_SIZE);
+        node->has_skid = cert->extSubjKeyIdSet;
+        node->has_akid = cert->extAuthKeyIdSet;
+        node->usable = (usable == 1);
+        ret = (usable < 0) ? usable : 0;
+    }
+    wc_FreeDecodedCert(cert);
+    XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
+    return ret;
+}
+
+static int same_certificate(const WOLFSSL_BUFFER_INFO *a, const WOLFSSL_BUFFER_INFO *b)
+{
+    return a->length == b->length && XMEMCMP(a->buffer, b->buffer, a->length) == 0;
+}
+
+// Whether i can be the issuer of child, by name and, where child says which key
+// signed it and i says which it has, by that
+static int names_as_issuer(const node_t *child, const node_t *i, int by_key)
+{
+    return XMEMCMP(child->issuer, i->subject, KEYID_SIZE) == 0 &&
+           (!by_key || !i->has_skid || XMEMCMP(child->akid, i->skid, KEYID_SIZE) == 0);
+}
+
+// Marks the certificates that are on a way up from the server's own (certs[0]).
+// Of the certificates that can be the issuer of one on it, those that are usable;
+// where none is, all of them, for the library to say what is wrong
+static void mark_path(const WOLFSSL_BUFFER_INFO *certs, int count, node_t *nodes)
+{
+    int queue[MAX_CHAIN_DEPTH];
+    int n = 1;
+
+    queue[0] = 0;
+    nodes[0].kept = 1;
+    for (int q = 0; q < n; q++) {
+        const node_t *child = &nodes[queue[q]];
+        int by_key = 0;
+        int usable = 0;
+
+        for (int i = 1; i < count && child->has_akid; i++) {
+            if (i != queue[q] && nodes[i].has_skid && names_as_issuer(child, &nodes[i], 1)) {
+                by_key = 1;
+            }
+        }
+        // A certificate that issued its own name (a root, a renewed key) is one of its issuers
+        for (int i = 1; i < count; i++) {
+            usable |= nodes[i].usable && names_as_issuer(child, &nodes[i], by_key && i != queue[q]);
+        }
+        for (int i = 1; i < count; i++) {
+            int again = 0;
+            if (nodes[i].kept || !names_as_issuer(child, &nodes[i], by_key) || (usable && !nodes[i].usable)) {
+                continue;
+            }
+            for (int k = 0; k < n; k++) {
+                again |= same_certificate(&certs[i], &certs[queue[k]]);
+            }
+            if (!again) {
+                nodes[i].kept = 1;
+                queue[n++] = i;
+            }
+        }
+    }
+}
+
+// Cuts the certificate list that the library holds down to the path, in the
+// order sent. It is the library's own state, reached through its private header:
+// anything not as expected fails the handshake
+static int keep_path_only(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, int count)
+{
+    ProcPeerCertArgs *args = ssl->async ? (ProcPeerCertArgs *)ssl->async->args : NULL;
+    node_t *nodes;
+    int ret = 0;
+
+    if (!args || (const void *)args->certs != (const void *)certs || args->totalCerts != count ||
+        args->count != count || count < 1 || count > MAX_CHAIN_DEPTH) {
+        return BAD_STATE_E;
+    }
+    nodes = (node_t *)XMALLOC(sizeof(node_t) * count, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (!nodes) {
+        return MEMORY_E;
+    }
+    XMEMSET(nodes, 0, sizeof(node_t) * count);
+    for (int i = 0; i < count && ret == 0; i++) {
+        ret = read_node(&certs[i], &nodes[i]);
+    }
+    if (ret == 0) {
+        int n = 0;
+        mark_path(certs, count, nodes);
+        for (int i = 0; i < count; i++) {
+            if (nodes[i].kept) {
+                args->certs[n] = args->certs[i];
+#ifdef WOLFSSL_TLS13
+                if (args->exts) {
+                    args->exts[n] = args->exts[i];
+                }
+#endif
+                n++;
+            }
+        }
+        args->totalCerts = args->count = n;
+    }
+    XFREE(nodes, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    return ret;
+}
+
 // The one chain verify callback of this client. It gives no verdict: it has two
 // ways out, and 0, which would accept the chain unverified, is not one of them.
 // It suspends only once it is gone, so that the handshake resumes with the
@@ -585,12 +755,17 @@ static int anchors_then_verify(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, i
     wolf_ecc_anchors_t *anchors = (wolf_ecc_anchors_t *)ctx;
     int ret;
 
-    if (!anchors) {
+    if (!anchors || keep_path_only(ssl, certs, count) != 0) {
         return CHAIN_VERIFY_CB_E;
     }
-    choosing = anchors->ctx;
-    ret = anchors->choose(anchors->arg, certs, count);
-    choosing = NULL;
+    ret = 0;
+    if (anchors->choose) {
+        // certs[] is the path now, and shorter
+        ProcPeerCertArgs *args = (ProcPeerCertArgs *)ssl->async->args;
+        choosing = anchors->ctx;
+        ret = anchors->choose(anchors->arg, certs, args->totalCerts);
+        choosing = NULL;
+    }
     if (ret != 0 || wolfSSL_SetChainVerifyCb(ssl, NULL) != WOLFSSL_SUCCESS) {
         return CHAIN_VERIFY_CB_E;
     }
@@ -601,7 +776,7 @@ int wolf_ecc_connection_anchors(WOLFSSL_CTX *ctx, WOLFSSL *ssl, wolf_ecc_anchors
 {
     int ret;
 
-    if (!ctx || !ssl || !anchors || !anchors->choose) {
+    if (!ctx || !ssl || !anchors) {
         return BAD_FUNC_ARG;
     }
     anchors->ctx = ctx;

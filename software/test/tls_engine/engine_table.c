@@ -1161,12 +1161,10 @@ static void rows_bundle(void)
     cert_t *beside_b = cert_make("beside b", KEY_P256, twin_b, NULL, 1, -DAY, 2 * DAY, "SHA384");
     cfg = server_of(V13, under_a);
     cfg.inter = beside_b;
-    // wolfSSL asks one anchor for the certificate beside the path too, and refuses a chain over its signature
-    uint32_t beside = env_passes_over_stray_signature() ? 0 : VERIFY_NOT_TRUSTED;
-    bundle("two roots of one name, signed by one, the other beside the path", &cfg, beside);
+    bundle("two roots of one name, signed by one, the other beside the path", &cfg, 0);
     cfg = server_of(V13, under_b);
     cfg.inter = beside_a;
-    bundle("two roots of one name, signed by the other, the one beside the path", &cfg, beside);
+    bundle("two roots of one name, signed by the other, the one beside the path", &cfg, 0);
     roots(twin_a, NULL, NULL);
     cfg = server_of(V13, under_b);
     bundle("the name matches, the key does not", &cfg, VERIFY_NOT_TRUSTED);
@@ -2623,6 +2621,122 @@ static void rows_server_names(void)
     named("with space.test", "DNS:x.test", VERIFY_NAME);
 }
 
+// A good chain (leaf, inter, root) with one more certificate that the way from the leaf to the root does not need.
+// It comes up under CUSTOM, BUNDLE and PIN, whatever is wrong with that certificate. after 0: it is sent before the
+// intermediate, else after it
+static void unneeded(const char *what, const cert_t *root, const cert_t *inter, const cert_t *leaf, const cert_t *extra,
+                     int after)
+{
+    uint8_t pin[32];
+    cert_spki_sha256(leaf, pin);
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+        static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("unneeded: %s, %s, 0x%04x", what, mode[trust], v);
+            server_cfg_t cfg = { .version_min = v, .version_max = v, .leaf = leaf };
+            cfg.inter = after ? inter : extra;
+            cfg.more[0] = after ? extra : inter;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                  c->r.fail_reason, c->r.verify_flags);
+            drop(c);
+        }
+    }
+}
+
+static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits);
+static void refused_or_failed(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits);
+
+static void rows_unneeded(void)
+{
+    cert_t *root = cert_make("unneeded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter = cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *leaf = cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *x;
+#define EXTRA(what, ...) do { x = __VA_ARGS__; unneeded(what, root, inter, leaf, x, 1); \
+                              unneeded(what " (first)", root, inter, leaf, x, 0); } while (0)
+    EXTRA("an expired intermediate", cert_make("x expired", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("an intermediate not yet valid",
+          cert_make("x future", KEY_P256, root, NULL, 1, 10 * DAY, 20 * DAY, "SHA256"));
+    EXTRA("an expired issue of the needed intermediate",
+          cert_make("needed inter", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("an RSA-1024 intermediate", cert_make("x short", KEY_RSA1024, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    EXTRA("a SHA-1 intermediate", cert_make("x sha1", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA1"));
+    cert_next_eku("codeSigning");
+    EXTRA("an intermediate for code signing", cert_make("x signing", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    SHAPE(.key_usage = "critical,digitalSignature");
+    EXTRA("a CA without keyCertSign", cert_make("x no sign", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    if (env_takes_any_extra()) {
+        SHAPE(.unknown_critical = 1);
+        EXTRA("an unknown critical extension",
+              cert_make("x unknown", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
+    EXTRA("an expired server certificate",
+          cert_make("x old leaf", KEY_P256, root, "leaf.test", 0, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("the server's certificate again", leaf);
+    EXTRA("last year's server certificate",
+          cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
+    cert_t *private_ca = cert_make("x private", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    EXTRA("a server certificate of a private CA",
+          cert_make("x private leaf", KEY_P256, private_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    EXTRA("an old self-signed certificate",
+          cert_make("x self", KEY_P256, NULL, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
+    if (env_takes_any_extra()) {
+        EXTRA("a brainpool certificate",
+              cert_make("x brainpool", KEY_BP256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
+    cert_next_key_slot(1);
+    cert_t *other = cert_make("unneeded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    EXTRA("signed under the root's name by another CA of that name",
+          cert_make("x stray", KEY_P256, other, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+#undef EXTRA
+
+    // What is wrong with a certificate that the chain does need stays wrong, whatever else is sent, a second bad issue
+    // of it included
+    static const struct { const char *name; key_type_t key; long from, to; const char *md, *eku, *ku; uint32_t bits; }
+    bad[] = {
+        { "expired", KEY_P256, -10 * DAY, -DAY, "SHA256", NULL, NULL, VERIFY_EXPIRED },
+        { "not yet valid", KEY_P256, 10 * DAY, 20 * DAY, "SHA256", NULL, NULL, VERIFY_FUTURE },
+        { "signed with SHA-1", KEY_P256, -DAY, 2 * DAY, "SHA1", NULL, NULL, VERIFY_BAD_MD },
+        { "for code signing", KEY_P256, -DAY, 2 * DAY, "SHA256", "codeSigning", NULL, VERIFY_EXT_KEY_USAGE },
+        { "without keyCertSign", KEY_P256, -DAY, 2 * DAY, "SHA256", NULL, "critical,digitalSignature",
+          VERIFY_NOT_TRUSTED },
+        { "of RSA 1024", KEY_RSA1024, -DAY, 2 * DAY, "SHA256", NULL, NULL, VERIFY_BAD_KEY },
+    };
+    cert_t *beside = cert_make("x beside", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        if (bad[i].eku && !env_checks_ca_purpose()) {
+            continue;
+        }
+        cert_t *issue[2];
+        for (int k = 0; k < 2; k++) {
+            if (bad[i].eku) {
+                cert_next_eku(bad[i].eku);
+            }
+            if (bad[i].ku) {
+                SHAPE(.key_usage = bad[i].ku);
+            }
+            issue[k] = cert_make("bad needed", bad[i].key, root, NULL, 1, bad[i].from - k, bad[i].to, bad[i].md);
+        }
+        server_cfg_t cfg = { .inter = issue[0], .more = { beside, issue[1] } };
+        cfg.leaf = cert_make("under bad", KEY_P256, issue[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        char what[80];
+        snprintf(what, sizeof(what), "the needed intermediate %s, others sent", bad[i].name);
+        if (bad[i].ku) {
+            refused_or_failed(what, &cfg, root, bad[i].bits);
+        } else {
+            refused(what, &cfg, root, bad[i].bits);
+        }
+    }
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2667,6 +2781,7 @@ int main(void)
     GROUP(rows_sha1);
     GROUP(rows_trust);
     GROUP(rows_server_names);
+    GROUP(rows_unneeded);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
