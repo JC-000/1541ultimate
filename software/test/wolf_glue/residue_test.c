@@ -760,6 +760,22 @@ static void nothing_in(const byte *area, size_t size, int heap, const char *wher
     }
 }
 
+static void await_report(const char *path)
+{
+    for (int tries = 0; tries < 500; tries++) {
+        char text[512] = { 0 };
+        FILE *f = fopen(path, "r");
+        size_t n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+        if (f) {
+            fclose(f);
+        }
+        if (n && strstr(text, "server_random ") && text[n - 1] == '\n') {
+            return;
+        }
+        usleep(10000);
+    }
+}
+
 // Every call of a connection, and what is in the heap while it is open and after
 // it is gone. 'cut' ends the server's part after its first flight: the call makes
 // the keys and returns
@@ -802,23 +818,24 @@ static void tls12_connection(const char *suite, const char *group, int bits, int
         CHECK(!strcmp(wolfSSL_get_cipher_name(connection), suite), "suite %s", wolfSSL_get_cipher_name(connection));
     }
     copy_live();
+    if (cut) {
+        // The server's last flight goes to a socket that must still be open
+        await_report(report_path);
+    }
     hang_up(child);
     recording = 0;
     CHECK(premaster_size && !lost, "premaster %d, %d blocks lost", premaster_size, lost);
-    // A connection that was cut off has a server that may not get to the end of
-    // its handshake, and so says nothing
-    if (!cut) {
-        secrets_of_12(report_path, bits, sha384, chacha);
-        for (int i = 0; i < CALLS; i++) {
-            snprintf(where, sizeof(where), "on the stack after %s", call_names[i]);
-            nothing_in(stacks[i], sizeof(stacks[i]), 0, where, suite);
-        }
-    } else {
-        secret_count = 0;
-        add_hmac_key("premaster secret", premaster, premaster_size, sha384);
-        nothing_in(stacks[0], sizeof(stacks[0]), 0, "on the stack after a cut off handshake", suite);
+    // Also when cut off: the client's Finished has gone out, so the server gets
+    // to the end of its handshake and reports
+    secrets_of_12(report_path, bits, sha384, chacha);
+    for (int i = 0; i < (cut ? 1 : CALLS); i++) {
+        snprintf(where, sizeof(where), "on the stack after %s", cut ? "a cut off handshake" : call_names[i]);
+        nothing_in(stacks[i], sizeof(stacks[i]), 0, where, suite);
     }
-    nothing_in(live, live_used, 1, "in the heap of the open connection", suite);
+    // Before the handshake is done the library needs what it has derived
+    if (!cut) {
+        nothing_in(live, live_used, 1, "in the heap of the open connection", suite);
+    }
     nothing_in(arena, arena_used, 0, "in a block the library has given back", suite);
     wolfSSL_CTX_free(ctx);
 }
