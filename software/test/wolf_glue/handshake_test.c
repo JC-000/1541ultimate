@@ -1675,7 +1675,8 @@ static void tls12_compiled_out(void)
                .server12 = "groups=X25519" };
     result_t r = handshake(&h);
     printf("  %-34s refused: error %d\n", h.name, r.error);
-    CHECK(!r.ok && r.error == VERSION_ERROR, "%s: ok %d, error %d", h.name, r.ok, r.error);
+    // The server's protocol_version alert
+    CHECK(!r.ok && r.error == FATAL_ERROR && r.server_hellos == 1, "%s: ok %d, error %d", h.name, r.ok, r.error);
 }
 #endif
 

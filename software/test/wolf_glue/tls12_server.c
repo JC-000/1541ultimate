@@ -14,7 +14,8 @@
  *
  * Answers "ping" with "pong", then sends back what else comes until the client
  * closes. When file descriptor 3 is open, writes there what the server saw:
- * "master <hex>" after the handshake, "alert <level> <description>" for every
+ * "master <hex>", "client_random <hex>" and "server_random <hex>" after the
+ * handshake, "alert <level> <description>" for every
  * alert received, "hellos <n>" (ClientHellos received) at the end.
  */
 #include <openssl/err.h>
@@ -40,6 +41,15 @@ static void message(int write_p, int version, int content_type, const void *buff
     } else if (content_type == SSL3_RT_ALERT && size == 2) {
         dprintf(3, "alert %d %d\n", p[0], p[1]);
     }
+}
+
+static void report(const char *name, const unsigned char *value, size_t size)
+{
+    dprintf(3, "%s ", name);
+    for (size_t i = 0; i < size; i++) {
+        dprintf(3, "%02x", value[i]);
+    }
+    dprintf(3, "\n");
 }
 
 int main(int argc, char **argv)
@@ -98,11 +108,10 @@ int main(int argc, char **argv)
     if (SSL_accept(ssl) == 1) {
         unsigned char master[48];
         size_t size = SSL_SESSION_get_master_key(SSL_get_session(ssl), master, sizeof(master));
-        dprintf(3, "master ");
-        for (size_t i = 0; i < size; i++) {
-            dprintf(3, "%02x", master[i]);
-        }
-        dprintf(3, "\n");
+        report("master", master, size);
+        unsigned char random[SSL3_RANDOM_SIZE];
+        report("client_random", random, SSL_get_client_random(ssl, random, sizeof(random)));
+        report("server_random", random, SSL_get_server_random(ssl, random, sizeof(random)));
 
         if (SSL_read(ssl, request, sizeof(request) - 1) == 4 && !strcmp(request, "ping") &&
             (!reneg || (SSL_renegotiate(ssl) == 1 && SSL_do_handshake(ssl) == 1)) &&
