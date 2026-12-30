@@ -478,8 +478,16 @@ static int repack(server_t *s, uint8_t *data, int n, int max)
     }
     MUST(total);
     seq = 0;
-    for (int at = 0; at < total; at += s->repack) {
+    for (int at = 0, take; at < total; at += take) {
         int len = (total - at < s->repack) ? total - at : s->repack;
+        // Not inside the 4 bytes of a message header: neither library takes every such split, and where the lengths of
+        // the certificates put one would then decide the row
+        for (int m = 0; m + 4 <= total; m += 4 + ((messages[m + 1] << 16) | (messages[m + 2] << 8) | messages[m + 3])) {
+            if (at + len > m && at + len < m + 4) {
+                len = (m > at) ? m - at : m + 4 - at;
+            }
+        }
+        take = len;
         MUST(out + len + 64 <= max);
         data[out] = (uint8_t)type;
         data[out + 1] = 3;
