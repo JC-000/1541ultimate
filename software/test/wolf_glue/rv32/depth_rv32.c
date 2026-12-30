@@ -15,13 +15,16 @@
 #include <string.h>
 #include <time.h>
 #include "wolf_ecc_cb.h"
+#include "roots_wolf.h"
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include "field_engine_model.h"
 #include "trng.h"
 
 #define PAINT (32 * 1024)
 #define MARGIN_MIN 512
+#define MARGIN_MIN_BUNDLE 1024 // the chain check, which calls further down than the others
 #define FLAG_KEY_UPDATE 1
+#define FLAG_BUNDLE 2 // the anchor is a table of one root, picked when the certificates are there
 // Nothing of a connection is shallower than this: a smaller figure is no measure
 #define DEPTH_LEAST 2000
 
@@ -169,6 +172,31 @@ static void say(const char *what, int (*call)(void), int want, int *ok)
     }
 }
 
+// The anchor as a root table (root_table.h) of one, and what a connection looks it up with
+static root_entry_t entry;
+static root_table_t table = { 0, &entry, 1 };
+static roots_wolf_t picked = { .table = &table };
+static wolf_ecc_anchors_t anchors = { .choose = roots_wolf_choose, .arg = &picked, .name_checked = 1 };
+static wolf_ecc_budget_t budget;
+
+// A self-signed root: its subject is the second Name in it that reads as its issuer
+static int table_of(const unsigned char *root, int size)
+{
+    size_t length = 0;
+    const uint8_t *issuer = roots_wolf_issuer(root, (size_t)size, &length);
+
+    for (const uint8_t *p = issuer ? issuer + length : NULL; p && p + length <= root + size; p++) {
+        if (!memcmp(p, issuer, length)) {
+            table.der = root;
+            entry.der_len = (uint16_t)size;
+            entry.subject = (uint16_t)(p - root);
+            entry.subject_len = (uint16_t)length;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int main(void)
 {
     static unsigned char root[4096];
@@ -196,7 +224,7 @@ int main(void)
     if (!ctx || wolf_ecc_ctx_configure(ctx) != 0) {
         return stop("context", 0);
     }
-    code = wolf_ecc_load_root(ctx, root, size);
+    code = (flags & FLAG_BUNDLE) ? table_of(root, size) : wolf_ecc_load_root(ctx, root, size);
     if (code != 0) {
         return stop("trust anchor", code);
     }
@@ -207,6 +235,12 @@ int main(void)
     if (!ssl || wolfSSL_check_domain_name(ssl, "localhost") != WOLFSSL_SUCCESS ||
         wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, "localhost", 9) != WOLFSSL_SUCCESS) {
         return stop("connection", wolf_ecc_stats()->error);
+    }
+    if (flags & FLAG_BUNDLE) {
+        wolf_ecc_set_budget(&budget);
+        if (wolf_ecc_connection_anchors(ctx, ssl, &anchors) != 0) {
+            return stop("anchors", 0);
+        }
     }
     say("wolf_ecc_connect", call_connect, WOLFSSL_SUCCESS, &ok);
     say("wolf_ecc_write", call_write, 4, &ok);
@@ -226,9 +260,10 @@ int main(void)
     }
 
     int margin = WOLF_ECC_SCRUB_BYTES - deepest;
-    ok &= deepest >= DEPTH_LEAST && margin >= MARGIN_MIN;
+    int least = (flags & FLAG_BUNDLE) ? MARGIN_MIN_BUNDLE : MARGIN_MIN;
+    ok &= deepest >= DEPTH_LEAST && margin >= least;
     snprintf(line, sizeof(line), "  %s: deepest %d, scrub %d, margin %d (least %d): %s\n",
-             wolfSSL_get_version(ssl), deepest, WOLF_ECC_SCRUB_BYTES, margin, MARGIN_MIN, ok ? "ok" : "FAILED");
+             wolfSSL_get_version(ssl), deepest, WOLF_ECC_SCRUB_BYTES, margin, least, ok ? "ok" : "FAILED");
     frame('L', line, (int)strlen(line));
     return ok ? 0 : 1;
 }

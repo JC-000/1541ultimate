@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-KEY_UPDATE, REFUSED = 1, 0x100
+KEY_UPDATE, BUNDLE, REFUSED = 1, 2, 0x100
 TIMEOUT = 120
 
 # name, trust anchor, chain and key, flags, server: 1.3 group and suites, or the options of tls12_server
@@ -29,6 +29,13 @@ CASES = [
     ("1.2 bad cross certificate", "xnew-root", ("x-badcross", "x-leaf"), 0, ["groups=X25519"]),
     ("1.2 four HelloRequests", "p256-root", "p256", 0, ["reneg=4"]),
     ("1.2 five HelloRequests", "p256-root", "p256", REFUSED, ["reneg=5"]),
+    # The chain check of the client: the list cut to the path, roots picked from a
+    # table, the path lengths under a renewed key
+    ("1.3 BUNDLE, P-256 chain", "p256-root", "p256", BUNDLE, ("any",)),
+    ("1.3 BUNDLE, RSA-4096 chain", "rsa4096-root", "rsa4096", BUNDLE, ("any",)),
+    ("1.3 BUNDLE, a renewed key", "renew-root", "renew", BUNDLE, ("any",)),
+    ("1.2 BUNDLE, a renewed key", "renew-root", "renew", BUNDLE, ["groups=X25519"]),
+    ("1.2 BUNDLE, cross certificate", "xnew-root", ("x-badcross", "x-leaf"), BUNDLE, ["groups=X25519"]),
 ]
 
 

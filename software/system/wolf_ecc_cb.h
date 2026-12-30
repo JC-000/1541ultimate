@@ -40,8 +40,9 @@ extern "C" {
 
 // What wolf_ecc_scrub_stack() clears below its caller. It has to reach further
 // down than any connection call goes: the deepest one measured on rv32 (-Os) is
-// wolf_ecc_read() with a HelloRequest, 4,024 bytes. 'make rv32depth' measures it
-// again and fails when less than 512 bytes are left
+// wolf_ecc_read() with a KeyUpdate, 4,200 bytes; wolf_ecc_connect() with the roots
+// of a table goes 3,864. 'make rv32depth' measures it again and fails when less
+// than 512 bytes are left, 1,024 for the handshake with a table
 #ifndef WOLF_ECC_SCRUB_BYTES
 #define WOLF_ECC_SCRUB_BYTES 5120
 #endif

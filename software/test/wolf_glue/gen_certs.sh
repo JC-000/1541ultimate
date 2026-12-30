@@ -127,6 +127,17 @@ for k in rsa2048e3 rsa3072 rsa4096; do
     chain $k $k $k $k sha256
 done
 
+# A CA that renewed its key: the new key under the root's own name, signed with
+# the old one (for the depth of the chain check, rv32/depth.py)
+root renew-root p256 sha256
+key p256 renew-new.key
+$O req -new -key renew-new.key -subj "/CN=renew-root" -out renew-new.csr
+$O x509 -req -in renew-new.csr -CA renew-root.pem -CAkey renew-root.key -sha256 -days 3650 \
+    -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out renew-new.pem 2>/dev/null
+issue renew-int p256 sha256 renew-new ca.ext renew-int
+issue renew-leaf p256 sha256 renew-int leaf.ext localhost
+cat renew-leaf.pem renew-int.pem renew-new.pem > renew-chain.pem
+
 # A new root that the old root has cross signed, the way a CA brings in a root.
 # x-chain: leaf, intermediate, cross certificate; x-rev: the last two exchanged
 root xold-root p256 sha256
