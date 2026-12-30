@@ -1,0 +1,2 @@
+fixture.c at_column_zero 2
+fixture.c in_a_function 2

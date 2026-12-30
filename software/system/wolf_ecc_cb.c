@@ -1,0 +1,655 @@
+/*
+ * wolf_ecc_cb.c
+ *
+ * See wolf_ecc_cb.h.
+ */
+#include <string.h>
+#define WOLF_ECC_ALLOW_DIRECT_CALLS // the wrappers are here
+#include "wolf_ecc_cb.h"
+#include <wolfssl/wolfcrypt/error-crypt.h>
+#include <wolfssl/wolfcrypt/ecc.h>
+#include <wolfssl/wolfcrypt/curve25519.h>
+#include <wolfssl/wolfcrypt/asn.h>
+#include <wolfssl/error-ssl.h>
+#include <wolfssl/internal.h> // GetCA(), private to the library
+#include "ecc_engine.h"
+#include "x25519_fe.h"
+#include "wolf_gcm.h"
+#ifndef NO_RSA
+#include <wolfssl/wolfcrypt/rsa.h>
+#endif
+
+#if !defined(WOLF_CRYPTO_CB_ONLY_ECC) || !defined(WOLF_CRYPTO_CB_ONLY_CURVE25519)
+#error "with software ECC a failure of this device would be hidden by a fallback"
+#endif
+
+static field_engine_t engine;
+static wolf_ecc_stats_t stats;
+static int registering;   // wolf_ecc_register() has been called
+static int engine_there;  // its argument
+
+// An operation this device took and did not complete. The first one is kept
+static int failed(int ret)
+{
+    stats.failed++;
+    if (!stats.error) {
+        stats.error = ret;
+    }
+    return ret;
+}
+
+// CRYPTOCB_UNAVAILABLE is only for what this device does not implement. An engine
+// that is missing or disabled is a failure like any other.
+static int result_of(ecc_fe_result_t r)
+{
+    switch (r) {
+    case ECC_FE_OK:              return 0;
+    case ECC_FE_BAD_PUBLIC_KEY:  return ECC_BAD_ARG_E;
+    case ECC_FE_BAD_PRIVATE_KEY: return ECC_PRIV_KEY_E;
+    default:                     return WC_HW_E;
+    }
+}
+
+static const ecc_fe_curve_t *curve_of_id(int id, int *index)
+{
+    if (id == ECC_SECP256R1) {
+        *index = WOLF_ECC_P256;
+        return &ecc_fe_p256;
+    }
+    if (id == ECC_SECP384R1) {
+        *index = WOLF_ECC_P384;
+        return &ecc_fe_p384;
+    }
+    return NULL;
+}
+
+static const ecc_fe_curve_t *curve_of_key(const ecc_key *key, int *index)
+{
+    return (key && key->dp) ? curve_of_id(key->dp->id, index) : NULL;
+}
+
+// The working memory of one operation, about 5 KB, from the heap
+static ecc_fe_t *context_new(const ecc_fe_curve_t *curve)
+{
+    ecc_fe_t *ecc = (ecc_fe_t *)XMALLOC(sizeof(ecc_fe_t), NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (ecc) {
+        ecc_fe_init(ecc, &engine, curve);
+    }
+    return ecc;
+}
+
+static void context_free(ecc_fe_t *ecc)
+{
+    XFREE(ecc, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+}
+
+// X || Y, curve->bytes each
+static int export_public(ecc_key *key, byte *out, word32 n)
+{
+    word32 xl = n, yl = n;
+    int ret = wc_ecc_export_public_raw(key, out, &xl, out + n, &yl);
+    if (ret == 0 && (xl != n || yl != n)) {
+        ret = ECC_BAD_ARG_E;
+    }
+    return ret;
+}
+
+static int ec_keygen(WC_RNG *rng, ecc_key *key, int size, int curve_id)
+{
+    byte d[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc;
+    ecc_fe_result_t r = ECC_FE_BAD_PRIVATE_KEY;
+    int index, ret = 0;
+
+    if (curve_id <= 0) {
+        curve_id = (size == 48) ? ECC_SECP384R1 : (size == 32) ? ECC_SECP256R1 : 0;
+    }
+    curve = curve_of_id(curve_id, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    ecc = context_new(curve);
+    if (!ecc) {
+        return failed(MEMORY_E);
+    }
+    // A scalar outside 1 .. n-1 is drawn again
+    for (int tries = 0; tries < 8 && r == ECC_FE_BAD_PRIVATE_KEY && ret == 0; tries++) {
+        ret = wc_RNG_GenerateBlock(rng, d, curve->bytes);
+        if (ret == 0) {
+            r = ecc_fe_public_key(ecc, d, q);
+        }
+    }
+    if (ret == 0) {
+        ret = result_of(r);
+    }
+    if (ret == 0) {
+        ret = wc_ecc_import_unsigned(key, q, q + curve->bytes, d, curve_id);
+    }
+    wc_ForceZero(d, sizeof(d));
+    context_free(ecc);
+    if (ret == 0) {
+        stats.ec_keygen[index]++;
+    } else {
+        failed(ret);
+    }
+    return ret;
+}
+
+static int ec_ecdh(ecc_key *private_key, ecc_key *public_key, byte *out, word32 *outlen)
+{
+    byte d[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc;
+    word32 n, length;
+    int index, peer_index, ret = 0;
+
+    curve = curve_of_key(private_key, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    n = curve->bytes;
+    if (curve_of_key(public_key, &peer_index) != curve) {
+        ret = ECC_BAD_ARG_E;
+    } else if (!out || !outlen || *outlen < n) {
+        ret = BUFFER_E;
+    }
+    ecc = (ret == 0) ? context_new(curve) : NULL;
+    if (ret == 0 && !ecc) {
+        ret = MEMORY_E;
+    }
+    if (ret == 0) {
+        length = n;
+        ret = wc_ecc_export_private_only(private_key, d, &length);
+        if (ret == 0 && length != n) {
+            ret = ECC_PRIV_KEY_E;
+        }
+    }
+    if (ret == 0) {
+        ret = export_public(public_key, q, n);
+    }
+    if (ret == 0) {
+        ret = result_of(ecc_fe_ecdh(ecc, d, q, out));
+    }
+    wc_ForceZero(d, sizeof(d));
+    context_free(ecc);
+    if (ret == 0) {
+        *outlen = n;
+        stats.ecdh[index]++;
+    } else {
+        failed(ret);
+    }
+    return ret;
+}
+
+// r and s of a signature that is DER, and only then. The decoder that
+// wc_ecc_sig_to_rs() ends in takes bytes after the SEQUENCE and negative
+// INTEGERs; the strict one the software code uses (DecodeECC_DSA_Sig_Ex) is
+// private to the library. DER has one encoding for a pair of numbers, so what was
+// decoded is encoded again and has to give the signature back, byte for byte.
+static int decode_signature(const byte *sig, word32 siglen, byte *r, word32 *rl, byte *s, word32 *sl)
+{
+    byte again[ECC_MAX_SIG_SIZE];
+    word32 length = sizeof(again);
+    int ret = wc_ecc_sig_to_rs(sig, siglen, r, rl, s, sl);
+
+    if (ret == 0) {
+        ret = wc_ecc_rs_raw_to_sig(r, *rl, s, *sl, again, &length);
+    }
+    if (ret != 0 || length != siglen || XMEMCMP(again, sig, siglen) != 0) {
+        return ASN_ECC_KEY_E;
+    }
+    return 0;
+}
+
+// A DER integer as n bytes, big endian
+static void pad_left(byte *out, word32 n, const byte *number, word32 length)
+{
+    XMEMSET(out, 0, n - length);
+    XMEMCPY(out + n - length, number, length);
+}
+
+// *res is 1 only after the engine code has accepted the signature
+static int ec_verify(const byte *sig, word32 siglen, const byte *hash, word32 hashlen,
+                     int *res, ecc_key *key)
+{
+    byte r[ECC_FE_MAX_BYTES], s[ECC_FE_MAX_BYTES], q[2 * ECC_FE_MAX_BYTES];
+    byte rd[ECC_FE_MAX_BYTES + 1], sd[ECC_FE_MAX_BYTES + 1];
+    word32 rl = sizeof(rd), sl = sizeof(sd), n;
+    const ecc_fe_curve_t *curve;
+    ecc_fe_t *ecc = NULL;
+    ecc_fe_result_t v = ECC_FE_BAD_SIGNATURE;
+    int index, ret;
+
+    *res = 0;
+    curve = curve_of_key(key, &index);
+    if (!curve) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    n = curve->bytes;
+    ret = decode_signature(sig, siglen, rd, &rl, sd, &sl);
+    if (ret == 0) {
+        ret = export_public(key, q, n);
+    }
+    // r or s longer than the group order: the signature is wrong
+    if (ret == 0 && rl <= n && sl <= n) {
+        pad_left(r, n, rd, rl);
+        pad_left(s, n, sd, sl);
+        ecc = context_new(curve);
+        if (!ecc) {
+            ret = MEMORY_E;
+        } else {
+            v = ecc_fe_ecdsa_verify(ecc, q, hash, hashlen, r, s);
+            if (v != ECC_FE_BAD_SIGNATURE) {
+                ret = result_of(v);
+            }
+        }
+    }
+    context_free(ecc);
+    if (ret != 0) {
+        return failed(ret);
+    }
+    if (v == ECC_FE_OK) {
+        *res = 1;
+    }
+    stats.verify[index]++;
+    return 0;
+}
+
+// The drawn bytes are clamped (RFC 7748 section 5) twice, both times not here:
+// x25519_fe for the arithmetic, and the import below for what is stored
+static int x_keygen(WC_RNG *rng, curve25519_key *key, int size)
+{
+    byte k[X25519_FE_BYTES], u[X25519_FE_BYTES];
+    x25519_fe_t x25519;
+    int ret;
+
+    if (size != X25519_FE_BYTES) {
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    x25519_fe_init(&x25519, &engine);
+    ret = wc_RNG_GenerateBlock(rng, k, sizeof(k));
+    if (ret == 0) {
+        ret = result_of(x25519_fe_public_key(&x25519, k, u));
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_import_private_raw_ex(k, sizeof(k), u, sizeof(u), key, EC25519_LITTLE_ENDIAN);
+    }
+    wc_ForceZero(k, sizeof(k));
+    if (ret == 0) {
+        stats.x25519_keygen++;
+    } else {
+        failed(ret);
+    }
+    return ret;
+}
+
+static int x_shared(curve25519_key *private_key, curve25519_key *public_key, byte *out, word32 *outlen,
+                    int endian)
+{
+    byte k[X25519_FE_BYTES], u[X25519_FE_BYTES], shared[X25519_FE_BYTES];
+    word32 kl = sizeof(k), ul = sizeof(u);
+    x25519_fe_t x25519;
+    int ret = 0;
+
+    x25519_fe_init(&x25519, &engine);
+    if (!out || !outlen || *outlen < X25519_FE_BYTES) {
+        ret = BUFFER_E;
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_export_private_raw_ex(private_key, k, &kl, EC25519_LITTLE_ENDIAN);
+    }
+    if (ret == 0) {
+        ret = wc_curve25519_export_public_ex(public_key, u, &ul, EC25519_LITTLE_ENDIAN);
+    }
+    if (ret == 0) {
+        ret = result_of(x25519_fe_shared_secret(&x25519, k, u, shared)); // refuses all zero
+    }
+    if (ret == 0) {
+        for (int i = 0; i < X25519_FE_BYTES; i++) {
+            out[i] = shared[(endian == EC25519_BIG_ENDIAN) ? X25519_FE_BYTES - 1 - i : i];
+        }
+        *outlen = X25519_FE_BYTES;
+    }
+    wc_ForceZero(k, sizeof(k));
+    wc_ForceZero(shared, sizeof(shared));
+    if (ret == 0) {
+        stats.x25519_shared++;
+    } else {
+        failed(ret);
+    }
+    return ret;
+}
+
+#ifndef NO_RSA
+// The rule of wolf_ecc_cb.h. The library's own minimum is on the DER length of a
+// CA key, which a long exponent fills up, and it does not bound the exponent
+static int rsa_key_allowed(RsaKey *key)
+{
+    int e = mp_count_bits(&key->e);
+
+    return mp_count_bits(&key->n) >= WOLFSSL_MIN_RSA_BITS && e >= 2 && e <= 32 && mp_isodd(&key->e);
+}
+#endif
+
+int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    (void)devId;
+    (void)ctx;
+    // AES-GCM of a connection: in software, in batches (wolf_gcm.h)
+    if (info->algo_type == WC_ALGO_TYPE_CIPHER && info->cipher.type == WC_CIPHER_AES_GCM) {
+        int ret = wolf_gcm_cipher(info);
+        if (ret == 0 || ret == AES_GCM_AUTH_E) {
+            stats.aes_gcm++;
+        } else if (ret != CRYPTOCB_UNAVAILABLE) {
+            failed(ret);
+        }
+        return ret;
+    }
+    if (info->algo_type != WC_ALGO_TYPE_PK) {
+        return CRYPTOCB_UNAVAILABLE; // hashes, other ciphers and the RNG stay in software
+    }
+    switch (info->pk.type) {
+    case WC_PK_TYPE_EC_KEYGEN:
+        return ec_keygen(info->pk.eckg.rng, info->pk.eckg.key, info->pk.eckg.size, info->pk.eckg.curveId);
+    case WC_PK_TYPE_ECDH:
+        return ec_ecdh(info->pk.ecdh.private_key, info->pk.ecdh.public_key, info->pk.ecdh.out,
+                       info->pk.ecdh.outlen);
+    case WC_PK_TYPE_ECDSA_VERIFY:
+        return ec_verify(info->pk.eccverify.sig, info->pk.eccverify.siglen, info->pk.eccverify.hash,
+                         info->pk.eccverify.hashlen, info->pk.eccverify.res, info->pk.eccverify.key);
+    case WC_PK_TYPE_CURVE25519_KEYGEN:
+        return x_keygen(info->pk.curve25519kg.rng, info->pk.curve25519kg.key, info->pk.curve25519kg.size);
+    case WC_PK_TYPE_CURVE25519:
+        return x_shared(info->pk.curve25519.private_key, info->pk.curve25519.public_key,
+                        info->pk.curve25519.out, info->pk.curve25519.outlen, info->pk.curve25519.endian);
+#ifndef NO_RSA
+    case WC_PK_TYPE_RSA:
+        // Every RSA operation of the library comes by here before the software
+        // does it. A key that is not allowed gets no further
+        if (!rsa_key_allowed(info->pk.rsa.key)) {
+            return failed(RSA_KEY_SIZE_E);
+        }
+        return CRYPTOCB_UNAVAILABLE;
+#endif
+    default:
+        return CRYPTOCB_UNAVAILABLE; // ML-KEM, ML-DSA: software
+    }
+}
+
+#ifdef WOLF_CRYPTO_CB_FIND
+// Some calls in the library carry no device id. Public key operations among them
+// are sent here too.
+static int find_device(int devId, int algoType)
+{
+    if (devId == INVALID_DEVID && algoType == WC_ALGO_TYPE_PK) {
+        stats.routed++;
+        return WOLF_ECC_DEVID;
+    }
+    return devId;
+}
+#endif
+
+int wolf_ecc_register(int available)
+{
+    ecc_fe_t *work = (ecc_fe_t *)XMALLOC(sizeof(ecc_fe_t), NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    ecc_fe_result_t r;
+
+    registering = 1;
+    engine_there = available;
+    wolf_ecc_unregister();
+    if (!work) {
+        return MEMORY_E;
+    }
+    r = ecc_engine_enable(&engine, available, work);
+    context_free(work);
+    if (r != ECC_FE_OK) {
+        return WC_HW_E;
+    }
+    int ret = wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, wolf_ecc_cb, NULL);
+#ifdef WOLF_CRYPTO_CB_FIND
+    if (ret == 0) {
+        wc_CryptoCb_SetDeviceFindCb(find_device);
+    }
+#endif
+    return ret;
+}
+
+int wolf_ecc_recover(void)
+{
+    return registering ? wolf_ecc_register(engine_there) : BAD_STATE_E;
+}
+
+void wolf_ecc_unregister(void)
+{
+#ifdef WOLF_CRYPTO_CB_FIND
+    wc_CryptoCb_SetDeviceFindCb(NULL);
+#endif
+    wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
+}
+
+// The fields of a DER certificate, checked against nothing. NULL if it is none
+static DecodedCert *certificate_new(const byte *der, word32 size)
+{
+    DecodedCert *cert = (DecodedCert *)XMALLOC(sizeof(DecodedCert), NULL, DYNAMIC_TYPE_DCERT);
+
+    if (cert) {
+        wc_InitDecodedCert(cert, der, size, NULL);
+        if (wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL) != 0) {
+            wc_FreeDecodedCert(cert);
+            XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
+            cert = NULL;
+        }
+    }
+    return cert;
+}
+
+static void certificate_free(DecodedCert *cert)
+{
+    wc_FreeDecodedCert(cert);
+    XFREE(cert, NULL, DYNAMIC_TYPE_DCERT);
+}
+
+// 0 when the key of the certificate is not RSA or is an allowed RSA key
+static int check_rsa_key_of(const DecodedCert *cert)
+{
+    int ret = 0;
+#ifndef NO_RSA
+    if (cert->keyOID == RSAk || cert->keyOID == RSAPSSk) {
+        RsaKey *key = (RsaKey *)XMALLOC(sizeof(RsaKey), NULL, DYNAMIC_TYPE_RSA);
+        word32 index = 0;
+
+        if (!key) {
+            return MEMORY_E;
+        }
+        ret = wc_InitRsaKey(key, NULL);
+        if (ret == 0) {
+            ret = wc_RsaPublicKeyDecode(cert->publicKey, &index, key, cert->pubKeySize);
+            if (ret == 0 && !rsa_key_allowed(key)) {
+                ret = RSA_KEY_SIZE_E;
+            }
+            wc_FreeRsaKey(key);
+        }
+        XFREE(key, NULL, DYNAMIC_TYPE_RSA);
+    }
+#else
+    (void)cert;
+#endif
+    return ret;
+}
+
+int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size)
+{
+    DecodedCert *cert = certificate_new(der, (word32)size);
+    int ret;
+
+    if (!cert) {
+        return ASN_PARSE_E;
+    }
+    ret = check_rsa_key_of(cert);
+    certificate_free(cert);
+    // A key that a server has sent is in the table already, and the library then
+    // adds nothing for it and reports success. It would be gone with that entry
+    if (ret == 0) {
+        ret = wolfSSL_CTX_UnloadIntermediateCerts(ctx);
+        if (ret == WOLFSSL_SUCCESS) {
+            ret = 0;
+        }
+    }
+    if (ret == 0) {
+        ret = wolfSSL_CTX_load_verify_buffer(ctx, der, size, WOLFSSL_FILETYPE_ASN1);
+        if (ret == WOLFSSL_SUCCESS) {
+            ret = 0;
+        } else if (ret >= 0) {
+            ret = WOLFSSL_FATAL_ERROR;
+        }
+    }
+    return ret;
+}
+
+// Whether the context trusts a CA with the name and the key of this certificate
+static int trusted_anyway(WOLFSSL_CERT_MANAGER *cm, const WOLFSSL_BUFFER_INFO *der)
+{
+    DecodedCert *cert = certificate_new(der->buffer, der->length);
+    Signer *ca;
+    int same;
+
+    if (!cert) {
+        return 0;
+    }
+    ca = GetCA(cm, cert->extSubjKeyId); // by subject key id
+    same = ca && ca->pubKeySize == cert->pubKeySize &&
+           XMEMCMP(ca->publicKey, cert->publicKey, cert->pubKeySize) == 0 &&
+           XMEMCMP(ca->subjectNameHash, cert->subjectHash, sizeof(ca->subjectNameHash)) == 0;
+    certificate_free(cert);
+    return same;
+}
+
+// Called by the library for a certificate it is about to refuse. The one that is
+// passed over: a CA certificate of the server's chain, expired or badly signed,
+// whose name and key are trusted without it, as with the cross certificate of a
+// root that is itself loaded. It vouches for nothing that is not vouched for
+// already. The certificate of the server (depth 0) is never passed over.
+static int chain_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
+{
+    int depth = store->error_depth;
+
+    if (preverify) {
+        return 1;
+    }
+    return depth > 0 && depth < store->totalCerts &&
+           (store->error == ASN_AFTER_DATE_E || store->error == ASN_BEFORE_DATE_E ||
+            store->error == ASN_SIG_CONFIRM_E) &&
+           trusted_anyway((WOLFSSL_CERT_MANAGER *)store->userCtx, &store->certs[depth]);
+}
+
+int wolf_ecc_ctx_configure(WOLFSSL_CTX *ctx)
+{
+    static const int groups[] = {
+#ifndef WOLF_GLUE_NO_PQ
+        WOLFSSL_X25519MLKEM768,
+#endif
+        WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1
+    };
+    int list[sizeof(groups) / sizeof(groups[0])];
+
+    memcpy(list, groups, sizeof(groups));
+    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, chain_verify);
+    wolfSSL_CTX_SetCertCbCtx(ctx, wolfSSL_CTX_GetCertManager(ctx));
+    if (wolfSSL_CTX_SetDevId(ctx, WOLF_ECC_DEVID) != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_cipher_list(ctx, "TLS13-CHACHA20-POLY1305-SHA256:TLS13-AES128-GCM-SHA256:"
+                                         "TLS13-AES256-GCM-SHA384") != WOLFSSL_SUCCESS ||
+        wolfSSL_CTX_set_groups(ctx, list, (int)(sizeof(list) / sizeof(list[0]))) != WOLFSSL_SUCCESS) {
+        return BAD_FUNC_ARG;
+    }
+    return 0;
+}
+
+// The key shares of the first ClientHello, in this order. The library would send
+// one, for the first group of the list; a server that has X25519 and not the
+// hybrid then asks again. The keys are made here, on the device, and the one the
+// server does not take is wiped and freed by the library at the end of the
+// handshake, or with the object
+static int offer_key_shares(WOLFSSL *ssl)
+{
+    static const word16 shares[] = {
+#ifndef WOLF_GLUE_NO_PQ
+        WOLFSSL_X25519MLKEM768,
+#endif
+        WOLFSSL_ECC_X25519
+    };
+
+    for (unsigned i = 0; i < sizeof(shares) / sizeof(shares[0]); i++) {
+        int ret = wolfSSL_UseKeyShare(ssl, shares[i]);
+        if (ret != WOLFSSL_SUCCESS) {
+            return ret;
+        }
+    }
+    return 0;
+}
+
+// The library keeps every intermediate it has verified in the context, without its
+// dates, and then takes it from there
+int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
+{
+    int ret = wolfSSL_CTX_UnloadIntermediateCerts(ctx);
+
+    *ssl = NULL;
+    if (ret != WOLFSSL_SUCCESS) {
+        return ret;
+    }
+    *ssl = wolfSSL_new(ctx);
+    if (!*ssl) {
+        return MEMORY_E;
+    }
+    ret = offer_key_shares(*ssl);
+    if (ret != 0) {
+        wolfSSL_free(*ssl);
+        *ssl = NULL;
+    }
+    // Key generation outside the connect wrapper: cleared like its stack
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+// Cleared below the caller of a connection call. The AES key setup ends about
+// 2 KB down (rv32 -Os frames); the deepest path of wolfSSL_connect() about
+// 3.8 KB, so the peak of a wrapped call is this scrub itself
+#define SCRUB_BYTES 4096
+
+__attribute__((noinline)) void wolf_ecc_scrub_stack(void)
+{
+    byte below[SCRUB_BYTES];
+    wc_ForceZero(below, sizeof(below));
+}
+
+int wolf_ecc_connect(WOLFSSL *ssl)
+{
+    int ret = wolfSSL_connect(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
+{
+    int ret = wolfSSL_read(ssl, data, size);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
+{
+    int ret = wolfSSL_write(ssl, data, size);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+const wolf_ecc_stats_t *wolf_ecc_stats(void)
+{
+    return &stats;
+}
+
+void wolf_ecc_stats_clear(void)
+{
+    memset(&stats, 0, sizeof(stats));
+}
