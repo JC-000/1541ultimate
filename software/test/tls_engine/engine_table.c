@@ -3134,6 +3134,7 @@ static void rows_root_path_length(void)
 
 // The extended key usage of a CA certificate: one without server authentication (and not "any") does not issue a TLS
 // server's certificate, at whatever height. The same for the server's own
+static void exact(const char *what, const server_cfg_t *cfg, const cert_t *ca, uint32_t flags);
 static void rows_ca_purpose(void)
 {
     static const struct { const char *name, *eku; int ok; } use[] = {
@@ -3158,7 +3159,7 @@ static void rows_ca_purpose(void)
         roots(root256, NULL, NULL);
         snprintf(what, sizeof(what), "an intermediate with %s", use[i].name);
         if (bits) {
-            refused(what, &cfg, root256, bits);
+            exact(what, &cfg, root256, bits);
             bundle(what, &cfg, bits);
         } else {
             connects(what, &cfg, root256);
@@ -3170,7 +3171,7 @@ static void rows_ca_purpose(void)
         cfg.more[0] = inter;
         snprintf(what, sizeof(what), "an intermediate two up with %s", use[i].name);
         if (bits) {
-            refused(what, &cfg, root256, bits);
+            exact(what, &cfg, root256, bits);
         } else {
             connects(what, &cfg, root256);
         }
@@ -3182,11 +3183,17 @@ static void rows_ca_purpose(void)
         cfg.leaf = cert_make("purpose own", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
         snprintf(what, sizeof(what), "a server certificate with %s", use[i].name);
         if (bits) {
-            refused(what, &cfg, root256, bits);
+            exact(what, &cfg, root256, bits);
         } else {
             connects(what, &cfg, root256);
         }
     }
+    // Under a CA that is not the trusted one: what each engine says of the purpose besides
+    cert_next_eku("clientAuth");
+    cert_t *stray = cert_make("stray inter", KEY_P256, other_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t lone = { .inter = stray };
+    lone.leaf = cert_make("stray leaf", KEY_P256, stray, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    exact("an intermediate for client authentication under another root", &lone, root256, VERIFY_NOT_TRUSTED);
     // A trust anchor is not asked; a CA's certificate of its own name (a renewed key) below it is
     server_cfg_t cfg = { 0 };
     cert_next_eku("codeSigning");
@@ -3200,7 +3207,7 @@ static void rows_ca_purpose(void)
     cfg.leaf = cert_make("under renewed", KEY_P256, renewed, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cfg.inter = renewed;
     roots(root256, NULL, NULL);
-    refused("a renewed key of the root, for code signing", &cfg, root256, VERIFY_EXT_KEY_USAGE);
+    exact("a renewed key of the root, for code signing", &cfg, root256, VERIFY_EXT_KEY_USAGE);
 }
 
 // ---- name constraints ----
@@ -3473,6 +3480,39 @@ static void rows_list_work(void)
                 }
                 drop(c);
             }
+        }
+    }
+}
+
+static void rows_refused_chain_work(void)
+{
+    server_cfg_t cfg = { 0 };
+    const cert_t *issuer = other_root;
+    for (int i = 0; i < 5; i++) {
+        char cn[24];
+        snprintf(cn, sizeof(cn), "walked %d", i);
+        cert_next_key_slot(11 + i);
+        issuer = cfg.more[i] = cert_make(cn, KEY_P256, issuer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    cfg.leaf = cert_make("walked leaf", KEY_P256, issuer, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    roots(root256, NULL, NULL);
+    set_ca(root256, 7);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("list work: a refused chain of five intermediates, %s, 0x%04x",
+                trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+            set_ca(root256, 7);
+            server_cfg_t one = cfg;
+            one.version_min = one.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            env_count_parses();
+            conn_t *c = start(&one, &o, PEER_NORMAL);
+            pump(c);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(env_parses() <= LIST_WORK_MAX_PARSES, "%d certificate parses", env_parses());
         }
     }
 }
@@ -3846,6 +3886,7 @@ int main(void)
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);
+    GROUP(rows_refused_chain_work);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);
     tls_close_all();

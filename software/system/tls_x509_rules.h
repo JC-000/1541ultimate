@@ -57,9 +57,8 @@ int tls_x509_rsa_out_of_range(const unsigned char *der, size_t len);
 // the wolfSSL engine, as browsers, does not take. For a certificate the library has matched with the name
 int tls_x509_only_top_wildcard(const mbedtls_x509_crt *crt, const char *host);
 
-// Adds verify bits for what the certificate at 'depth' breaks. trusted: the library found no fault of trust with it
-// (before the engine's own handling of the bit)
-void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int depth, int trusted, uint32_t *flags);
+// Adds verify bits for what the certificate at 'depth' breaks
+void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int depth, uint32_t *flags);
 
 #ifdef __cplusplus
 }

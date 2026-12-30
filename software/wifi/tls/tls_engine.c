@@ -211,9 +211,6 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
             memset(s->stats.spki_sha256, 0, sizeof(s->stats.spki_sha256));
         }
     }
-#ifdef TLS_ENGINE_PORT
-    int trusted = !(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED); // before the cases below move the bit
-#endif
     switch (s->trust) {
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
     case TLS_TRUST_BUNDLE:
@@ -251,7 +248,7 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
     }
 #ifdef TLS_ENGINE_PORT
     if (s->trust != TLS_TRUST_PIN) {
-        tls_x509_rules(&s->rules, crt, depth, trusted, flags);
+        tls_x509_rules(&s->rules, crt, depth, flags);
         if ((depth == 0) && s->ssl.MBEDTLS_PRIVATE(hostname) &&
             tls_x509_only_top_wildcard(crt, s->ssl.MBEDTLS_PRIVATE(hostname))) {
             *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;

@@ -468,10 +468,11 @@ int u1541_x509_crt_parse_der_nocopy(mbedtls_x509_crt *chain, const unsigned char
 
 // ---- one certificate of the chain ---------------------------------------------
 
-void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int depth, int trusted, uint32_t *flags)
+void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
-    // The first one of a verification is the trust anchor, when there is one
-    int anchor = !rules->seen && trusted && (depth > 0);
+    // The first one of a verification is the trust anchor when there is one, and else the certificate the way up ends
+    // at, which is refused as not trusted: nothing more is asked of it, as on wolfSSL
+    int top = !rules->seen && (depth > 0);
 
     if (!rules->seen) {
         rules->comparisons = 0;
@@ -489,8 +490,8 @@ void tls_x509_rules(tls_x509_rules_t *rules, const mbedtls_x509_crt *crt, int de
         *flags |= MBEDTLS_X509_BADCERT_NOT_TRUSTED; // the library builds no longer chain
     }
 
-    // Every CA below the anchor has to be good for a TLS server (the server's own the library asks itself)
-    if ((depth > 0) && !anchor &&
+    // Every CA below the top has to be good for a TLS server (the server's own the library asks itself)
+    if ((depth > 0) && !top &&
         mbedtls_x509_crt_check_extended_key_usage(crt, MBEDTLS_OID_SERVER_AUTH,
                                                   MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH))) {
         *flags |= MBEDTLS_X509_BADCERT_EXT_KEY_USAGE;
