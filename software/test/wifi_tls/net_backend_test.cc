@@ -39,6 +39,7 @@ struct Fake {
     uint32_t generation;
     bool stats_busy;
     int last_slot; // of the last OPEN
+    uint32_t close_all_ms;
     bool soft;     // as a back end on this processor: the start-up is asked first
     int sum(void) const
     {
@@ -118,6 +119,7 @@ static int f_stats(uint8_t slot, uint16_t tag, wifi_tls_stats_t *stats, int *err
 template <int N> static int f_close_all(int *err, uint32_t ms)
 {
     fake[N].count[OP_CLOSE_ALL]++;
+    fake[N].close_all_ms = ms;
     return wifi_tls_close_all(err, ms);
 }
 
@@ -327,6 +329,8 @@ static void test_in_use(void)
     h = handle(open_tls());
     check(h >= 0 && fake[1].count[OP_OPEN] == 1, "empty: the next OPEN goes to fake b");
     check(fake[0].count[OP_CLOSE_ALL] == a_all + 1, "empty: fake a got one CLOSE_ALL at the change");
+    check(fake[0].close_all_ms == 500, "empty: which holds the worker for 500 ms at most (%u)",
+          (unsigned)fake[0].close_all_ms);
     check(info_byte(0xFF, 15) == FAKE_B_ID && info_byte(h, 44) == FAKE_B_ID, "empty: the id is b's");
     close_cmd(h);
 }
