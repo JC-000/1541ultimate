@@ -57,7 +57,9 @@ typedef struct {
     // What the certificate check told (cert_seen)
     int cert_error;            // of the first certificate refused, 0: none
     uint32_t cert_flags;
-    uint8_t anchor_named;      // a certificate of the server's names the anchor as its issuer
+    uint8_t anchor_named;      // the way up from the server's certificate ends at the anchor's name
+    uint8_t *top;              // with anchor_dates: a copy of the certificate that names it, its signature unchecked
+    int top_len;
     uint8_t leaf_seen;
     // The server's first handshake message, until it has been read (sh_note)
     uint8_t *sh;
@@ -149,10 +151,13 @@ static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int co
     for (int step = 0; step < count; step++) {
         const WOLFSSL_BUFFER_INFO *c = &certs[at];
         if (wolf_ecc_names_issuer(c->buffer, c->length, s->anchor, s->anchor_len)) {
-            // With the anchor left out for its dates the library has not tried the signature: a namesake's is not
-            // the anchor's
-            s->anchor_named = !s->anchor_dates ||
-                              wolf_ecc_signed_by(c->buffer, c->length, s->anchor, s->anchor_len);
+            s->anchor_named = 1;
+            // With the anchor left out for its dates the library has not tried this signature, and a namesake's is
+            // not the anchor's. Checked after the handshake call (tls_classify), not this deep in it
+            if (s->anchor_dates && (s->top = (uint8_t *)XMALLOC(c->length, NULL, DYNAMIC_TYPE_TMP_BUFFER))) {
+                memcpy(s->top, c->buffer, c->length);
+                s->top_len = (int)c->length;
+            }
             return;
         }
         int next = 0;
@@ -286,6 +291,7 @@ static void tls_free(tls_session_t *s)
     wolfSSL_free(s->ssl);       // wipes its keys and record buffers
     wolfSSL_CTX_free(s->ctx);
     XFREE(s->sh, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    XFREE(s->top, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     wc_ForceZero(s, sizeof(*s));
     XFREE(s, NULL, DYNAMIC_TYPE_TMP_BUFFER);
 }
@@ -559,6 +565,11 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         }
     } else if (s->cert_error) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        // No copy (no memory) counts as not signed: not trusted is all that is then said
+        if (s->anchor_dates && s->anchor_named &&
+            !(s->top && wolf_ecc_signed_by(s->top, s->top_len, s->anchor, s->anchor_len))) {
+            s->anchor_named = 0;
+        }
         r->verify_flags = verify_flags_of(s);
     } else if (err == ASN_PARSE_E) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY; // a Certificate message refused before anything was verified
