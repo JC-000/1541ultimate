@@ -954,6 +954,14 @@ int tls_set_ca(const uint8_t *der, int der_len, uint16_t ca_tag, uint8_t *reject
     if (!tls_psa_ready()) {
         return ESP_ERR_INVALID_STATE; // never ESP_FAIL: the Ultimate reads a SET_CA ESP_FAIL as no reply
     }
+#ifdef TLS_ENGINE_PORT
+    // No handshake uses an RSA key outside 2048-4096 bits or with an exponent over 65537 (tls_verify_guard.h): such a CA
+    // could only fail every connection. Asked of the DER: the library does not parse the longest
+    if (tls_x509_rsa_out_of_range(der, der_len)) {
+        *reject = TLS_CA_REJECT_RSA_KEY_SHORT;
+        return ESP_ERR_INVALID_ARG;
+    }
+#endif
     tls_ca_t *ca = calloc(1, sizeof(tls_ca_t));
     if (!ca) {
         return ESP_ERR_NO_MEM;

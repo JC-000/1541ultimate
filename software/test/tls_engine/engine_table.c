@@ -3380,6 +3380,32 @@ static void rows_name_constraint_forms(void)
     }
 }
 
+// SET_CA takes no CA whose key no handshake may use: the reject reason of a short key, for every RSA rule
+static void rows_ca_upload_keys(void)
+{
+    static const struct { const char *name; key_type_t key; int taken; } ca[] = {
+        { "exponent 3", KEY_RSA2048_E3, 1 },
+        { "4096 bits", KEY_RSA4096, 1 },
+        { "1024 bits", KEY_RSA1024, 0 },
+        { "exponent 65539", KEY_RSA2048_E65539, 0 },
+        { "a 32 bit exponent", KEY_RSA4096_E32, 0 },
+        { "4608 bits", KEY_RSA4608, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(ca) / sizeof(ca[0]); i++) {
+        ROW("SET_CA: an RSA root with %s", ca[i].name);
+        cert_t *top = cert_make("upload root", ca[i].key, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        uint8_t der[4096], reject = 0xAA;
+        int len = cert_der(top, der, sizeof(der));
+        int ret = tls_set_ca(der, len, 7, &reject);
+        if (ca[i].taken) {
+            CHECK(ret == ESP_OK && reject == TLS_CA_REJECT_NONE, "ret %d reject %u", ret, reject);
+        } else {
+            CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_RSA_KEY_SHORT, "ret %d reject %u", ret, reject);
+        }
+        tls_close_all();
+    }
+}
+
 // The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
 // as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
 static void rows_rsa_limits(void)
@@ -3744,6 +3770,7 @@ int main(void)
     GROUP(rows_hostile_bytes);
     GROUP(rows_ca_purpose);
     GROUP(rows_name_constraint_forms);
+    GROUP(rows_ca_upload_keys);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);
     tls_close_all();

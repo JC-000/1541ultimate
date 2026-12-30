@@ -62,7 +62,7 @@ typedef enum {
 
 // rpc_tls_set_ca_resp.reject, with ESP_ERR_INVALID_ARG
 #define TLS_CA_REJECT_NONE          0
-#define TLS_CA_REJECT_RSA_KEY_SHORT 1 // RSA key below 2048 bits
+#define TLS_CA_REJECT_RSA_KEY_SHORT 1 // RSA key below 2048 bits (soft TLS: or over 4096, or exponent over 65537)
 #define TLS_CA_REJECT_RESERVED      2 // never sent
 #define TLS_CA_REJECT_CURVE         3 // EC key on a curve the X.509 profile does not accept
 #define TLS_CA_REJECT_NOT_CA        4 // v3 without basicConstraints cA, or a keyUsage without keyCertSign
