@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <algorithm>
 #include <string>
+#include <vector>
 #include "net_world.h"
 #include "network_config.h"
 #include "wifi_call.h"
@@ -19,13 +21,34 @@
 extern "C" {
 #include "table_server.h"
 #include "field_engine_model.h"
+#include "psa/crypto.h"
 #include "root_table.h"
+#include "tls_verify_guard.h"
 #include "trng.h"
 #include "trng_mbedtls.h"
 int tls_sessions_open(void);
 }
 
 extern NetworkTarget net;
+
+// The double on the PSA verify entry: run_soft.sh compiles tls_verify_guard.c with psa_verify_hash renamed to this, so it
+// sees exactly the verifications that are computed
+static struct { int total, rsa4096, p521, other; uint32_t cost; } verified;
+
+extern "C" psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
+                                             size_t hash_length, const uint8_t *signature, size_t signature_length)
+{
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_get_key_attributes(key, &a);
+    size_t bits = psa_get_key_bits(&a);
+    bool ecc = PSA_KEY_TYPE_IS_ECC(psa_get_key_type(&a));
+    verified.total++;
+    verified.p521 += ecc && bits == 521;
+    verified.rsa4096 += !ecc && bits == 4096;
+    verified.cost += ecc ? (bits == 256 ? 50 : bits == 384 ? 100 : 11000)
+                         : (bits <= 2048 ? 220 : bits <= 3072 ? 480 : 850);
+    return psa_verify_hash(key, alg, hash, hash_length, signature, signature_length);
+}
 
 static int checks, failures;
 
@@ -176,8 +199,11 @@ static void flush(int s)
     }
 }
 
+static int peer_socket; // of the last delivery
+
 static void peer(int s, const uint8_t *data, size_t size)
 {
+    peer_socket = s;
     Peer &p = peers[s];
     bool first = (world_socks[s].tx.size() == size); // a new connection on this number
     if (first) {
@@ -539,6 +565,13 @@ static void test_slow_engine(void)
     nothing_left("slow engine call, 1.2");
 }
 
+// the library's start-up verifies once itself (the wiring check): out of the way before anything is counted
+static void warm_up(void)
+{
+    fresh(2);
+    close_cmd(handle(open_tls()));
+}
+
 // --- handshakes that succeed: what the C64 is told -------------------------------------
 
 static void test_open(void)
@@ -835,7 +868,7 @@ static void test_entropy_counts(void)
     struct { const char *name; int version; const cert_t *l, *i, *root; } cases[] = {
         { "TLS 1.3, P-256", 0x0304, leaf, NULL, ca }, { "TLS 1.2, P-256", 0x0303, leaf, NULL, ca },
         { "TLS 1.3, RSA-4096 path", 0x0304, leaf4096, inter4096, ca_rsa4096 },
-        { "TLS 1.3, P-521 path", 0x0304, leaf521, inter521, ca521 } };
+        { "TLS 1.2, RSA-4096 path", 0x0303, leaf4096, inter4096, ca_rsa4096 } };
     for (auto &c : cases) {
         fresh(2);
         script.cfg.version_min = script.cfg.version_max = c.version;
@@ -868,6 +901,151 @@ static void test_entropy_counts(void)
     close_cmd(h);
 }
 
+// --- what a server can make one handshake cost ------------------------------------------
+
+static std::vector<const cert_t *> extra_certs;
+static bytes client_hello;
+
+static void add_extra(void)
+{
+    for (auto &p : peers) {
+        if (p.srv && !p.sent_after && p.got.empty()) {
+            for (auto c : extra_certs) {
+                server_chain_add(p.srv, c);
+            }
+            extra_certs.clear();
+            return;
+        }
+    }
+}
+
+struct Hostile {
+    Res r;
+    int computed, p521;
+    uint32_t cost;
+};
+
+// One OPEN against a server that sends leaf and then list
+static Hostile hostile(const cert_t *l, const std::vector<const cert_t *> &list, const cert_t *root, int version,
+                       int trust = 0)
+{
+    fresh(2);
+    for (auto &p : peers) {
+        if (p.srv) {
+            server_free(p.srv);
+        }
+        p = Peer();
+    }
+    script.cfg.version_min = script.cfg.version_max = version;
+    script.cfg.leaf = l;
+    extra_certs = list;
+    script.on_hello = add_extra;
+    set_root(root);
+    memset(&verified, 0, sizeof(verified));
+    Hostile h;
+    h.r = open_tls(trust, "example.com", 0, trust == 2 ? bytes(32, 0x5A) : bytes());
+    h.computed = verified.total;
+    h.p521 = verified.p521;
+    h.cost = verified.cost;
+    if (handle(h.r) >= 0) {
+        close_cmd(handle(h.r));
+    }
+    return h;
+}
+
+static void refused(const char *what, const Hostile &h, const char *want, int max_computed)
+{
+    check(h.r.status.compare(0, strlen(want), want) == 0 && h.p521 == 0 && h.computed <= max_computed &&
+          h.cost <= TLS_VERIFY_MAX_COST_MS, "%s: %s; %d computed (at most %d), %u ms on the device, %d P-521 (%s)", what,
+          want, h.computed, max_computed, h.cost, h.p521, h.r.status.c_str());
+    nothing_left(what);
+}
+
+#define NOT_TRUSTED "93,CERTIFICATE NOT TRUSTED: 0x00000008"
+#define LIST_TOO_LONG "93,CERTIFICATE NOT TRUSTED: 0x00000100"
+
+static void test_verify_bounds(void)
+{
+    printf("What one Certificate message can cost\n");
+    warm_up();
+    cert_t *x521 = cert_make("bomb521", KEY_P521, NULL, NULL, 1, -20 * DAY, -DAY, "SHA512");
+    cert_t *under_x = cert_make("example.com", KEY_P256, x521, "example.com", 0, -DAY, 10 * DAY, "SHA512");
+    cert_t *under521 = cert_make("example.com", KEY_P256, ca521, "example.com", 0, -DAY, 10 * DAY, "SHA512");
+    cert_t *under_i521 = cert_make("example.com", KEY_P256, inter521, "example.com", 0, -DAY, 10 * DAY, "SHA512");
+    cert_t *unneeded = cert_make("unneeded521", KEY_P521, ca521, NULL, 1, -DAY, 30 * DAY, "SHA512");
+    for (int version = 0x0303; version <= 0x0304; version++) {
+        for (int trust = 0; trust <= 2; trust += 2) {
+            std::vector<const cert_t *> many(32, x521);
+            refused("32 expired same-name P-521 CAs", hostile(under_x, many, ca, version, trust), LIST_TOO_LONG, 0);
+        }
+        std::vector<const cert_t *> five(5, x521);
+        refused("5 expired same-name P-521 CAs", hostile(under_x, five, ca, version), "9", 0);
+        refused("a P-521 root needed", hostile(under521, {}, ca521, version), NOT_TRUSTED, 0);
+        refused("a P-521 intermediate needed", hostile(under_i521, { inter521 }, ca521, version), NOT_TRUSTED, 0);
+        refused("a P-521 leaf", hostile(leaf521, { inter521 }, ca521, version), "14,TLS ALERT RECEIVED: 40", 0);
+        // the bug P-521 was compiled in for: a certificate nobody needs must not end the handshake
+        Hostile h = hostile(leaf, { unneeded }, ca, version);
+        check(h.r.status == "00,OK" && h.p521 == 0, "an unneeded P-521 certificate in the list, %04x: 00,OK (%s)", version,
+              h.r.status.c_str());
+    }
+    check(upload(der_of(ca521)).status == "97,CUSTOM CA REJECTED: CURVE", "$22 refuses a P-521 CA");
+
+    // The worst lists within the limits: every candidate carries the issuer's name, none ends the search
+    struct { const char *name; key_type_t key; const char *md; int max; } kinds[] = {
+        { "RSA-4096", KEY_RSA4096, "SHA384", 5 }, { "P-384", KEY_P384, "SHA384", 16 }, { "P-256", KEY_P256, "SHA256", 16 } };
+    for (auto &k : kinds) {
+        cert_t *old = cert_make("loop", k.key, NULL, NULL, 1, -20 * DAY, -DAY, k.md);
+        cert_t *a = cert_make("loop a", k.key, old, NULL, 1, -20 * DAY, -DAY, k.md);
+        cert_t *b = cert_make("loop", k.key, a, NULL, 1, -20 * DAY, -DAY, k.md);
+        cert_t *under = cert_make("example.com", KEY_P256, old, "example.com", 0, -DAY, 10 * DAY, k.md);
+        for (int version = 0x0303; version <= 0x0304; version++) {
+            char what[64];
+            snprintf(what, sizeof(what), "%s, 5 expired same-name CAs, %04x", k.name, version);
+            refused(what, hostile(under, std::vector<const cert_t *>(5, old), other_ca, version), "9", k.max);
+            snprintf(what, sizeof(what), "%s, a loop with duplicates, %04x", k.name, version);
+            refused(what, hostile(under, { b, a, b, a, b }, other_ca, version), "9", k.max);
+        }
+    }
+
+    cert_t *long_e = cert_make("long exponent", KEY_RSA_LONG_E, NULL, NULL, 1, -DAY, 30 * DAY, "SHA256");
+    cert_t *under_e = cert_make("example.com", KEY_P256, long_e, "example.com", 0, -DAY, 10 * DAY, "SHA256");
+    refused("an RSA key with a long public exponent", hostile(under_e, {}, long_e, 0x0304), NOT_TRUSTED, 0);
+
+    // the edges of the list: 6 certificates pass, 7 do not; nor do 12 KiB
+    cert_t *pad = cert_make("pad", KEY_P256, ca, NULL, 1, -DAY, 30 * DAY, "SHA256");
+    Hostile six = hostile(leaf, std::vector<const cert_t *>(5, pad), ca, 0x0304);
+    check(six.r.status == "00,OK" && six.computed == 2, "a list of 6: 00,OK, 2 verifications (%d, %s)", six.computed,
+          six.r.status.c_str());
+    refused("a list of 7", hostile(leaf, std::vector<const cert_t *>(6, pad), ca, 0x0304), LIST_TOO_LONG, 0);
+    static std::string usage = "serverAuth";
+    for (int i = 0; i < 260; i++) {
+        usage += ",1.3.6.1.4.1.99999.1." + std::to_string(i);
+    }
+    cert_shape_t big = {};
+    big.ext_key_usage = usage.c_str();
+    cert_next_shape(&big);
+    cert_t *fat = cert_make("fat", KEY_P256, ca, NULL, 1, -DAY, 30 * DAY, "SHA256");
+    refused("a list of over 12 KiB", hostile(leaf, std::vector<const cert_t *>(4, fat), ca, 0x0304), LIST_TOO_LONG, 0);
+
+    Hostile honest = hostile(leaf4096, { inter4096 }, ca_rsa4096, 0x0304);
+    check(honest.r.status == "00,OK" && honest.computed == 3, "the honest RSA-4096 path: 3 verifications (%d, %s)",
+          honest.computed, honest.r.status.c_str());
+}
+
+// ecdsa_secp521r1_sha512 (0603) is not offered
+static void test_signature_algorithms(void)
+{
+    fresh(2);
+    client_hello.clear();
+    script.on_hello = []() { client_hello = world_socks[peer_socket].tx; };
+    Res r = open_tls();
+    close_cmd(handle(r));
+    static const uint8_t list[] = { 0x00, 0x0d, 0x00, 0x12, 0x00, 0x10, 0x04, 0x03, 0x05, 0x03, 0x08, 0x06, 0x08, 0x05,
+                                    0x08, 0x04, 0x06, 0x01, 0x05, 0x01, 0x04, 0x01 };
+    check(std::search(client_hello.begin(), client_hello.end(), list, list + sizeof(list)) != client_hello.end(),
+          "the ClientHello offers 0403 0503 0806 0805 0804 0601 0501 0401 and nothing else");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -882,6 +1060,8 @@ int main(void)
     test_sessions();
     test_abort_reset();
     test_entropy_counts();
+    test_verify_bounds();
+    test_signature_algorithms();
     printf("netsoft: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

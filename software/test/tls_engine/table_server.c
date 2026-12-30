@@ -44,6 +44,16 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
         case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
         case KEY_RSA3072: k = EVP_RSA_gen(3072); break;
+        case KEY_RSA_LONG_E: {
+            EVP_PKEY_CTX *x = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
+            BIGNUM *e = BN_new();
+            MUST(x && e && BN_set_word(e, 65539) && EVP_PKEY_keygen_init(x) == 1 &&
+                 EVP_PKEY_CTX_set_rsa_keygen_bits(x, 2048) == 1 && EVP_PKEY_CTX_set1_rsa_keygen_pubexp(x, e) == 1 &&
+                 EVP_PKEY_keygen(x, &k) == 1);
+            BN_free(e);
+            EVP_PKEY_CTX_free(x);
+            break;
+        }
         default: k = EVP_RSA_gen(4096); break;
         }
         MUST(k);
@@ -247,6 +257,11 @@ server_t *server_new(const server_cfg_t *cfg)
     SSL_set_msg_callback(s->ssl, message_seen);
     SSL_set_msg_callback_arg(s->ssl, s);
     return s;
+}
+
+void server_chain_add(server_t *s, const cert_t *c)
+{
+    MUST(SSL_add1_chain_cert(s->ssl, c->x) == 1);
 }
 
 void server_free(server_t *s)

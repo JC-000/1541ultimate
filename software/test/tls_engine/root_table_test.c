@@ -42,8 +42,8 @@ static int callback(const root_table_t *t, const uint8_t *name, size_t len, cons
     return n;
 }
 
-// A real secp521r1 signature, the root's own, through the library with the driver registered: the driver is asked,
-// declines (the field engine has no 521 bits) and the built-in code verifies
+// A real secp521r1 signature, the root's own: the root is read, its signature is refused without being computed
+// (tls_verify_guard.h), so no step of the field engine driver is asked either
 static void verify_p521(mbedtls_x509_crt *crt)
 {
     uint8_t hash[64], sig[160];
@@ -53,15 +53,10 @@ static void verify_p521(mbedtls_x509_crt *crt)
     size_t sig_len = crt->MBEDTLS_PRIVATE(sig).len;
     CHECK(sig_len <= sizeof(sig), "signature of %zu bytes", sig_len);
     memcpy(sig, crt->MBEDTLS_PRIVATE(sig).p, sig_len);
-    unsigned calls = ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH), errors = ecc_psa_driver_engine_errors();
-    for (int bad = 0; bad < 2; bad++) {
-        sig[sig_len - 1] ^= (uint8_t)bad;
-        int ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, &crt->pk, MBEDTLS_MD_SHA512, hash, n, sig, sig_len);
-        CHECK(bad ? ret != 0 : ret == 0, "verify %s: -0x%04x", bad ? "of a changed signature" : "", (unsigned)-ret);
-    }
-    CHECK(ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH) == calls + 2, "the driver was asked %u times",
-          ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH) - calls);
-    CHECK(ecc_psa_driver_engine_errors() == errors, "engine errors");
+    unsigned calls = ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH);
+    int ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, &crt->pk, MBEDTLS_MD_SHA512, hash, n, sig, sig_len);
+    CHECK(ret != 0, "a secp521r1 signature was accepted");
+    CHECK(ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH) == calls, "the signature was computed");
 }
 
 int main(void)

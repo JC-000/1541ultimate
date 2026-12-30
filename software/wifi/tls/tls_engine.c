@@ -33,6 +33,7 @@
 #ifdef TLS_ENGINE_PORT
 #include "tls_port.h"
 #include "roots_mbedtls.h"
+#include "tls_verify_guard.h"
 #define tls_clock_now()         tls_port_now()
 #define tls_clock_set(seconds)  (-1)
 #else
@@ -104,6 +105,7 @@ typedef struct {
     uint8_t bundle_rejected;
 #ifdef TLS_ENGINE_PORT
     uint8_t no_root;           // BUNDLE: a certificate of the chain found no root within its dates
+    tls_verify_budget_t verify; // what this handshake has verified (tls_verify_guard.h)
 #endif
     uint8_t ems_checked;
     tls_session_stats_t stats;
@@ -147,6 +149,18 @@ static const uint16_t tls_groups[] = {
 #endif
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE
 };
+
+#ifdef TLS_ENGINE_PORT
+// The library's own list without ecdsa_secp521r1_sha512: no secp521r1 signature is ever verified here
+// (tls_verify_guard.h). Kept by pointer, so static.
+static const uint16_t tls_sig_algs[] = {
+    MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256, MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
+    MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA512,    MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA384,
+    MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA256,    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512,
+    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA384,       MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256,
+    MBEDTLS_TLS1_3_SIG_NONE
+};
+#endif
 
 static int tls_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -357,6 +371,9 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         // The CBC suites are compiled in (wpa_supplicant needs AES-CBC): only this list keeps them out
         mbedtls_ssl_conf_ciphersuites(&s->conf, tls_ciphersuites);
         mbedtls_ssl_conf_groups(&s->conf, tls_groups);
+#ifdef TLS_ENGINE_PORT
+        mbedtls_ssl_conf_sig_algs(&s->conf, tls_sig_algs);
+#endif
         // Offered here; whether the server took it is read from the ServerHello (tls_note_handshake)
         mbedtls_ssl_conf_extended_master_secret(&s->conf, MBEDTLS_SSL_EXTENDED_MS_ENABLED);
         // No session_ticket extension in TLS 1.2 (TLS 1.3 tickets are taken and dropped as before)
@@ -627,7 +644,21 @@ static void tls_classify(tls_session_t *s, int ret, int state_before, int versio
 }
 
 // Runs handshake steps until mbedTLS wants input or output, the handshake is over, or it fails
+static int tls_handshake_steps(tls_session_t *s, tls_step_result_t *r);
+
 static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
+{
+#ifdef TLS_ENGINE_PORT
+    tls_verify_bind(&s->verify);
+    int ret = tls_handshake_steps(s, r);
+    tls_verify_bind(NULL);
+    return ret;
+#else
+    return tls_handshake_steps(s, r);
+#endif
+}
+
+static int tls_handshake_steps(tls_session_t *s, tls_step_result_t *r)
 {
     tls_rng_gate_take_refusal(); // one left by an earlier session is not this one's
     while (!mbedtls_ssl_is_handshake_over(&s->ssl)) {
@@ -865,8 +896,13 @@ static uint8_t tls_ca_reject(const mbedtls_x509_crt *crt)
         // The curves of mbedtls_x509_crt_profile_default, which the engine verifies with (x509_crt.c:98-104 in
         // 4.1.1), not the key-exchange groups
         psa_ecc_family_t family = PSA_KEY_TYPE_ECC_GET_FAMILY(type);
+#ifdef TLS_ENGINE_PORT
+        // no other curve is ever verified (tls_verify_guard.h): such a CA could only fail every connection
+        int ok = (family == PSA_ECC_FAMILY_SECP_R1) && ((bits == 256) || (bits == 384));
+#else
         int ok = ((family == PSA_ECC_FAMILY_SECP_R1) && ((bits == 256) || (bits == 384) || (bits == 521))) ||
                  ((family == PSA_ECC_FAMILY_BRAINPOOL_P_R1) && ((bits == 256) || (bits == 384) || (bits == 512)));
+#endif
         if (!ok) {
             return TLS_CA_REJECT_CURVE;
         }

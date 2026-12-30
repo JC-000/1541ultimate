@@ -66,7 +66,8 @@ TLS_LIB_SRCS = $(filter-out $(TLS_MBEDTLS_DIR)/library/x509write%, $(wildcard \
     $(TLS_MBEDTLS_DIR)/library/*.c))
 TLS_ENGINE_SRCS = $(PATH_SW)/wifi/tls/tls_engine.c \
     $(addprefix $(PATH_SW)/system/tls_port/,tls_port.c tls_port_freertos.c tls_port_roots.c) \
-    $(addprefix $(PATH_SW)/system/trust_roots/,root_table.c root_bundle.c roots_mbedtls.c)
+    $(addprefix $(PATH_SW)/system/trust_roots/,root_table.c root_bundle.c roots_mbedtls.c) \
+    $(PATH_SW)/system/tls_verify_guard.c
 
 TLS_NAMES = $(notdir $(TLS_LIB_SRCS) $(TLS_ENGINE_SRCS))
 ifneq ($(words $(TLS_NAMES)),$(words $(sort $(TLS_NAMES))))
@@ -81,6 +82,11 @@ TLS_ENGINE_FLAGS = -DTLS_ENGINE_PORT -I$(PATH_SW)/system/tls_port -I$(PATH_SW)/s
 TLS_LIB_FLAGS = -I$(TLS_TFPSA_DIR)/drivers/builtin/src -I$(TLS_MBEDTLS_DIR)/library
 # The library's draws ask the TRNG first (tls_drbg_check.c)
 TLS_FLAGS_psa_crypto_random = -Dmbedtls_ctr_drbg_random=u1541_ctr_drbg_random
+# What one handshake may verify (tls_verify_guard.h)
+TLS_FLAGS_pk = -Dpsa_verify_hash=u1541_psa_verify_hash
+TLS_FLAGS_pk_wrap = -Dpsa_verify_hash=u1541_psa_verify_hash
+TLS_FLAGS_ssl_tls = -Dmbedtls_x509_crt_verify_with_ca_cb=u1541_x509_crt_verify_with_ca_cb \
+    -Dmbedtls_x509_crt_verify_restartable=u1541_x509_crt_verify_restartable
 
 # $(1) source, $(2) extra flags
 define tls_object
@@ -97,6 +103,10 @@ $(TLS_OUT):
 $(TLS_LIB): $(TLS_OBJS)
 	@$(CROSS)nm $(TLS_OUT)/psa_crypto_random.o | grep -q u1541_ctr_drbg_random || \
 	    { echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
+	@for f in pk pk_wrap; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_psa_verify_hash" || \
+	    { echo "verifications go round tls_verify_guard.c ($$f.o)"; exit 1; }; done
+	@$(CROSS)nm $(TLS_OUT)/ssl_tls.o | grep -q "U u1541_x509_crt_verify_with_ca_cb" || \
+	    { echo "the server's list is not measured (ssl_tls.o)"; exit 1; }
 	@echo Creating Archive $@
 	@$(CROSS)ar rcs $@ $(TLS_OBJS)
 

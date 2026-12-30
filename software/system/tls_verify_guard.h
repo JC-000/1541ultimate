@@ -1,0 +1,56 @@
+/*
+ * tls_verify_guard.h
+ *
+ * What one handshake of TLS in software may cost in signature verification, whatever the server sends. One
+ * verification call of Mbed TLS cannot be cut short, and it tries every certificate of the server's list that carries
+ * the issuer's name, so without these limits a server decides for how long the worker is busy.
+ *
+ * Three functions of the library are renamed, per object (tls_soft.mk, test/tls_engine/run_port.sh, both check the
+ * objects), so that no verification goes round this file and no file of the library is changed:
+ *   extras/pk.c, extras/pk_wrap.c  psa_verify_hash -> u1541_psa_verify_hash   (every certificate and handshake signature)
+ *   library/ssl_tls.c              mbedtls_x509_crt_verify_with_ca_cb, mbedtls_x509_crt_verify_restartable -> u1541_...
+ */
+#ifndef TLS_VERIFY_GUARD_H
+#define TLS_VERIFY_GUARD_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The server's list: more certificates, or more bytes of them, are refused before a signature is looked at
+// (status 93, flags 0x00000100). The longest seen in a survey of 40 hosts was 4 certificates and 6,577 bytes.
+#define TLS_CHAIN_MAX_CERTS 6
+#define TLS_CHAIN_MAX_BYTES 12288
+
+// Signature verifications of one handshake, the server's CertificateVerify or ServerKeyExchange included: at most this
+// many, and at most this much estimated time on the device. A verification past either limit is not computed; it counts
+// as a bad signature.
+#define TLS_VERIFY_MAX_COUNT   16
+#define TLS_VERIFY_MAX_COST_MS 5000
+
+// The estimates, upper figures for the CPU at 100 MHz: RSA in software, the two curves in the field engine
+#define TLS_VERIFY_COST_RSA2048_MS 220
+#define TLS_VERIFY_COST_RSA3072_MS 480
+#define TLS_VERIFY_COST_RSA4096_MS 850
+#define TLS_VERIFY_COST_P256_MS    50
+#define TLS_VERIFY_COST_P384_MS    100
+
+// A longer public exponent is not computed: its cost grows with its length. 65537 is what certificates use.
+#define TLS_VERIFY_MAX_RSA_EXPONENT 65537u
+
+typedef struct {
+    uint32_t cost_ms;
+    uint16_t verifications; // computed
+    uint16_t refused;
+} tls_verify_budget_t;
+
+// The handshake the next verifications belong to, NULL for none (then only the key limits apply). One task verifies.
+void tls_verify_bind(tls_verify_budget_t *budget);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

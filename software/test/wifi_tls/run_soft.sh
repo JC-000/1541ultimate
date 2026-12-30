@@ -58,6 +58,9 @@ PORT="-DTLS_ENGINE_PORT -I$SYSTEM/tls_port -I$SOFTWARE/wifi/tls -I$SOFTWARE/netw
 for source in "$SOFTWARE/wifi/tls/tls_engine.c" "$SYSTEM/tls_port/tls_port.c"; do
     $CC -std=gnu11 $FLAGS -Wno-sign-compare $PORT $LIBINC -c "$source" -o "$O/$(basename "${source%.c}").o"
 done
+# The limits on what a handshake may verify; what they let through is counted by the test (test_psa_verify_hash)
+$CC -std=gnu11 $FLAGS -Dpsa_verify_hash=test_psa_verify_hash $LIBINC -c "$SYSTEM/tls_verify_guard.c" \
+    -o "$O/tls_verify_guard.o"
 for source in root_table.c root_bundle.c roots_mbedtls.c; do
     $CC -std=gnu11 $FLAGS $LIBINC -c "$SYSTEM/trust_roots/$source" -o "$O/${source%.c}.o"
 done

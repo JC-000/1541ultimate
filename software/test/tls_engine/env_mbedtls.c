@@ -135,7 +135,7 @@ int env_has_bundle(void)
 
 int env_offers_ecdsa_sha512(void)
 {
-    return 1; // secp521r1 is compiled in, for verification
+    return 0; // no secp521r1 signature is verified, so ECDSA with SHA-512 is not offered (tls_engine.c)
 }
 
 int env_has_hybrid(void)
@@ -148,7 +148,7 @@ int env_has_hybrid(void)
 // RSA-PSS and PKCS#1 v1.5 with SHA-2
 int env_sigalgs(const uint16_t **list)
 {
-    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0603, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
+    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
     *list = algs;
     return (int)(sizeof(algs) / sizeof(algs[0]));
 }
