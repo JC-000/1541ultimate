@@ -1100,12 +1100,32 @@ static int stuck_at_start(void)
     return 0;
 }
 
+// the engine's test at the first OPEN is one of the calls $23 $FF times
+static int slow_first_open(void)
+{
+    reset_c64();
+    world_reset();
+    world_sntp = (uint32_t)time(NULL);
+    store.tls_backend = 2;
+    world_peer = peer;
+    set_root(ca);
+    script_default();
+    in_engine_hook = []() { world_advance(400); }; // 2 s, in the engine's test
+    close_cmd(handle(open_tls()));
+    Res r = info(0xFF);
+    check(r.data.size() == 16 && (r.data[12] | (r.data[13] << 8)) >= 2000,
+          "$23 $FF: the longest call includes the start-up at the first OPEN (%d ms)",
+          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+    return 0;
+}
+
 static void test_first_commands(void)
 {
     printf("The first command since power-on\n");
     in_child("$22 as the first command", first_ca);
     in_child("a CPU without an engine", no_engine);
     in_child("a TRNG stuck on one word", stuck_at_start);
+    in_child("a slow start-up is timed", slow_first_open);
 }
 
 // --- what a command cannot show, asked of the back end itself ----------------------------

@@ -7,8 +7,9 @@
 // reply is here: the start-up of TLS (tls_soft_gate.h), a handshake's reseed, and aborts.
 //
 // Every call runs on the "UCI Network" worker, start to end, and none waits for another task. One engine call cannot
-// be cut short: an abort or a C64 reset is looked at before and after it. The longest such call since boot is what
-// $23 $FF reports as block_max_ms.
+// be cut short: an abort or a C64 reset is looked at before and after it. What a server can make one cost is bounded
+// by tls_verify_guard.h. The longest such call since boot, the start-up's test and a reseed included, is what $23 $FF
+// reports as block_max_ms.
 //
 // Only tls_engine.h names the engine, so a second engine is a build choice (TLS_LOCAL_* below, system/tls_soft.mk).
 
@@ -106,7 +107,9 @@ static int local_open(const wifi_tls_open_t *open, uint32_t timeout_ms, const wi
                       uint8_t *reason)
 {
     AtIdlePriority low;
+    TickType_t start = xTaskGetTickCount();
     int refused = tls_soft_open_gate(TLS_LOCAL_LIB, cancel, esp_err, reason);
+    note_call(start); // the engine's test, once, is in here
     if (refused) {
         return refused;
     }
@@ -117,7 +120,9 @@ static int local_open(const wifi_tls_open_t *open, uint32_t timeout_ms, const wi
         return WIFI_TLS_BUSY;
     }
     // The reseed of this handshake. It may wait for the module's random bytes, so the abort is asked on both sides
+    start = xTaskGetTickCount();
     tls_soft_result_t seeded = tls_soft_before_handshake(TLS_LOCAL_LIB);
+    note_call(start);
     if (cancelled(cancel)) {
         return WIFI_TLS_BUSY;
     }
@@ -266,7 +271,9 @@ static int local_set_ca(const uint8_t *der, uint16_t der_len, uint16_t ca_tag, i
                         uint32_t timeout_ms, const wifi_tls_cancel_t *cancel)
 {
     AtIdlePriority low;
+    TickType_t gate = xTaskGetTickCount();
     int refused = tls_soft_ca_gate(TLS_LOCAL_LIB, cancel, esp_err, reject);
+    note_call(gate);
     if (refused) {
         return refused;
     }
