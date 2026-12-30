@@ -117,9 +117,14 @@ uint32_t env_seeds(void)
     return s->mixed + s->absent + s->no_wait + s->failed + s->short_read + s->empty + trng_mbedtls_failures();
 }
 
-int env_reseeds_per_draw(void)
+int env_seeds_after_open(void)
 {
-    return 1;
+    return 0;
+}
+
+int env_names_late_signature(void)
+{
+    return 0; // tls_verify_guard.c refuses the operation, and the library reports a failed handshake
 }
 
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own

@@ -80,9 +80,14 @@ uint32_t env_seeds(void)
     return s->mixed + s->absent + s->no_wait + s->failed + s->short_read + s->empty + trng_mbedtls_failures();
 }
 
-int env_reseeds_per_draw(void)
+int env_seeds_after_open(void)
 {
-    return 0;
+    return 1;
+}
+
+int env_names_late_signature(void)
+{
+    return 1;
 }
 
 // The glue's offer (wolf_ecc_cb.c): X25519MLKEM768 first with a share of X25519 behind it, ChaCha20 first, ECDSA

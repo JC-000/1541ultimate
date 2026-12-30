@@ -42,8 +42,12 @@ int env_parses_unknown_critical(void);
 uint32_t env_seeds(void);
 // The entropy source dies once it has given one more seed. env_entropy(1) brings it back
 void env_entropy_dies_after_next_seed(void);
-// Whether every draw of an open session reseeds (else: one seed for a handshake, later draws only check the source)
-int env_reseeds_per_draw(void);
+// Seeds that the engine by itself asks for after OPEN in one handshake (with Mbed TLS the one reseed of a handshake is
+// the start-up's, tls_startup.h, which the table does not run)
+int env_seeds_after_open(void);
+// Whether a CertificateVerify or ServerKeyExchange signature past the handshake's budget is reported as a certificate
+// that is not trusted (93), and not as a failed handshake (13)
+int env_names_late_signature(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.

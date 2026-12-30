@@ -1841,8 +1841,8 @@ static void rows_entropy_mid_handshake(void)
                 uint32_t seeds = env_seeds() - before;
                 // Where the key share offered at OPEN is the one taken, one draw follows OPEN; else there are more
                 int more = (v == V12) || asked[i];
-                CHECK(env_reseeds_per_draw() || (seeds == 1), "%u seeds", (unsigned)seeds);
-                {
+                CHECK(seeds == (uint32_t)env_seeds_after_open(), "%u seeds", (unsigned)seeds);
+                if (env_seeds_after_open()) {
                     // The source dies as the handshake's seed has been given: what draws later must notice it
                     set_ca(root256, 7);
                     c = start(&cfg, &o, PEER_NORMAL);
@@ -1851,7 +1851,7 @@ static void rows_entropy_mid_handshake(void)
                     env_entropy(1);
                     // (a handshake with one draw only has nothing left to notice it with)
                     if (c->r.state == TLS_STATE_ESTABLISHED) {
-                        CHECK(!env_reseeds_per_draw() && !more, "established");
+                        CHECK(!more, "established");
                         drop(c);
                     } else {
                         expect_failed(c, TLS_FAIL_NO_ENTROPY);
@@ -2415,6 +2415,19 @@ static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca,
     }
 }
 
+// The server's own signature was not computed, and the engine says only that the handshake failed
+static void late_signature(const char *name, const server_cfg_t *cfg, const cert_t *ca)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("%s, 0x%04x", name, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_NONE);
+        CHECK(c->r.verify_flags == 0, "verify 0x%x", c->r.verify_flags);
+    }
+}
+
 #define SHAPE(...) cert_next_shape(&(cert_shape_t){ __VA_ARGS__ })
 
 static void rows_trust(void)
@@ -2881,7 +2894,12 @@ static void rows_size(void)
         ladder(&mid, mid_root, 4, KEY_RSA4096, 0);
         cert_next_key_slot(13);
         mid.leaf = cert_make("budget leaf", KEY_RSA3072, mid.more[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
-        refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
+        // The one over is the server's own, so the report is the engine's for that
+        if (env_names_late_signature()) {
+            refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
+        } else {
+            late_signature("more than 4,500 ms of signatures", &mid, mid_root);
+        }
     }
 
     // RSA-4096, 850 ms each on the device: five verifications fit into 4,500 ms, a sixth does not
@@ -3439,7 +3457,11 @@ static void rows_selection(void)
         }
         cert_next_key_slot(10);
         cfg.leaf = cert_make("sel big leaf", KEY_RSA4096, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
-        exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
+        if (env_names_late_signature()) {
+            exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
+        } else {
+            late_signature("the signature of the handshake beyond the budget", &cfg, big);
+        }
     }
 }
 
