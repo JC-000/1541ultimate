@@ -1,8 +1,12 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 
-.PHONY: all test cosim ct clean psa-test psa-tsan psa-lib-test
+.PHONY: all test cosim ct clean psa-test psa-tsan psa-lib-test roots-check
 all: test
+
+# The committed trust root table of the TLS back ends against software/u64ctrl/ca/cacert.pem
+roots-check:
+	$(MAKE) -C ../trust_roots check
 
 output/heap_track_test: heap_track_test.c heap_track_test_rtos.h ../heap_track.c
 	mkdir -p output
@@ -55,7 +59,7 @@ output/ecc_fe_random_vectors.txt: gen_ecc_random_vectors.py ecc_ref.py
 	PYTHONDONTWRITEBYTECODE=1 python3 gen_ecc_random_vectors.py $(ECC_RANDOM_CASES) > $@.tmp
 	mv $@.tmp $@
 
-test: output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt output/x25519_fe_attack_vectors.txt output/trng_present_test $(ENGINE_DETECT_TESTS) output/engine_detect_test_default
+test: roots-check output/heap_track_test output/field_engine_model_test output/field_engine_test output/ecc_fe_test output/ecc_fe_random_vectors.txt output/x25519_fe_test output/x25519_fe_random_vectors.txt output/ecc_fe_attack_test output/ecc_fe_attack_vectors.txt output/x25519_fe_attack_vectors.txt output/trng_present_test $(ENGINE_DETECT_TESTS) output/engine_detect_test_default
 	./output/heap_track_test
 	./output/field_engine_model_test
 	./output/field_engine_test
