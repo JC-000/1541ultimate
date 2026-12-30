@@ -630,7 +630,9 @@ static int tls_refuse_version(tls_session_t *s, tls_step_result_t *r)
 static int undecodable(int err)
 {
     return ((err <= ASN_PARSE_E) && (err >= ASN_UNKNOWN_OID_E)) || (err == ASN_ALT_NAME_E) || (err == ASN_ECC_KEY_E) ||
-           (err == ECC_CURVE_OID_E) || (err == ASN_LEN_E);
+           (err == ECC_CURVE_OID_E) || (err == ASN_LEN_E) ||
+           // name constraints where none may be, and two signature algorithms that differ
+           (err == ASN_NAME_INVALID_E) || (err == ASN_SIG_OID_E);
 }
 
 // A certificate list over the limits, seen in the input before the library read it (TLS 1.2): nothing of it is

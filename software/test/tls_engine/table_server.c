@@ -258,6 +258,33 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     return c;
 }
 
+void cert_tamper(cert_t *c, int what)
+{
+    static const uint8_t ecdsa_sha256[] = { 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02 };
+    static const uint8_t rsa_key[] = { 0x30, 0x82, 0x01, 0x0A, 0x02, 0x82, 0x01, 0x01 };
+    const uint8_t *want = (what == TAMPER_SIG_ALG) ? ecdsa_sha256 : rsa_key;
+    uint8_t *der = NULL;
+    int n = i2d_X509(c->x, &der), at = -1;
+    MUST(n > 8);
+    for (int i = 0; i + 8 <= n; i++) {
+        if (!memcmp(der + i, want, 8)) {
+            at = i; // the last: the outer algorithm comes after the signed one
+        }
+    }
+    MUST(at >= 0);
+    if (what == TAMPER_SIG_ALG) {
+        der[at + 7] = 0x03; // ecdsa-with-SHA384
+    } else {
+        der[at + 4] = 0x04; // the modulus is no INTEGER; the key's outer SEQUENCE stays
+    }
+    const uint8_t *p = der;
+    X509 *x = d2i_X509(NULL, &p, n);
+    MUST(x);
+    X509_free(c->x);
+    c->x = x;
+    OPENSSL_free(der);
+}
+
 int cert_der(const cert_t *c, uint8_t *out, int max)
 {
     int n = i2d_X509(c->x, NULL);

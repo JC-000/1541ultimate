@@ -2926,6 +2926,54 @@ static void rows_undecodable(void)
     refused("an Ed25519 certificate sent along", &cfg, root256, 0xFFFFFFFFu);
 }
 
+// Certificates that the path does not need and that cannot be read: refused with the status of a certificate (93), not
+// with a bare failure (13). One with an RSA key that does not decode is read well enough to be left out
+static void rows_unreadable_extra(void)
+{
+    if (!env_takes_any_extra()) {
+        return; // Mbed TLS: by version and place in the list
+    }
+    cert_t *root = cert_make("unreadable root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter = cert_make("unreadable inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *leaf = cert_make("unreadable leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_name_constraints("permitted;DNS:leaf.test");
+    cert_t *constrained = cert_make("x constrained", KEY_P256, root, "x.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sigalg = cert_make("x sigalg", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(sigalg, TAMPER_SIG_ALG);
+    cert_t *broken = cert_make("x broken key", KEY_RSA2048, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(broken, TAMPER_RSA_KEY);
+    cert_t *broken_leaf = cert_make("x broken leaf", KEY_RSA2048, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(broken_leaf, TAMPER_RSA_KEY);
+    const struct { const char *name; const cert_t *extra; } unread[] = {
+        { "name constraints on a certificate that is no CA", constrained },
+        { "another outer signature algorithm than the signed one", sigalg },
+    };
+    roots(root, NULL, NULL);
+    for (unsigned i = 0; i < sizeof(unread) / sizeof(unread[0]); i++) {
+        server_cfg_t cfg = { .leaf = leaf, .inter = inter, .more = { unread[i].extra } };
+        bundle(unread[i].name, &cfg, 0xFFFFFFFFu);
+        refused(unread[i].name, &cfg, root, 0xFFFFFFFFu);
+    }
+    // TLS 1.3 alone: an OpenSSL server cannot finish a TLS 1.2 handshake with such a certificate in its own list
+    const cert_t *keys[] = { broken, broken_leaf };
+    uint8_t pin[32];
+    cert_spki_sha256(leaf, pin);
+    set_ca(root, 7);
+    for (unsigned i = 0; i < 2; i++) {
+        for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+            ROW("unneeded: %s whose RSA key does not decode, mode %d", i ? "a server certificate" : "a CA", trust);
+            server_cfg_t cfg = { .version_min = V13, .version_max = V13, .leaf = leaf, .inter = inter,
+                                 .more = { keys[i] } };
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                  c->r.fail_reason, c->r.verify_flags);
+            drop(c);
+        }
+    }
+}
+
 // BUNDLE takes no entry of the table that is no CA, whatever the table says (the generator refuses to emit one)
 static void rows_table_entry_no_ca(void)
 {
@@ -3468,6 +3516,7 @@ int main(void)
     GROUP(rows_unneeded);
     GROUP(rows_size);
     GROUP(rows_undecodable);
+    GROUP(rows_unreadable_extra);
     GROUP(rows_table_entry_no_ca);
     GROUP(rows_path_length);
     GROUP(rows_renewed);

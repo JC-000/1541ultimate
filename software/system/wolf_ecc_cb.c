@@ -736,11 +736,13 @@ static int usable_issuer(const DecodedCert *cert)
         cert->signatureOID == CTC_MD5wRSA) {
         return 0;
     }
+    // A key that is not allowed, or that does not decode, makes the certificate
+    // no issuer: left out where another serves, else the library says why
     ret = check_rsa_key_of(cert);
-    if (ret == RSA_KEY_SIZE_E) {
-        return 0;
+    if (ret == MEMORY_E) {
+        return ret;
     }
-    return ret ? ret : 1;
+    return ret ? 0 : 1;
 }
 
 // The library has decoded every certificate before the callback runs, so a

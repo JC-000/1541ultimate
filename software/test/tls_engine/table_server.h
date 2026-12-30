@@ -40,6 +40,10 @@ typedef struct {
 void cert_next_shape(const cert_shape_t *shape);
 void cert_next_not_after(const char *value); // the next cert_make() takes this GeneralizedTime, valid or not
 void cert_next_padding(int bytes); // the next cert_make() adds a comment of this many bytes
+// Changes the certificate after it has been signed: TAMPER_SIG_ALG: the outer signature algorithm names another hash
+// than the signed one; TAMPER_RSA_KEY: the RSA public key inside it does not decode
+enum { TAMPER_SIG_ALG, TAMPER_RSA_KEY };
+void cert_tamper(cert_t *c, int what);
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 
