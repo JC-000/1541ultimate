@@ -292,13 +292,13 @@ static void no_engine_build(void) // built without ENGINE_DETECT: the default
     }
     nothing_started();
 }
-static void no_trng(void) // an FPGA with neither
+static void no_trng(void) // an FPGA with neither: a device without TLS, not a source that is off
 {
     engine_in_fpga = 0;
     trng_kind = TRNG_NONE;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_NO_ENTROPY);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(WO) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NOT_AVAILABLE);
     nothing_started();
 }
 static void dead_trng(int kind)

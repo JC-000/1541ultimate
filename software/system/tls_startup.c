@@ -71,12 +71,13 @@ tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
         printf("TLS: no memory for the locks\n");
         return TLS_SOFT_FAILED;
     }
-    int engine = engine_detect_start(); // also gets the TRNG's presence
+    // The engine first: without it the device has no TLS (90), whatever its TRNG
+    // does, and with ENGINE_DETECT=1 no TRNG and no engine are the same FPGA.
+    if (!engine_detect_start()) { // also gets the TRNG's presence
+        return TLS_SOFT_NOT_AVAILABLE;
+    }
     if (!trng_present()) {
         return TLS_SOFT_NO_ENTROPY;
-    }
-    if (!engine) {
-        return TLS_SOFT_NOT_AVAILABLE;
     }
     if (!trng_delivers()) {
         return TLS_SOFT_NO_ENTROPY;
