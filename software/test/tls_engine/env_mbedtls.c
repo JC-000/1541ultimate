@@ -139,7 +139,7 @@ int env_has_bundle(void)
 
 int env_offers_ecdsa_sha512(void)
 {
-    return 0; // Mbed TLS ties 0x0603 to secp521r1 while TLS 1.3 is offered (ssl_misc.h, sig_alg_is_supported)
+    return 1; // secp521r1 is compiled in, for verification
 }
 
 int env_has_hybrid(void)
@@ -147,11 +147,12 @@ int env_has_hybrid(void)
     return 0; // Mbed TLS 4.1 has no ML-KEM
 }
 
-// What Mbed TLS 4.1.2 offers with this configuration when TLS 1.3 and 1.2 are both allowed: ECDSA on P-256 and P-384,
-// RSA-PSS and PKCS#1 v1.5 with SHA-2. No 0x0603 (see above)
+// What Mbed TLS 4.1.2 offers with this configuration when TLS 1.3 and 1.2 are both allowed: ECDSA on P-256, P-384
+// and P-521,
+// RSA-PSS and PKCS#1 v1.5 with SHA-2
 int env_sigalgs(const uint16_t **list)
 {
-    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
+    static const uint16_t algs[] = { 0x0403, 0x0503, 0x0603, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
     *list = algs;
     return (int)(sizeof(algs) / sizeof(algs[0]));
 }

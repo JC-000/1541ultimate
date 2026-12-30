@@ -141,7 +141,10 @@ static const int tls_ciphersuites[] = {
 // 2048-8192 (an 8192-bit modexp on the ESP32). mbedTLS keeps the pointer, so static.
 static const uint16_t tls_groups[] = {
     MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+#ifndef TLS_ENGINE_PORT // in the port secp521r1 is compiled in to verify signatures only, in software
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+#endif
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE
 };
 

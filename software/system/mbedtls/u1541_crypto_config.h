@@ -33,6 +33,13 @@
 #define PSA_WANT_ECC_SECP_R1_256                1
 #define PSA_WANT_ECC_SECP_R1_384                1
 #define PSA_WANT_ECC_MONTGOMERY_255             1
+/* P-521 to verify signatures that servers' certificates carry (a P-521 root, or an intermediate nobody needs but that
+ * would end the handshake if it could not be read). Software only: the field engine has no 521 bits, the driver
+ * declines it. The library has no switch for "verify only"; TLS offers no secp521r1 group (tls_engine.c). The
+ * signature algorithm ecdsa_secp521r1_sha512 is offered. Not in the build without software ECC. */
+#if !defined(U1541_ECC_NO_SOFTWARE_FALLBACK)
+#define PSA_WANT_ECC_SECP_R1_521                1
+#endif
 
 /* Key types. RSA_KEY_PAIR_BASIC is required by the 4.1.2 config check for
  * ECDHE-RSA although a client never holds an RSA private key. */

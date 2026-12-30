@@ -480,11 +480,10 @@ static void rows_ca(void)
     ROW("SET_CA refused: not a CA");
     n = cert_der(leaf_rsa, der, sizeof(der));
     CHECK(tls_set_ca(der, n, 7, &reject) == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "reject %u", reject);
-    ROW("SET_CA refused: a secp521r1 key");
+    ROW("SET_CA takes a secp521r1 CA");
     n = cert_der(p521, der, sizeof(der));
     ret = tls_set_ca(der, n, 7, &reject);
-    CHECK(ret != ESP_OK, "accepted");
-    CHECK(open_raw(0, 1, &cu, &reason) == ESP_ERR_INVALID_STATE && reason == TLS_OPEN_REASON_NO_CUSTOM_CA, "held");
+    CHECK(ret == ESP_OK && reject == TLS_CA_REJECT_NONE, "ret %d reject %u", ret, reject);
     tls_close_all();
 
     ROW("a session keeps the CA it was opened with");
@@ -1405,6 +1404,64 @@ static void rows_sha512_preferred(void)
     }
 }
 
+// ---- secp521r1: signatures are verified, the group is never offered ----
+
+static void rows_p521(void)
+{
+    cert_t *root521 = cert_make("root521", KEY_P521, NULL, NULL, 1, -DAY, 2 * DAY, "SHA512");
+    cert_t *inter521 = cert_make("inter521", KEY_P521, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *unneeded = cert_make("unneeded521", KEY_P521, root521, NULL, 1, -DAY, 2 * DAY, "SHA512");
+    cert_t *under_root = cert_make("under 521 root", KEY_P256, root521, "leaf.test", 0, -DAY, 2 * DAY, "SHA512");
+    cert_t *under_inter = cert_make("under 521", KEY_P256, inter521, "leaf.test", 0, -DAY, 2 * DAY, "SHA512");
+    cert_t *leaf521 = cert_make("leaf521", KEY_P521, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("secp521r1: a certificate in the list that the chain does not need, last, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        cfg.more[0] = unneeded;
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, 29, v == V12, leaf256);
+        drop(c);
+        ROW("secp521r1: the same in the middle of the list, 0x%04x", v);
+        cfg.more[1] = inter256;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, 29, v == V12, leaf256);
+        drop(c);
+        ROW("secp521r1: a CA's signature on the leaf, 0x%04x", v);
+        cfg = server_of(v, under_root);
+        c = custom(&cfg, root521, PEER_NORMAL, 0);
+        expect_up(c, v, 0, 29, v == V12, under_root);
+        exchange(c);
+        ROW("secp521r1: an intermediate's signature on the leaf, 0x%04x", v);
+        cfg = server_of(v, under_inter);
+        cfg.inter = inter521;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, 29, v == V12, under_inter);
+        drop(c);
+        ROW("secp521r1: a leaf key under another root is still refused, 0x%04x", v);
+        cfg = server_of(v, under_root);
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+    }
+    if (env_has_bundle()) {
+        server_cfg_t cfg = server_of(V13, under_root);
+        roots(root521, NULL, NULL);
+        bundle("a secp521r1 root of the table", &cfg, 0);
+    }
+    // A secp521r1 key in the leaf: TLS 1.3 names the curve in the signature algorithm; TLS 1.2 ties it to the groups
+    // offered, which do not have it
+    ROW("secp521r1 leaf key, TLS 1.3");
+    server_cfg_t cfg = server_of(V13, leaf521);
+    conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+    expect_up(c, V13, 0, 29, 0, leaf521);
+    drop(c);
+    ROW("secp521r1 leaf key, TLS 1.2: refused");
+    cfg = server_of(V12, leaf521);
+    c = custom(&cfg, root256, PEER_NORMAL, 0);
+    expect_failed(c, TLS_FAIL_NONE);
+    CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+}
+
 int main(void)
 {
     env_init();
@@ -1431,6 +1488,7 @@ int main(void)
     rows_record_sizes();
     rows_chains();
     rows_sha512_preferred();
+    rows_p521();
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

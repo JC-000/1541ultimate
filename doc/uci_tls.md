@@ -272,6 +272,9 @@ differs from the module's:
 - BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
   A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
   server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
+- secp521r1 is for signatures only, in software. Its signature algorithm (ecdsa_secp521r1_sha512) is offered, so TLS
+  1.3 accepts a server with a P-521 key; a TLS 1.2 server with one is refused, because TLS 1.2 ties the certificate's
+  curve to the groups offered.
 
 | Flag | Meaning |
 |---|---|
@@ -283,7 +286,8 @@ Policy of the module's client, for both versions:
 - TLS 1.2 suites: ECDHE-ECDSA and ECDHE-RSA with AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305 (`C02B C02C C02F C030
   CCA9 CCA8`). TLS 1.3 suites `1301 1302 1303`. No CBC, static key exchange, finite-field DH, PSK or SHA-1/MD5
   signatures.
-- Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1.
+- Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1 (the engine on the Ultimate does not offer
+  secp521r1; it verifies secp521r1 certificate signatures).
 - TLS 1.2 offers the extended master secret and accepts a server without it; bit 0 of byte 7 tells which. No
   renegotiation, no client certificates, no session tickets or resumption: what the missing secret would matter for.
   `13,...: NO EMS` is answered only for a TLS 1.2 ServerHello that cannot be read for it.

@@ -1,12 +1,15 @@
 /* root_table_test.c: the shipped trust root table (software/system/trust_roots) against Mbed TLS with the firmware's
  * configuration: every root's recorded subject and key identifier are what the library parses, the lookups find them,
  * and the Mbed TLS CA callback gives a child the roots that carry its issuer's name. */
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "mbedtls/platform.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/pk.h"
+#include "ecc_psa_driver.h"
 #include "psa/crypto.h"
 #include "root_table.h"
 #include "roots_mbedtls.h"
@@ -15,25 +18,6 @@
 static int checks, failures;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
                               printf(__VA_ARGS__); printf("\n"); } } while (0)
-
-// The roots of the list that this library configuration cannot parse, by a name in their subject. The Mbed TLS back end
-// does not have them as trusted roots: the one has a secp521r1 key. A change of the list or of the configuration shows
-// here.
-static const char *const unparseable[] = {
-    "e-Szigno TLS Root CA 2023",
-};
-#define UNPARSEABLE (sizeof(unparseable) / sizeof(unparseable[0]))
-
-static int contains(const uint8_t *d, size_t len, const char *s)
-{
-    size_t n = strlen(s);
-    for (size_t i = 0; i + n <= len; i++) {
-        if (!memcmp(d + i, s, n)) {
-            return 1;
-        }
-    }
-    return 0;
-}
 
 // How many certificates the callback gives for this issuer name, and whether "want" is one of them
 static int callback(const root_table_t *t, const uint8_t *name, size_t len, const uint8_t *want, int *found)
@@ -58,6 +42,28 @@ static int callback(const root_table_t *t, const uint8_t *name, size_t len, cons
     return n;
 }
 
+// A real secp521r1 signature, the root's own, through the library with the driver registered: the driver is asked,
+// declines (the field engine has no 521 bits) and the built-in code verifies
+static void verify_p521(mbedtls_x509_crt *crt)
+{
+    uint8_t hash[64], sig[160];
+    size_t n = 0;
+    CHECK(crt->MBEDTLS_PRIVATE(sig_md) == MBEDTLS_MD_SHA512, "digest of the root's signature");
+    CHECK(psa_hash_compute(PSA_ALG_SHA_512, crt->tbs.p, crt->tbs.len, hash, sizeof(hash), &n) == PSA_SUCCESS, "hash");
+    size_t sig_len = crt->MBEDTLS_PRIVATE(sig).len;
+    CHECK(sig_len <= sizeof(sig), "signature of %zu bytes", sig_len);
+    memcpy(sig, crt->MBEDTLS_PRIVATE(sig).p, sig_len);
+    unsigned calls = ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH), errors = ecc_psa_driver_engine_errors();
+    for (int bad = 0; bad < 2; bad++) {
+        sig[sig_len - 1] ^= (uint8_t)bad;
+        int ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, &crt->pk, MBEDTLS_MD_SHA512, hash, n, sig, sig_len);
+        CHECK(bad ? ret != 0 : ret == 0, "verify %s: -0x%04x", bad ? "of a changed signature" : "", (unsigned)-ret);
+    }
+    CHECK(ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH) == calls + 2, "the driver was asked %u times",
+          ecc_psa_driver_calls(ECC_PSA_VERIFY_HASH) - calls);
+    CHECK(ecc_psa_driver_engine_errors() == errors, "engine errors");
+}
+
 int main(void)
 {
     const root_table_t *t = &root_table_bundle;
@@ -66,7 +72,7 @@ int main(void)
     CHECK(psa_crypto_init() == PSA_SUCCESS, "psa");
     CHECK(t->count >= 100, "%u roots", t->count);
 
-    int seen[UNPARSEABLE] = { 0 }, shared = 0;
+    int shared = 0, p521 = 0;
     for (unsigned i = 0; i < t->count; i++) {
         const root_entry_t *e = &t->entries[i];
         size_t len;
@@ -104,37 +110,25 @@ int main(void)
         mbedtls_x509_crt crt;
         mbedtls_x509_crt_init(&crt);
         int ret = mbedtls_x509_crt_parse_der(&crt, der, len);
-        int u = -1;
-        for (unsigned k = 0; k < UNPARSEABLE; k++) {
-            if (contains(subject, e->subject_len, unparseable[k])) {
-                u = (int)k;
-            }
+        CHECK(ret == 0, "entry %u does not parse: -0x%04x", i, (unsigned)-ret);
+        if (ret == 0) {
+            CHECK(crt.subject_raw.len == e->subject_len && !memcmp(crt.subject_raw.p, subject, e->subject_len),
+                  "entry %u: subject", i);
+            CHECK(crt.subject_key_id.len == e->skid_len &&
+                  (!e->skid_len || !memcmp(crt.subject_key_id.p, der + e->skid, e->skid_len)),
+                  "entry %u: key identifier, %zu and %u bytes", i, crt.subject_key_id.len, e->skid_len);
+            int found = 0;
+            int dated = !mbedtls_x509_time_is_past(&crt.valid_to) && !mbedtls_x509_time_is_future(&crt.valid_from);
+            callback(t, subject, e->subject_len, der, &found);
+            CHECK(found == dated, "entry %u: callback", i);
         }
-        if (u >= 0 && ret != 0) {
-            seen[u] = 1;
-            unsigned m = root_table_find_subject(t, subject, e->subject_len, &first);
-            int found;
-            CHECK(callback(t, subject, e->subject_len, der, &found) == (int)m - 1 && !found,
-                  "%s: the callback gives it", unparseable[u]);
-        } else {
-            CHECK(ret == 0, "entry %u does not parse: -0x%04x", i, (unsigned)-ret);
-            if (ret == 0) {
-                CHECK(crt.subject_raw.len == e->subject_len && !memcmp(crt.subject_raw.p, subject, e->subject_len),
-                      "entry %u: subject", i);
-                CHECK(crt.subject_key_id.len == e->skid_len &&
-                      (!e->skid_len || !memcmp(crt.subject_key_id.p, der + e->skid, e->skid_len)),
-                      "entry %u: key identifier, %zu and %u bytes", i, crt.subject_key_id.len, e->skid_len);
-                int found = 0;
-                int dated = !mbedtls_x509_time_is_past(&crt.valid_to) && !mbedtls_x509_time_is_future(&crt.valid_from);
-                callback(t, subject, e->subject_len, der, &found);
-                CHECK(found == dated, "entry %u: callback", i);
-            }
+        if ((ret == 0) && (mbedtls_pk_get_bitlen(&crt.pk) == 521)) {
+            p521++;
+            verify_p521(&crt);
         }
         mbedtls_x509_crt_free(&crt);
     }
-    for (unsigned k = 0; k < UNPARSEABLE; k++) {
-        CHECK(seen[k], "%s now parses, or left the list", unparseable[k]);
-    }
+    CHECK(p521 == 1, "%d secp521r1 roots", p521);
 
     unsigned at;
     CHECK(!root_table_find_subject(t, NULL, 0, &at), "no name is found");
