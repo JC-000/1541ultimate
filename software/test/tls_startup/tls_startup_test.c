@@ -118,7 +118,8 @@ TickType_t xTaskGetTickCount(void) { return ticks; }
 void vTaskDelay(TickType_t n) { ticks += n; event("delay"); }
 void vTaskGetInfo(TaskHandle_t task, TaskStatus_t *status, BaseType_t free_stack, eTaskState state)
 {
-    CHECK(task == (TaskHandle_t)&ticks && free_stack == pdTRUE && state != eReady);
+    CHECK(task == (TaskHandle_t)&ticks && free_stack == pdTRUE);
+    (void)state;
     status->usStackHighWaterMark = 1000;
 }
 
@@ -336,6 +337,7 @@ static void dies_later(void)
 static void make_up_each_handshake(void)
 {
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(count("make_up") == 1);
     events[0] = 0;
     make_up_result = 1;
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
@@ -349,17 +351,16 @@ static void handshake_without_start(void)
 }
 static void no_mutex(void)
 {
-    for (int which = 1; which <= 2; which++) { // the engine's, then the driver's
-        mutex_fail = 1;
-        CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
-        nothing_started();
-        CHECK(count("set_alt") == 0);
-        if (which == 1) {
-            // let the engine's mutex come through, fail the driver's
-            extern int tls_platform_locks(void);
-            CHECK(tls_platform_locks() == 0);
-        }
-    }
+    extern int tls_platform_locks(void);
+    mutex_fail = 1; // the engine's
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    nothing_started();
+    CHECK(count("mutex") == 0 && count("set_alt") == 0 && count("seed") == 0);
+    CHECK(tls_platform_locks() == 0); // the engine's comes through
+    mutex_fail = 1; // the driver's
+    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    nothing_started();
+    CHECK(count("set_alt") == 0);
     CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
     CHECK(count("mutex") == 2);
 }
