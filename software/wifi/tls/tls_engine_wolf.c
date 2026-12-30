@@ -309,7 +309,10 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         }
     }
     if (ret == 0) {
+        // The key shares of the ClientHello are made here: part of the handshake time, as in tls_engine.c
+        int64_t start = esp_timer_get_time();
         ret = wolf_ecc_connection_new(s->ctx, &s->ssl);
+        s->stats.handshake_us = (uint32_t)(esp_timer_get_time() - start);
     }
     if (ret == 0) {
         wolfSSL_SetIOReadCtx(s->ssl, s);
