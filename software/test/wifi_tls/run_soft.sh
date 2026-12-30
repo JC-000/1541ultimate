@@ -136,7 +136,8 @@ $CXX $NET $FLAGS $NETINC -I"$SOFTWARE/test/tls_engine" $LIBINC -c "$HERE/net_sof
 $CC -std=gnu11 -O1 -g $SAN -I"$SOFTWARE/test/tls_engine" -I"$OPENSSL_DIR/include" \
     -c "$SOFTWARE/test/tls_engine/table_server.c" -o "$O/table_server.o"
 
-$CXX $SAN "$O"/*.o $LIBS -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/netsoft"
+# -rdynamic: the allocation sweep names the functions on the stack
+$CXX $SAN -rdynamic "$O"/*.o $LIBS -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/netsoft"
 if [ "$SOFT" = both ]; then
     status=0
     $GUARD "$OUT/netsoft" mbedtls || status=1

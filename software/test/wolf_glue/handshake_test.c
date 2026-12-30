@@ -1479,7 +1479,7 @@ static void reused_context(void)
     CHECK(heap_live == before, "%s: %ld bytes more", p.name, heap_live - before);
 
     // Fifty servers with an intermediate each
-    char chain[20], key[20];
+    char chain[32], key[32]; // gcc sizes "%02d" for any int
     hs_t m = { "50 intermediates, one context", "p256-root", chain, key, "any", WOLFSSL_ECC_X25519, NULL };
     ctx = context_new();
     load_roots(ctx, &m);

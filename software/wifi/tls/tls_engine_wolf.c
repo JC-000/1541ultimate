@@ -810,7 +810,9 @@ int tls_step(uint8_t slot, uint16_t tag, uint8_t flags, const uint8_t *ct_in, in
             s->in_len -= s->in_off;
             s->in_off = 0;
         }
-        memcpy(s->in_buf + s->in_len, ct_in, ct_in_len);
+        if (ct_in_len) { // ct_in may be NULL then
+            memcpy(s->in_buf + s->in_len, ct_in, ct_in_len);
+        }
         s->in_len += ct_in_len;
         s->stats.ct_in_bytes += ct_in_len;
         if (s->stats.state == TLS_STATE_HANDSHAKING) {
