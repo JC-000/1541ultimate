@@ -76,7 +76,7 @@ static int in_order(const char *names)
 // ---- FreeRTOS -------------------------------------------------------------------
 struct stub_mutex { int held; int deleted; char name[16]; };
 static struct stub_mutex mutexes[32];
-static int mutex_count, mutex_fail;
+static int mutex_count, mutex_fail, give_fails;
 static int mutex_asked, mutex_fail_at = -1; // the N-th creation, from 0, fails once
 static TickType_t ticks;
 static jmp_buf *assert_trap;
@@ -121,6 +121,9 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t m, TickType_t wait)
 BaseType_t xSemaphoreGive(SemaphoreHandle_t m)
 {
     CHECK(m->held);
+    if (give_fails) {
+        return pdFALSE;
+    }
     m->held = 0;
     return pdTRUE;
 }
@@ -525,6 +528,9 @@ static void locks(void)
     events[0] = 0;
     CHECK(alt_cond_wait(NULL, &a) == 0); // released, waited, taken again
     CHECK(count("delay") == 1);
+    give_fails = 1; // a release that fails is the library's to know
+    CHECK(alt_unlock(&a) == MBEDTLS_ERR_THREADING_USAGE_ERROR);
+    give_fails = 0;
     CHECK(alt_unlock(&a) == 0 && alt_unlock(&b) == 0);
     alt_destroy(&a);
     CHECK(mutexes[first].deleted);
