@@ -107,8 +107,11 @@ int env_has_hybrid(void)
     return 1;
 }
 
+// ECDSA with SHA-2 (SHA-512 included), RSA-PSS for both kinds of RSA key, then PKCS#1 v1.5
 int env_sigalgs(const uint16_t **list)
 {
-    (void)list;
-    return 0;
+    static const uint16_t algs[] = { 0x0603, 0x0503, 0x0403, 0x0806, 0x080b, 0x0805, 0x080a, 0x0804, 0x0809,
+                                     0x0601, 0x0501, 0x0401 };
+    *list = algs;
+    return (int)(sizeof(algs) / sizeof(algs[0]));
 }

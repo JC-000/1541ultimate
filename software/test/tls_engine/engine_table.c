@@ -1520,6 +1520,10 @@ static void rows_sha512_preferred(void)
     }
 }
 
+// One group of rows, with what it counted
+#define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
+                         printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
+
 int main(void)
 {
     env_init();
@@ -1527,28 +1531,28 @@ int main(void)
     env_set_clock(now);
     make_pki();
 
-    rows_api();
-    rows_ca();
-    rows_suites_groups();
-    rows_client_hello();
-    rows_large_records();
-    rows_ems();
-    rows_signatures();
-    rows_certificates();
-    rows_ca_dates();
-    rows_same_key_intermediate();
-    rows_client_certificate();
-    rows_pin();
-    rows_bundle();
-    rows_versions_alerts();
-    rows_entropy_mid_handshake();
-    rows_abort_slots_steps();
-    rows_retry();
-    rows_no_common_group();
-    rows_tls12_policy();
-    rows_record_sizes();
-    rows_chains();
-    rows_sha512_preferred();
+    GROUP(rows_api);
+    GROUP(rows_ca);
+    GROUP(rows_suites_groups);
+    GROUP(rows_client_hello);
+    GROUP(rows_large_records);
+    GROUP(rows_ems);
+    GROUP(rows_signatures);
+    GROUP(rows_certificates);
+    GROUP(rows_ca_dates);
+    GROUP(rows_same_key_intermediate);
+    GROUP(rows_client_certificate);
+    GROUP(rows_pin);
+    GROUP(rows_bundle);
+    GROUP(rows_versions_alerts);
+    GROUP(rows_entropy_mid_handshake);
+    GROUP(rows_abort_slots_steps);
+    GROUP(rows_retry);
+    GROUP(rows_no_common_group);
+    GROUP(rows_tls12_policy);
+    GROUP(rows_record_sizes);
+    GROUP(rows_chains);
+    GROUP(rows_sha512_preferred);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);
