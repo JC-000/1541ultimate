@@ -1611,13 +1611,8 @@ static void rows_pin(void)
         ROW("PIN: the right key, RSA of 1024 bits, 0x%04x", v);
         cfg = server_of(v, weak);
         c = pinned(&cfg, weak, PEER_NORMAL);
-        if (env_takes_short_rsa_pin()) {
-            expect_up(c, v, 0, env_group(v), v == V12, weak);
-            drop(c);
-        } else {
-            expect_failed(c, TLS_FAIL_CERT_VERIFY);
-            CHECK(c->r.verify_flags == VERIFY_BAD_KEY, "verify 0x%x", c->r.verify_flags);
-        }
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_BAD_KEY, "verify 0x%x", c->r.verify_flags);
 
         // A server that shows the pinned certificate and does not have its key
         for (int custom_too = 0; custom_too < 2; custom_too++) {
@@ -3407,19 +3402,19 @@ static void rows_ca_upload_keys(void)
 }
 
 // The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
-// as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
+// as by the modulus: 65537 at most (what certificates use; 3 is met too), and 2048 to 4096 bits, for every key in every
+// mode
 static void rows_rsa_limits(void)
 {
     cert_t *root = cert_make("rsa limit root", KEY_RSA2048, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     server_cfg_t cfg = { .leaf = cert_make("e3 leaf", KEY_RSA2048_E3, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
     connects("a server key with exponent 3", &cfg, root);
-    if (!env_bounds_rsa()) {
-        return;
-    }
     static const struct { const char *name; key_type_t key; } bad[] = {
         { "exponent 65539", KEY_RSA2048_E65539 },
         { "a 32 bit exponent", KEY_RSA4096_E32 },
         { "4608 bits", KEY_RSA4608 },
+        { "1024 bits", KEY_RSA1024 },
+        { "2040 bits", KEY_RSA2040 },
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         char what[120];
@@ -3457,6 +3452,8 @@ static void rows_rsa_limits(void)
                     pump(c);
                     expect_failed(c, TLS_FAIL_CERT_VERIFY);
                     CHECK(c->r.verify_flags != 0, "verify 0x%x", c->r.verify_flags);
+                    // The server's own key: the same answer in every mode, on both engines
+                    CHECK(k != 0 || c->r.verify_flags == VERIFY_BAD_KEY, "verify 0x%x", c->r.verify_flags);
                     drop(c);
                 }
             }

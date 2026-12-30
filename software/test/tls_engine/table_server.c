@@ -80,6 +80,7 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_RSA2048_E65539: k = rsa_with_exponent(2048, 65539); break;
         case KEY_RSA4096_E32: k = rsa_with_exponent(4096, 0xfffffffbUL); break;
         case KEY_RSA4608: k = EVP_RSA_gen(4608); break;
+        case KEY_RSA2040: k = EVP_RSA_gen(2040); break;
         default: k = EVP_RSA_gen(4096); break;
         }
         MUST(k);

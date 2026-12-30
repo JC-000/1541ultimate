@@ -1,7 +1,7 @@
 /*
  * tls_verify_guard.c: see tls_verify_guard.h.
  *
- * Never computed, budget or not: secp521r1 (11 s a verification or so in software; such a certificate still parses, so
+ * Never computed, budget or not: RSA under 2048 or over 4096 bits (a pinned server key included), secp521r1 (11 s a verification or so in software; such a certificate still parses, so
  * one that no path needs does no harm), any other curve than secp256r1 and secp384r1, RSA with a long public exponent.
  */
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS // the message in the SSL context (u1541_ssl_read_record)
@@ -92,7 +92,7 @@ static uint32_t cost_of(mbedtls_svc_key_id_t key)
         }
         return (bits == 256) ? TLS_VERIFY_COST_P256_MS : (bits == 384) ? TLS_VERIFY_COST_P384_MS : 0;
     }
-    if (!PSA_KEY_TYPE_IS_RSA(type) || bits > 4096 || !short_exponent(key)) {
+    if (!PSA_KEY_TYPE_IS_RSA(type) || bits < TLS_VERIFY_MIN_RSA_BITS || bits > 4096 || !short_exponent(key)) {
         return 0;
     }
     return (bits <= 2048) ? TLS_VERIFY_COST_RSA2048_MS

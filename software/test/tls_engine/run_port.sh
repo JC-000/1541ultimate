@@ -120,5 +120,6 @@ $GUARD "$OUT/engine_table"
 # The shipped table against the library, with the engine table's platform (the model engine, the stubbed TRNG)
 $P $PORT -I"$HERE" $W -c "$HERE/root_table_test.c" -o "$OUT/product/root_table_test.o"
 $CXX $SAN "$OUT/product/root_table_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/env_clock.o" "$OUT/env/field_engine_model.o" \
-    "$OUT"/path/*.o "$OUT/libmbed.a" -lpthread -o "$OUT/root_table_test"
+    "$OUT/env/table_server.o" \
+    "$OUT"/path/*.o "$OUT/libmbed.a" -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/root_table_test"
 $GUARD "$OUT/root_table_test"

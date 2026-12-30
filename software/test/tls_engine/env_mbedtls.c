@@ -16,9 +16,8 @@
 #include "trng.h"
 #include "trng_mbedtls.h"
 #include "table_env.h"
-#include "mbedtls/x509_crt.h"
+#include "table_server.h"
 #include "root_table.h"
-#include "tls_x509_rules.h"
 
 static field_engine_t fe;
 static pthread_mutex_t driver_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -145,19 +144,16 @@ void env_set_roots(const uint8_t *const der[], const int len[], int count)
 {
     int at = 0;
     for (int i = 0; i < count; i++) {
-        mbedtls_x509_crt crt;
-        mbedtls_x509_crt_init(&crt);
-        if ((i >= 8) || (at + len[i] > (int)sizeof(roots_der)) ||
-            (u1541_x509_crt_parse_der(&crt, der[i], (size_t)len[i]) != 0)) {
-            printf("env: root %d of the test table does not fit or parse\n", i);
+        if ((i >= 8) || (at + len[i] > (int)sizeof(roots_der))) {
+            printf("env: root %d of the test table does not fit\n", i);
             exit(2);
         }
+        int n = 0;
+        int subject = cert_der_subject(der[i], len[i], &n);
         memcpy(roots_der + at, der[i], (size_t)len[i]);
         roots_entries[i] = (root_entry_t){ .der = (uint32_t)at, .der_len = (uint16_t)len[i],
-                                           .subject = (uint16_t)(crt.subject_raw.p - crt.raw.p),
-                                           .subject_len = (uint16_t)crt.subject_raw.len };
+                                           .subject = (uint16_t)subject, .subject_len = (uint16_t)n };
         at += len[i];
-        mbedtls_x509_crt_free(&crt);
     }
     qsort(roots_entries, (size_t)count, sizeof(roots_entries[0]), by_subject);
     roots_table.count = (unsigned)count;
@@ -189,11 +185,6 @@ int env_takes_same_key_intermediate(void)
 int env_takes_top_level_wildcard(void)
 {
     return 1;
-}
-
-int env_takes_short_rsa_pin(void)
-{
-    return 1; // PIN clears every verify flag, the weak key one too
 }
 
 // DNS names and addresses (system/tls_x509_rules.h)
@@ -250,12 +241,6 @@ int env_picks_usable_issuer(void)
 int env_caps_chain(void)
 {
     return 1; // tls_verify_guard.c
-}
-
-// Not on this tree: the guard of the soft-CPU back end has the rule (softcpu/tls-local)
-int env_bounds_rsa(void)
-{
-    return 0;
 }
 
 void env_count_verifications(void)

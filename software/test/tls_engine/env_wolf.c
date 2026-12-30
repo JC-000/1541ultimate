@@ -116,12 +116,6 @@ int env_takes_top_level_wildcard(void)
     return 0;
 }
 
-// The glue refuses every RSA operation with a key under 2048 bits, the CertificateVerify check included
-int env_takes_short_rsa_pin(void)
-{
-    return 0;
-}
-
 int env_has_all_name_forms(void)
 {
     return 1;
@@ -210,11 +204,6 @@ int env_picks_usable_issuer(void)
 }
 
 int env_caps_chain(void)
-{
-    return 1;
-}
-
-int env_bounds_rsa(void)
 {
     return 1;
 }

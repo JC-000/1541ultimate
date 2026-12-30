@@ -43,6 +43,8 @@ extern "C" {
 
 // A longer public exponent is not computed: its cost grows with its length. 65537 is what certificates use.
 #define TLS_VERIFY_MAX_RSA_EXPONENT 65537u
+// A shorter modulus is not used in any mode: under PIN the key is all there is (the wolfSSL engine: the same)
+#define TLS_VERIFY_MIN_RSA_BITS     2048
 
 typedef struct {
     uint32_t cost_ms;

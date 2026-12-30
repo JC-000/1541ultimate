@@ -25,8 +25,6 @@ typedef struct {
 const env_hello_t *env_hello(int only13);
 // The group a server with its default groups ends up with, in this version
 uint16_t env_group(int version);
-// Whether PIN takes a pinned RSA key of 1024 bits (the signature made with it is all that stands for the server)
-int env_takes_short_rsa_pin(void);
 // Whether an intermediate that has the public key of the trusted CA is taken for a certificate of its own
 int env_takes_same_key_intermediate(void);
 // Whether a wildcard directly under a top level name ("*.test") covers names there
@@ -67,9 +65,6 @@ int env_picks_usable_issuer(void);
 
 // Whether a certificate list of more than 6 certificates or 12,288 bytes is refused (93, 0x100)
 int env_caps_chain(void);
-// Whether a server's RSA key is refused before any operation with it when its public exponent is over 65537 or its
-// modulus over 4096 bits
-int env_bounds_rsa(void);
 // Counts the signature verifications from now on; env_verifications() gives the number, -1 where this build cannot tell
 void env_count_verifications(void);
 int env_verifications(void);
