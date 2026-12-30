@@ -582,28 +582,6 @@ static __attribute__((unused)) void copy_live(void)
     }
 }
 
-#endif
-
-#ifdef RESIDUE12
-// The premaster secret, from the device that computes it
-static byte premaster[48];
-static int premaster_size;
-
-static int keep_shared(int devId, wc_CryptoInfo *info, void *ctx)
-{
-    int ret = wolf_ecc_cb(devId, info, ctx);
-
-    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_CURVE25519) {
-        premaster_size = 32;
-        memcpy(premaster, info->pk.curve25519.out, 32);
-    }
-    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_ECDH) {
-        premaster_size = (int)*info->pk.ecdh.outlen;
-        memcpy(premaster, info->pk.ecdh.out, (size_t)premaster_size);
-    }
-    return ret;
-}
-
 // Whether 16 bytes of the secret in a row are in the area: as they are, in the
 // opposite order, or as the words of SHA-256 and SHA-512 hold them
 static int found_in(const byte *area, size_t size, const byte *secret, int n)
@@ -632,6 +610,28 @@ static int found_in(const byte *area, size_t size, const byte *secret, int n)
         }
     }
     return 0;
+}
+
+#endif
+
+#ifdef RESIDUE12
+// The premaster secret, from the device that computes it
+static byte premaster[48];
+static int premaster_size;
+
+static int keep_shared(int devId, wc_CryptoInfo *info, void *ctx)
+{
+    int ret = wolf_ecc_cb(devId, info, ctx);
+
+    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_CURVE25519) {
+        premaster_size = 32;
+        memcpy(premaster, info->pk.curve25519.out, 32);
+    }
+    if (ret == 0 && info->algo_type == WC_ALGO_TYPE_PK && info->pk.type == WC_PK_TYPE_ECDH) {
+        premaster_size = (int)*info->pk.ecdh.outlen;
+        memcpy(premaster, info->pk.ecdh.out, (size_t)premaster_size);
+    }
+    return ret;
 }
 
 // What a TLS 1.2 handshake derives, by name. 'heap_may' marks what a connection
