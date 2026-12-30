@@ -13,8 +13,13 @@ for f in "$R"/src/ssl.c "$R"/src/internal.c "$R"/src/tls.c "$R"/src/tls13.c "$R"
     case $(basename "$f" .c) in
         misc|evp|evp_pk|sp_x86_64|sp_arm*|sp_riscv64|sp_cortexm|sp_dsp32|sp_sm2*|sp_c64) continue ;;
     esac
-    $CC $FL -w -c "$f" -o "$OUT/lib/$(basename "$f" .c).o"
+    # The length of the server's certificate list is measured before TLS 1.3 reads it (wolf_ecc_cb.c)
+    measure=
+    [ "$(basename "$f" .c)" = tls13 ] && measure=-DProcessPeerCerts=wolf_ecc_process_peer_certs
+    $CC $FL $measure -w -c "$f" -o "$OUT/lib/$(basename "$f" .c).o"
 done
+riscv32-unknown-elf-nm "$OUT/lib/tls13.o" | grep -q "U wolf_ecc_process_peer_certs" ||
+    { echo "tls13.c does not measure the server's certificate list"; exit 1; }
 riscv32-unknown-elf-ar rcs "$OUT/lib.a" "$OUT"/lib/*.o
 for f in wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe; do
     # QEMU has no field engine and no TRNG: the model and the seed of depth_rv32.c

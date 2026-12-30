@@ -35,8 +35,13 @@ if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libwolf.a" ]; then
     } | while read -r source; do
         printf '%s\0%s\0' "$source" "$OUT/obj/$(basename "$source" .c).o"
     done | xargs -0 -n 2 -P "$JOBS" sh -c '$0 -c "$1" -o "$2"' "$CC -std=gnu99 -w $FLAGS $SAN $(echo $INCLUDES)"
+    # The length of the server's certificate list is measured before TLS 1.3 reads it (wolf_ecc_cb.c)
+    $CC -std=gnu99 -w $FLAGS $SAN $INCLUDES -DProcessPeerCerts=wolf_ecc_process_peer_certs -c "$WOLF/src/tls13.c" \
+        -o "$OUT/obj/tls13.o"
     ar rcs "$OUT/libwolf.a" "$OUT"/obj/*.o 2>/dev/null
 fi
+nm "$OUT/libwolf.a" 2>/dev/null | grep -q "U _\{0,1\}wolf_ecc_process_peer_certs" ||
+    { echo "tls13.c does not measure the server's certificate list (build the library anew: LIB_REUSE=0)"; exit 1; }
 
 rm -rf "$OUT/path" "$OUT/env"
 mkdir -p "$OUT/path" "$OUT/env"
@@ -64,6 +69,11 @@ link() {
 $CC -std=gnu11 -O1 -g $SAN $PORT -I"$HERE" $W -c "$HERE/engine_table.c" -o "$OUT/engine_table.o"
 link "$OUT/engine_table.o" "$OUT/engine_table"
 $GUARD "$OUT/engine_table"
+
+# The walk over a certificate list, on random input
+$CC -std=gnu11 -O1 -g $SAN $FLAGS $INCLUDES $W -c "$HERE/list_walk_test.c" -o "$OUT/list_walk_test.o"
+link "$OUT/list_walk_test.o" "$OUT/list_walk_test"
+$GUARD "$OUT/list_walk_test"
 
 if [ -f "$HERE/engine_residue_test.c" ]; then
     $P -std=gnu11 $PORT -I"$HERE" $W -c "$HERE/engine_residue_test.c" -o "$OUT/engine_residue_test.o"

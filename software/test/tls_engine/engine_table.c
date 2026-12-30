@@ -2818,6 +2818,39 @@ static void rows_size(void)
         sized("eleven certificates", &cfg, root, VERIFY_OTHER, 0);
         ladder(&cfg, root, 3, KEY_P256, 4300);
         sized("over 12,288 bytes", &cfg, root, VERIFY_OTHER, 0);
+        // Refused from the message's lengths, before one certificate of it is decoded: one that cannot be decoded at
+        // all (an Ed25519 key) behind the limit does not change the answer
+        cert_t *odd = cert_make("undecodable beyond", KEY_ED25519, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        ladder(&cfg, root, 5, KEY_P256, 0);
+        cfg.more[5] = odd;
+        sized("seven certificates, the last one not decodable", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 3, KEY_P256, 4300);
+        cfg.more[3] = odd;
+        sized("over 12,288 bytes, a certificate not decodable behind", &cfg, root, VERIFY_OTHER, 0);
+        // Self-signed certificates, whose own signature a library may check as it reads them
+        ladder(&cfg, root, 1, KEY_P256, 0);
+        for (int i = 1; i < 8; i++) {
+            char cn[24];
+            snprintf(cn, sizeof(cn), "alone %d", i);
+            cert_next_key_slot(20 + i);
+            cfg.more[i] = cert_make(cn, KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        sized("nine certificates, seven of them self-signed", &cfg, root, VERIFY_OTHER, 0);
+        // In records of any size: the lengths are read across them
+        static const int cut[] = { 61, 1000, 16384 }; // wolfSSL does not take every split of a header
+        for (unsigned i = 0; i < sizeof(cut) / sizeof(cut[0]); i++) {
+            char what[64];
+            ladder(&cfg, root, 6, KEY_P256, 0);
+            cfg.repack = cut[i];
+            cfg.suites13 = "TLS_AES_128_GCM_SHA256";
+            snprintf(what, sizeof(what), "seven certificates in records of %d", cut[i]);
+            sized(what, &cfg, root, VERIFY_OTHER, 0);
+            ladder(&cfg, root, 5, KEY_P256, 0);
+            cfg.repack = cut[i];
+            cfg.suites13 = "TLS_AES_128_GCM_SHA256";
+            snprintf(what, sizeof(what), "six certificates in records of %d", cut[i]);
+            sized(what, &cfg, root, 0, 8);
+        }
     }
     ladder(&cfg, root, 3, KEY_P256, 3000);
     sized("under 12,288 bytes", &cfg, root, 0, 8);

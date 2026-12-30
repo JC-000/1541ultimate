@@ -911,6 +911,175 @@ static int check_path_lengths(const WOLFSSL_BUFFER_INFO *certs, int count)
     return ret;
 }
 
+// The walk of a Certificate message: the same as the Mbed TLS engine's (tls_cert_list_too_long in
+// tls_verify_guard.c), entry by entry as the library's parser goes, stopping where it stops. An entry that does not
+// fit is one it never parses; framing that is wrong in any other way is left for it to refuse
+static size_t u24(const unsigned char *p)
+{
+    return ((size_t)p[0] << 16) | ((size_t)p[1] << 8) | p[2];
+}
+
+int wolf_ecc_cert_list_too_long(const unsigned char *p, size_t len, int tls13)
+{
+    size_t bytes = 0;
+    int n = 0;
+
+    if (tls13) { // certificate_request_context<0..255>
+        if (len < 1 || len - 1 < p[0]) {
+            return 0;
+        }
+        len -= 1 + (size_t)p[0];
+        p += 1 + (size_t)p[0];
+    }
+    if (len < 3) {
+        return 0;
+    }
+    size_t list = u24(p);
+    p += 3;
+    len -= 3;
+    if (tls13 && list < len) {
+        len = list;
+    }
+    while (len >= 3) {
+        size_t cert = u24(p);
+        p += 3;
+        len -= 3;
+        if (cert > len) {
+            break;
+        }
+        bytes += cert;
+        if (++n > WOLF_ECC_CHAIN_MAX_CERTS || bytes > WOLF_ECC_CHAIN_MAX_BYTES) {
+            return 1;
+        }
+        p += cert;
+        len -= cert;
+        if (tls13) { // extensions<0..2^16-1>
+            if (len < 2) {
+                break;
+            }
+            size_t extensions = ((size_t)p[0] << 8) | p[1];
+            if (extensions > len - 2) {
+                break;
+            }
+            p += 2 + extensions;
+            len -= 2 + extensions;
+        }
+    }
+    return 0;
+}
+
+// What the walk over records waits for
+enum {
+    WALK_RECORD,  // the 5 bytes of a record header
+    WALK_MESSAGE, // the 4 bytes of a handshake message header
+    WALK_LIST,    // the 3 bytes of the list length
+    WALK_ENTRY,   // the 3 bytes of a certificate length
+    WALK_SKIP     // the rest of a certificate, or of a message
+};
+
+// One byte of handshake messages. 1: the list is over a limit
+static int walk_byte(wolf_ecc_list_walk_t *w, unsigned char b)
+{
+    if (w->state == WALK_SKIP) {
+        w->skip--;
+        w->message--;
+    } else {
+        w->head[w->got++] = b;
+        if (w->state != WALK_MESSAGE) {
+            w->message--;
+        }
+        if (w->got < ((w->state == WALK_MESSAGE) ? 4 : 3)) {
+            // not whole yet
+        } else if (w->state == WALK_MESSAGE) {
+            w->type = w->head[0];
+            w->message = (uint32_t)u24(w->head + 1);
+            w->got = 0;
+            w->count = 0;
+            w->bytes = 0;
+            w->state = (w->type == 11 && w->message >= 3) ? WALK_LIST : WALK_SKIP;
+            w->skip = w->message;
+        } else if (w->state == WALK_LIST) {
+            w->got = 0;
+            w->state = WALK_ENTRY;
+        } else {
+            uint32_t cert = (uint32_t)u24(w->head);
+            w->got = 0;
+            if (cert > w->message) { // the parser stops here, and so does this
+                w->state = WALK_SKIP;
+                w->skip = w->message;
+            } else {
+                w->bytes += cert;
+                if (++w->count > WOLF_ECC_CHAIN_MAX_CERTS || w->bytes > WOLF_ECC_CHAIN_MAX_BYTES) {
+                    return 1;
+                }
+                w->state = WALK_SKIP;
+                w->skip = cert;
+            }
+        }
+    }
+    // What ends here
+    if (w->state == WALK_SKIP && w->skip == 0) {
+        w->state = (w->type == 11 && w->message >= 3) ? WALK_ENTRY : WALK_SKIP;
+        w->skip = w->message; // less than an entry is left over, or nothing
+    }
+    if (w->state != WALK_MESSAGE && w->message == 0) {
+        w->got = 0; // of an entry that the message ends in the middle of
+        if (w->type == 14) { // ServerHelloDone: the messages that follow are encrypted
+            w->done = 1;
+        }
+        w->state = WALK_MESSAGE;
+    }
+    return 0;
+}
+
+int wolf_ecc_list_walk(wolf_ecc_list_walk_t *w, const unsigned char *data, size_t len)
+{
+    for (size_t i = 0; i < len && !w->over && !w->done; i++) {
+        if (w->record == 0) {
+            w->rec[w->rec_got++] = data[i];
+            if (w->rec_got == 5) {
+                w->rec_got = 0;
+                w->rec_type = w->rec[0];
+                w->record = ((uint32_t)w->rec[3] << 8) | w->rec[4];
+            }
+            continue;
+        }
+        w->record--;
+        // Handshake records only: an alert or a ChangeCipherSpec between them carries none of a message, and an
+        // encrypted TLS 1.3 record says application data
+        if (w->rec_type == 22) {
+            if (w->state == WALK_RECORD) {
+                w->state = WALK_MESSAGE;
+            }
+            w->over = (uint8_t)walk_byte(w, data[i]);
+        }
+    }
+    return w->over;
+}
+
+// TLS 1.3, where the message is encrypted on the way: tls13.c calls this in place of the library's
+// ProcessPeerCerts() (compiled with -DProcessPeerCerts=wolf_ecc_process_peer_certs, the build scripts check the
+// object). The message is whole, decrypted and not looked at yet
+static int list_seen;
+
+int wolf_ecc_process_peer_certs(WOLFSSL *ssl, byte *input, word32 *inOutIdx, word32 size)
+{
+    list_seen = 1;
+    if (ssl->options.side == WOLFSSL_CLIENT_END &&
+        wolf_ecc_cert_list_too_long(input + *inOutIdx, size, 1)) {
+        SendAlert(ssl, alert_fatal, bad_certificate);
+        return MAX_CHAIN_ERROR;
+    }
+    return ProcessPeerCerts(ssl, input, inOutIdx, size);
+}
+
+int wolf_ecc_list_seen(void)
+{
+    int seen = list_seen;
+    list_seen = 0;
+    return seen;
+}
+
 static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     uint32_t bytes = 0;

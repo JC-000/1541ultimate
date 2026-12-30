@@ -117,9 +117,12 @@ typedef struct {
 } wolf_ecc_anchors_t;
 
 // A server's certificate list may hold this many certificates and bytes of them
-// (the longest of the 38 public servers looked at: 4 and 6,577), for a
-// connection with anchors or a pin. A longer one is refused before any
-// signature in it is checked
+// (the longest of the 38 public servers looked at: 4 and 6,577). A longer one is
+// refused before the first of them is decoded, from the lengths in the message:
+// TLS 1.3 by wolf_ecc_process_peer_certs() (status MAX_CHAIN_ERROR, a
+// bad_certificate alert), TLS 1.2, where the message is in the clear, by the
+// caller's wolf_ecc_list_walk() over what it receives. The chain check of the
+// connection (anchors or pin) asks again
 #define WOLF_ECC_CHAIN_MAX_CERTS 6
 #define WOLF_ECC_CHAIN_MAX_BYTES 12288
 #define WOLF_ECC_CHAIN_TOO_LONG  1
@@ -133,6 +136,27 @@ typedef struct {
 // A certificate on the way has a date that is none, a month 13 say: the
 // library compares it all the same
 #define WOLF_ECC_CHAIN_BAD_DATE 4
+
+// Whether the body of a Certificate message (behind its handshake header) is
+// over the limits. Reads nothing past len
+int wolf_ecc_cert_list_too_long(const unsigned char *body, size_t len, int tls13);
+// The same over the bytes a TLS 1.2 client receives, record by record, in pieces
+// of any size, up to the ServerHelloDone. Zero it for a new connection. 1, from
+// then on: over the limits, and the handshake is to be ended without giving the
+// library the piece
+typedef struct {
+    uint32_t record;  // bytes left of the record
+    uint32_t message; // of the handshake message
+    uint32_t skip;    // of what is passed over
+    uint32_t bytes;   // of the certificates so far
+    uint8_t rec[5], head[4];
+    uint8_t rec_got, got, rec_type, type, count, state, over, done;
+} wolf_ecc_list_walk_t;
+int wolf_ecc_list_walk(wolf_ecc_list_walk_t *walk, const unsigned char *data, size_t len);
+// What tls13.c calls in place of ProcessPeerCerts(), see above
+int wolf_ecc_process_peer_certs(WOLFSSL *ssl, byte *input, word32 *inOutIdx, word32 size);
+// Whether it has been called since the last time this was asked
+int wolf_ecc_list_seen(void);
 
 // The check of a certificate's own signature that the library makes while it parses one is not made (wolf_ecc_cb.c,
 // self_check()): it carries no trust, so it costs nothing here either.

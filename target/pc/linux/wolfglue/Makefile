@@ -53,6 +53,11 @@ endef
 
 $(OUTPUT)/libclient.a: $(GLUE)/wolfssl/user_settings.h | fetch
 	$(call BUILD_LIB,client,$(CLIENT_INC))
+	@# The length of the server's certificate list is measured before TLS 1.3 reads it (wolf_ecc_cb.c)
+	$(CC) $(CFLAGS) -w $(CLIENT_INC) -DProcessPeerCerts=wolf_ecc_process_peer_certs -c $(WOLFSSL_DIR)/src/tls13.c \
+	    -o $(OUTPUT)/client/tls13.o
+	ar rcs $@ $(OUTPUT)/client/tls13.o
+	nm $@ 2>/dev/null | grep -q "U _\{0,1\}wolf_ecc_process_peer_certs"
 
 $(OUTPUT)/libserver.a: $(GLUE)/wolfssl/user_settings.h $(TEST)/server/user_settings.h | fetch
 	$(call BUILD_LIB,server,$(SERVER_INC))

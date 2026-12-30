@@ -75,6 +75,7 @@ typedef struct {
     int path_count;
     uint8_t root_dates;        // ROOTS_WOLF_*: of such a root, once the signatures up to it have been found to hold
     uint8_t leaf_seen;
+    wolf_ecc_list_walk_t walk; // over what is received: the length of a certificate list in the clear (TLS 1.2)
     // The server's first handshake message, until it has been read (sh_note)
     uint8_t *sh;
     int sh_len;
@@ -632,6 +633,21 @@ static int undecodable(int err)
            (err == ECC_CURVE_OID_E) || (err == ASN_LEN_E);
 }
 
+// A certificate list over the limits, seen in the input before the library read it (TLS 1.2): nothing of it is
+// decoded. A bad_certificate alert in the clear, as the Mbed TLS engine sends it
+static int tls_refuse_list(tls_session_t *s, tls_step_result_t *r)
+{
+    static const uint8_t alert[] = { 21, 3, 3, 0, 2, 2, 42 };
+    r->fail_reason = TLS_FAIL_CERT_VERIFY;
+    r->verify_flags = VERIFY_OTHER;
+    if (TLS_OUT_BUF_SIZE - s->out_len >= (int)sizeof(alert)) {
+        memcpy(s->out_buf + s->out_len, alert, sizeof(alert));
+        s->out_len += sizeof(alert);
+        s->alert_out = 42;
+    }
+    return MAX_CHAIN_ERROR;
+}
+
 // Classifies a failed handshake for the Ultimate's failure reasons. The Ultimate infers nothing from bare codes.
 static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
 {
@@ -703,6 +719,9 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     }
     if (sh_refused(s)) {
         return tls_refuse_version(s, r);
+    }
+    if (s->walk.over) {
+        return tls_refuse_list(s, r);
     }
     tls_rng_gate_take_refusal(); // one left by an earlier session is not this one's
     wolf_ecc_stats_clear();
@@ -787,6 +806,7 @@ int tls_step(uint8_t slot, uint16_t tag, uint8_t flags, const uint8_t *ct_in, in
         s->stats.ct_in_bytes += ct_in_len;
         if (s->stats.state == TLS_STATE_HANDSHAKING) {
             sh_note(s, ct_in, ct_in_len);
+            wolf_ecc_list_walk(&s->walk, ct_in, ct_in_len);
         }
     }
     // While handshaking only the handshake drains in_buf, so it also runs when the input was refused:
