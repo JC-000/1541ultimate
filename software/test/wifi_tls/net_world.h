@@ -20,6 +20,8 @@ extern uint32_t world_reset_at;      // the UCI Server task notes a C64 reset at
 extern uint32_t world_abort_at;      // ... and an abort of the running command (world_abort_hook); ~0 for never
 extern void (*world_reset_hook)(void);
 extern void (*world_abort_hook)(void);
+extern bool world_queue_ok;         // false (the default): no queue, so no worker
+extern uint16_t world_task_stack;   // of the last xTaskCreate()
 extern uint32_t world_sntp;          // what sntp_utc_now() answers
 
 // A record of the pretend TLS.

@@ -28,6 +28,7 @@
 // TLS in software computes its handshakes on the worker, and asks for more (tls_soft.mk)
 #ifdef NET_WORKER_STACK_BYTES
 #define NET_WORKER_STACK (NET_WORKER_STACK_BYTES / sizeof(StackType_t))
+static_assert(NET_WORKER_STACK * sizeof(StackType_t) >= NET_WORKER_STACK_BYTES, "the worker's stack");
 #else
 #define NET_WORKER_STACK configMINIMAL_STACK_SIZE
 #endif

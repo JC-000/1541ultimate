@@ -206,8 +206,14 @@ TickType_t xTaskGetTickCount(void)
 }
 
 // The network target's worker task and its queue are not run (see run() in net_tls_test.cc).
-BaseType_t xTaskCreate(void (*)(void *), const char *, uint16_t, void *, UBaseType_t, TaskHandle_t *) { return 0; }
-QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) { return NULL; }
+uint16_t world_task_stack; // of the last task asked for
+BaseType_t xTaskCreate(void (*)(void *), const char *, uint16_t stack, void *, UBaseType_t, TaskHandle_t *)
+{
+    world_task_stack = stack;
+    return 0;
+}
+bool world_queue_ok;       // xQueueCreate() succeeds
+QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) { return world_queue_ok ? (QueueHandle_t)&world_queue_ok : NULL; }
 BaseType_t xQueueSend(QueueHandle_t, const void *, TickType_t) { return 0; }
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t) { return 0; }
 void vQueueDelete(QueueHandle_t) { }

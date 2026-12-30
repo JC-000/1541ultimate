@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 typedef uint32_t TickType_t;
+typedef uint32_t StackType_t; // as the RiscV port: a word
 typedef long BaseType_t;
 typedef unsigned long UBaseType_t;
 typedef void *QueueHandle_t;

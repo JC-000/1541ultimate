@@ -468,12 +468,31 @@ static void test_before_the_first_open(void)
     check(upload_ca().status == "00,OK" && startup_calls == 1, "before: $22 starts it (%d)", startup_calls);
 }
 
+// Built as with TLS in software (tls_soft.mk): the worker runs the handshakes on 16 KB
+static void test_worker_stack(void)
+{
+    printf("The worker's stack with TLS in software\n");
+    TaskHandle_t worker = net.worker;
+    net.worker = NULL;
+    world_task_stack = 0;
+    QueueHandle_t queue = net.queue;
+    net.queue = NULL;
+    world_queue_ok = true;
+    net.start_worker();
+    world_queue_ok = false;
+    net.queue = queue;
+    check(world_task_stack * sizeof(StackType_t) == 16384, "stack: %u bytes",
+          (unsigned)(world_task_stack * sizeof(StackType_t)));
+    net.worker = worker;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     world_reset_hook = [] { net.c64_reset(); };
     world_abort_hook = [] { net.abort(0); };
     net.worker = (TaskHandle_t)&world_wake_task;
+    test_worker_stack();
     test_default();
     test_routing(0);
     test_routing(1);

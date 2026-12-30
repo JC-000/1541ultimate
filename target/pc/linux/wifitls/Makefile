@@ -45,8 +45,8 @@ NET_OBJS = $(addprefix $(OUTPUT)/net/, $(NET_SRCS:%.cc=%.o)) $(OUTPUT)/net/netwo
            $(OUTPUT)/net/tls_backend_offload.o
 NET_OBJS += $(OUTPUT)/net/tls_backend.o
 # The back end seam: the same target, with the policy built over the module and two fakes (fake_backends.h).
-BE_OBJS  = $(filter-out %/net_tls_test.o %/tls_backend.o, $(NET_OBJS)) $(OUTPUT)/net/net_backend_test.o \
-           $(OUTPUT)/net/tls_backend_fakes.o
+BE_OBJS  = $(filter-out %/net_tls_test.o %/tls_backend.o %/network_target.o, $(NET_OBJS)) \
+           $(OUTPUT)/net/net_backend_test.o $(OUTPUT)/net/tls_backend_fakes.o $(OUTPUT)/net/network_target_soft.o
 BE_FLAGS = -DTLS_BACKEND_CHOICE=1 -DTLS_BACKEND_DEFAULT=fake_default_id -include $(TEST)/fake_backends.h \
            -DTLS_BACKEND_LIST='&tls_backend_offload,&fake_backend_a,&fake_backend_b'
 
@@ -87,6 +87,12 @@ $(OUTPUT)/net/tls_backend_offload.o: $(PATH_SW)/io/wifi/tls_backend_offload.cc $
 
 # They see NetworkTarget's members, so a change of the class rebuilds them too.
 $(OUTPUT)/net/net_tls_test.o $(OUTPUT)/net/net_backend_test.o: $(NET_DIR)/network_target.h
+
+# The network target as built with TLS in software: the worker's stack (system/tls_soft.mk)
+$(OUTPUT)/net/network_target_soft.o: $(NET_DIR)/network_target.cc $(NET_DIR)/network_target.h
+	@mkdir -p $(OUTPUT)/net
+	cp $< $(OUTPUT)/net/network_target_soft.cc
+	$(CXX) $(NET_OPTIONS) -DNET_WORKER_STACK_BYTES=16384 -c -o $@ $(OUTPUT)/net/network_target_soft.cc
 
 # It also stands in for the start-up of TLS in software (system/tls_startup.h)
 $(OUTPUT)/net/net_backend_test.o: $(TEST)/net_backend_test.cc $(NET_DIR)/tls_soft_gate.h $(PATH_SW)/system/tls_startup.h
