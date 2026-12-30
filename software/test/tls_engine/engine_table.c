@@ -2919,6 +2919,27 @@ static void rows_path_length(void)
     refused("two CAs below a renewed key of an uploaded CA of path length 1", &cfg, anchor, VERIFY_NOT_TRUSTED);
 }
 
+// A certificate that names a server by no DNS name is matched by no common name
+static void rows_leaf_form(void)
+{
+    server_cfg_t cfg = { 0 };
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "email:admin@leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of an e-mail address only", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "IP:192.168.1.2", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of an address only", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of another name", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("a common name and no SAN, 0x%04x", v);
+        server_cfg_t one = cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+        CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+        drop(c);
+    }
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2968,6 +2989,7 @@ int main(void)
     GROUP(rows_undecodable);
     GROUP(rows_table_entry_no_ca);
     GROUP(rows_path_length);
+    GROUP(rows_leaf_form);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

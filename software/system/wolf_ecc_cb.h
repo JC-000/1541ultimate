@@ -113,6 +113,7 @@ typedef struct {
     // The one anchor of the context, DER, for its path length; NULL: not known
     const unsigned char *anchor;
     unsigned int anchor_len;
+    unsigned char name_checked; // the connection has a name to match the server's certificate with
 } wolf_ecc_anchors_t;
 
 // A server's certificate list may hold this many certificates and bytes of them
@@ -125,6 +126,9 @@ typedef struct {
 // A path length limit of a CA is exceeded on a way that holds a certificate of
 // an issuer's own name (a renewed key), where the library loses the limit
 #define WOLF_ECC_CHAIN_PATH_LENGTH 2
+// The server's certificate has alternative names and no DNS name among them: the
+// library would then match its common name
+#define WOLF_ECC_CHAIN_NO_DNS_NAME 3
 
 // What one handshake may spend on signatures: this many verifications, and this
 // many milliseconds by the estimates of wolf_ecc_cb.c. One more is refused

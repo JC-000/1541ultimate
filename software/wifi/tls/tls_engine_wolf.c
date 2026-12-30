@@ -453,6 +453,7 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
             s->anchors.anchor = s->anchor;
             s->anchors.anchor_len = (unsigned)s->anchor_len;
         }
+        s->anchors.name_checked = 1;
         ret = wolf_ecc_connection_anchors(s->ctx, s->ssl, &s->anchors);
     }
     if (ret == 0) {
@@ -657,6 +658,9 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
         // MAX_CHAIN_ERROR: more certificates than the library holds
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_OTHER;
+    } else if (s->anchors.refused == WOLF_ECC_CHAIN_NO_DNS_NAME) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = VERIFY_NAME;
     } else if (s->anchors.refused == WOLF_ECC_CHAIN_PATH_LENGTH) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = VERIFY_NOT_TRUSTED;

@@ -638,6 +638,7 @@ typedef struct {
     unsigned char kept;
     unsigned char has_path_length;
     uint16_t path_length;
+    unsigned char no_dns_name; // alternative names, none of them a DNS name
 } node_t;
 
 static int date_holds(const byte *date, int which);
@@ -690,6 +691,13 @@ static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
         node->usable = (usable == 1);
         node->has_path_length = cert->pathLengthSet;
         node->path_length = cert->pathLength;
+        if (cert->extSubjAltNameSet) {
+            const DNS_entry *name = cert->altNames;
+            while (name && name->type != ASN_DNS_TYPE) {
+                name = name->next;
+            }
+            node->no_dns_name = !name;
+        }
         ret = (usable < 0) ? usable : 0;
     }
     wc_FreeDecodedCert(cert);
@@ -836,7 +844,8 @@ static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const
     }
     if (ret == 0) {
         mark_path(certs, count, nodes);
-        ret = check_path_lengths(anchors, nodes, count);
+        ret = (anchors->name_checked && nodes[0].no_dns_name) ? WOLF_ECC_CHAIN_NO_DNS_NAME
+                                                              : check_path_lengths(anchors, nodes, count);
     }
     if (ret == 0) {
         int n = 0;
