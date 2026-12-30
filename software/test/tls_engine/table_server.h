@@ -20,13 +20,24 @@ cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const ch
 void cert_next_serial(long serial); // the next cert_make() takes this serial number, 0 included
 void cert_next_eku(const char *eku); // the next cert_make() adds this extendedKeyUsage, "clientAuth" for one
 void cert_next_key_usage(const char *ku); // the next cert_make() takes this keyUsage instead of its own
+void cert_next_key_slot(int slot); // the next cert_make() takes key number slot of its type, not the one of its name
+// The next cert_make() adds subjectKeyIdentifier (skid NULL: the hash of its key, else these hex bytes) and, under an
+// issuer that has one, authorityKeyIdentifier
+void cert_next_key_ids(const char *skid);
+// The DER of the subject Name of a certificate, header included: its offset in der, and its length in *n
+int cert_der_subject(const uint8_t *der, int len, int *n);
+// Bytes allocated and not freed, the server's included; 0 in a build without AddressSanitizer
+size_t server_heap_live(void);
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 
 typedef struct {
     int version_min, version_max; // 0x0303, 0x0304
     const cert_t *leaf, *inter;   // inter may be NULL
-    const cert_t *more[2];        // sent after inter, in this order; each may be NULL
+    const cert_t *more[10];       // sent after inter, in this order; each may be NULL
+    // Not 0: the handshake messages of the server's flight with the certificates are cut into records anew, of this
+    // many bytes of content each (at most 16384), whatever messages they came in
+    int repack;
     const char *ciphers12;        // OpenSSL names; NULL: the default
     const char *suites13;
     const char *groups;           // NULL: the default

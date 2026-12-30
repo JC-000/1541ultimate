@@ -1039,6 +1039,35 @@ static void rows_bundle(void)
     cfg = server_of(V13, under_early);
     bundle("a root of the table that is not yet valid", &cfg, VERIFY_FUTURE);
 
+    // An out-of-date root of the table does not stand in the way of another path, and is what is reported when there
+    // is none. old_root and its cross certificate share name and key
+    cert_t *by = cert_make("cross signer", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *old_cross = cert_make("expired root", KEY_P256, by, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *early_cross = cert_make("future root", KEY_P256, by, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    roots(old_root, by, NULL);
+    cfg = server_of(V13, under_old);
+    cfg.more[0] = old_cross;
+    bundle("an expired root of the table, and a valid cross-signed path", &cfg, 0);
+    cert_t *old_inter = cert_make("inter under expired", KEY_P256, old_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("leaf two below", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cfg.inter = old_inter;
+    bundle("the same below an intermediate", &cfg, 0);
+    roots(early_root, by, NULL);
+    cfg = server_of(V13, under_early);
+    cfg.more[0] = early_cross;
+    bundle("a not yet valid root of the table, and a valid cross-signed path", &cfg, 0);
+    roots(old_root, NULL, NULL);
+    cfg = server_of(V13, under_old);
+    cfg.more[0] = old_cross;
+    bundle("an expired root, a cross path whose signer is not in the table", &cfg, VERIFY_EXPIRED);
+    cfg.more[0] = old_root;
+    bundle("an expired root that the server sends too", &cfg, VERIFY_EXPIRED);
+    cfg.more[0] = NULL;
+    cfg.leaf = cert_make("wrongname under old", KEY_P256, old_root, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    bundle("an expired root and the wrong name", &cfg, VERIFY_EXPIRED | VERIFY_NAME);
+    cert_t *old_other = cert_make("expired root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, cert_make("another key", KEY_P384, old_other, "leaf.test", 0, -DAY, 2 * DAY, "SHA384"));
+    bundle("an expired root of that name whose key did not sign", &cfg, VERIFY_NOT_TRUSTED);
     ROW("BUNDLE: clock unset is status 92, whatever the table holds");
     env_set_clock(0);
     open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
@@ -1086,6 +1115,214 @@ static void rows_bundle(void)
     cfg = server_of(V13, leaf_sha1);
     roots(root256, NULL, NULL);
     bundle("a leaf signed with SHA-1", &cfg, VERIFY_BAD_MD);
+}
+
+// ---- BUNDLE: what a server can send to get a chain accepted, or to lose one ----
+
+// A certificate with the key slot and key identifiers of the caller's choice. skid: NULL for the hash of the key
+static cert_t *keyed(const char *cn, key_type_t key, int slot, const char *skid, const cert_t *issuer, int is_ca,
+                     const char *md)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(skid);
+    return cert_make(cn, key, issuer, is_ca ? NULL : "leaf.test", is_ca, -DAY, 2 * DAY, md);
+}
+
+static void rows_bundle_fake_root(void)
+{
+    static const char *skid = "00112233445566778899aabbccddeeff00112233";
+    for (int ids = 0; ids < 2; ids++) {
+        // The table's root, and one a server makes up under its name: of the same key type, and in the second round with
+        // the same subject key identifier too
+        cert_t *real, *fake;
+        if (ids) {
+            real = keyed("real root", KEY_P256, 3, skid, NULL, 1, "SHA256");
+            fake = keyed("real root", KEY_P256, 4, skid, NULL, 1, "SHA256");
+        } else {
+            cert_next_key_slot(3);
+            real = cert_make("real root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+            cert_next_key_slot(4);
+            fake = cert_make("real root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        const char *how = ids ? "with its key identifier" : "no key identifiers";
+        cert_t *leaf = ids ? keyed("victim", KEY_P256, 5, NULL, fake, 0, "SHA256")
+                           : cert_make("victim", KEY_P256, fake, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *inter = ids ? keyed("fake inter", KEY_P256, 6, NULL, fake, 1, "SHA256")
+                            : cert_make("fake inter", KEY_P384, fake, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *under_inter = ids ? keyed("victim two", KEY_P256, 5, NULL, inter, 0, "SHA256")
+                                  : cert_make("victim two", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+        cert_t *good = ids ? keyed("good", KEY_P256, 5, NULL, real, 0, "SHA256")
+                           : cert_make("good", KEY_P256, real, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        // The made up name, certified by a root that nobody has
+        cert_next_key_slot(7);
+        cert_t *nobody = cert_make("nobody's root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_slot(4);
+        cert_t *crossed = cert_make("real root", KEY_P256, nobody, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        roots(real, NULL, NULL);
+        char name[120];
+        server_cfg_t cfg = { .leaf = good, .more = { real } };
+        snprintf(name, sizeof(name), "%s: the real chain, the server sends the root too", how);
+        bundle(name, &cfg, 0);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { fake } };
+        snprintf(name, sizeof(name), "%s: a FAKE root of a table root's name, and a leaf it signed", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf };
+        snprintf(name, sizeof(name), "%s: a leaf signed by the fake, the fake not sent", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = under_inter, .inter = inter, .more = { fake } };
+        snprintf(name, sizeof(name), "%s: fake root, intermediate and leaf", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { fake, real } };
+        snprintf(name, sizeof(name), "%s: the fake root and then the real one", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { real, fake } };
+        snprintf(name, sizeof(name), "%s: the real root and then the fake one", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { crossed, nobody } };
+        snprintf(name, sizeof(name), "%s: the fake name certified by an unknown root", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        roots(real, nobody, NULL); // now the signer of that certificate is trusted: the path through it is good
+        snprintf(name, sizeof(name), "%s: the same, that root in the table", how);
+        bundle(name, &cfg, 0);
+        roots(NULL, NULL, NULL);
+        cfg = (server_cfg_t){ .leaf = good, .more = { real } };
+        snprintf(name, sizeof(name), "%s: an empty table, the server sends the root", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// A chain of n intermediates under root, each with a key of its own; the leaf comes back and cfg takes the rest
+static void deep_chain(server_cfg_t *cfg, const cert_t *root, int n)
+{
+    static const char *names[] = { "level 1", "level 2", "level 3", "level 4", "level 5", "level 6", "level 7",
+                                   "level 8", "level 9", "level 10" };
+    const cert_t *chain[10], *top = root;
+    for (int i = 0; i < n; i++) {
+        cert_next_key_slot(5 + i);
+        top = chain[i] = cert_make(names[i], KEY_P256, top, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->leaf = cert_make("deep leaf", KEY_P256, top, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int i = 0; i < n; i++) {
+        cfg->more[i] = chain[n - 1 - i];
+    }
+}
+
+// An untrusted server certificate message of any sort ends in no session
+static void bundle_never_up(const char *name, const server_cfg_t *cfg)
+{
+    for (int v = V12; v <= V13 && env_has_bundle(); v++) {
+        ROW("BUNDLE: %s, 0x%04x", name, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+        conn_t *c = start(&one, &o, PEER_NORMAL);
+        pump(c);
+        CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0, "state %u ret %d", c->r.state, c->ret);
+        drop(c);
+    }
+}
+
+static void rows_bundle_chains(void)
+{
+    cert_next_key_slot(3);
+    cert_t *root = cert_make("deep root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg;
+    roots(root, NULL, NULL);
+    deep_chain(&cfg, root, 6);
+    bundle("six intermediates", &cfg, 0);
+    deep_chain(&cfg, root, 10);
+    bundle_never_up("ten intermediates", &cfg);
+    cfg.more[9] = NULL;
+    cfg.more[8] = NULL;
+    cfg.more[0] = NULL; // and the next one down: no path
+    bundle_never_up("a chain with its top intermediate missing", &cfg);
+
+    cfg = server_of(V13, leaf256);
+    cfg.inter = NULL;
+    roots(root256, NULL, NULL);
+    bundle("a server that sends no intermediates", &cfg, VERIFY_NOT_TRUSTED);
+
+    cfg = server_of(V13, leaf256);
+    cfg.more[0] = cert_make("unrelated 521", KEY_P521, NULL, NULL, 1, -DAY, 2 * DAY, "SHA512");
+    bundle("an unneeded secp521r1 certificate in the list", &cfg, 0);
+
+    cert_t *sha1_inter = cert_make("inter signed with sha1", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cfg = server_of(V13, cert_make("under sha1 inter", KEY_P256, sha1_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = sha1_inter;
+    bundle_never_up("an intermediate signed with SHA-1, under a table root", &cfg);
+
+    cert_next_serial(0);
+    cfg = server_of(V13, cert_make("serial zero leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    bundle("a leaf with serial number 0 under a table root", &cfg, 0);
+
+    // The handshake messages in other records: the Certificate message in pieces, and all messages in one record
+    cert_t *big_root = root_rsa4096;
+    cert_next_key_slot(8);
+    cert_t *big_inter = cert_make("big inter", KEY_RSA4096, big_root, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *big_leaf = cert_make("big leaf", KEY_RSA2048, big_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    static const int sizes[] = { 16384, 1500, 333, 61 };
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        char name[120];
+        cfg = (server_cfg_t){ .leaf = big_leaf, .inter = big_inter, .more = { big_root, root256, root384 },
+                              .repack = sizes[i] };
+        roots(big_root, NULL, NULL);
+        snprintf(name, sizeof(name), "handshake records of %d bytes", sizes[i]);
+        bundle(name, &cfg, 0);
+        roots(root256, NULL, NULL);
+        snprintf(name, sizeof(name), "handshake records of %d bytes, root not in the table", sizes[i]);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// One BUNDLE connection that ends the given way, with everything of it and of its server given back
+static void bundle_and_end(const server_cfg_t *cfg, int steps, int all)
+{
+    open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+    conn_t *c = start(cfg, &o, PEER_NORMAL);
+    if (steps < 0) {
+        pump(c);
+    }
+    for (int i = 0; i < steps && c->r.state == TLS_STATE_HANDSHAKING; i++) {
+        step(c, NULL, 0, 0);
+    }
+    if (all) {
+        tls_close_all();
+    } else {
+        drop(c);
+    }
+    CHECK(tls_sessions_open() == 0, "sessions still open");
+    server_free(c->srv);
+    c->srv = NULL;
+}
+
+static void rows_bundle_memory(void)
+{
+    if (!env_has_bundle() || !server_heap_live()) {
+        return;
+    }
+    roots(root256, root_rsa, NULL);
+    server_cfg_t good = server_of(V13, leaf256), bad = server_of(V13, leaf384), pieces = server_of(V12, leaf_rsa);
+    pieces.repack = 200;
+    static const struct { const char *name; int which, steps, all; } way[] = {
+        { "established then closed", 0, -1, 0 },  { "established then close_all", 0, -1, 1 },
+        { "refused", 1, -1, 0 },                  { "closed after one step", 0, 1, 0 },
+        { "closed after two steps", 0, 2, 0 },    { "close_all after two steps", 0, 2, 1 },
+        { "closed after three steps", 0, 3, 0 },  { "records in pieces", 2, -1, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(way) / sizeof(way[0]); i++) {
+        const server_cfg_t *cfg = (way[i].which == 0) ? &good : (way[i].which == 1) ? &bad : &pieces;
+        ROW("BUNDLE memory: %s", way[i].name);
+        size_t base = 0;
+        for (int n = 0; n < 12; n++) {
+            if (n == 4) { // after what the libraries allocate once
+                base = server_heap_live();
+            }
+            bundle_and_end(cfg, way[i].steps, way[i].all);
+        }
+        size_t live = server_heap_live();
+        CHECK(live <= base, "%zu bytes more after eight connections", live - base);
+    }
 }
 
 static void rows_pin(void)
@@ -1630,6 +1867,9 @@ int main(void)
     GROUP(rows_client_certificate);
     GROUP(rows_pin);
     GROUP(rows_bundle);
+    GROUP(rows_bundle_fake_root);
+    GROUP(rows_bundle_chains);
+    GROUP(rows_bundle_memory);
     GROUP(rows_versions_alerts);
     GROUP(rows_entropy_mid_handshake);
     GROUP(rows_abort_slots_steps);
