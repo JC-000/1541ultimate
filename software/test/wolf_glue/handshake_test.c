@@ -1586,9 +1586,11 @@ static void tls12_refused(void)
     static const struct { const char *name, *cipher, *chain_name; } cases[] = {
         { "CBC only, ECDSA, SHA-256", "ECDHE-ECDSA-AES128-SHA256", "p256" },
         { "CBC only, ECDSA, SHA-1", "ECDHE-ECDSA-AES128-SHA", "p256" },
+#ifndef NO_RSA
         { "CBC only, RSA", "ECDHE-RSA-AES128-SHA", "rsa" },
         { "static RSA key exchange", "AES128-GCM-SHA256", "rsa" },
         { "DHE only", "DHE-RSA-AES128-GCM-SHA256", "rsa" },
+#endif
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
