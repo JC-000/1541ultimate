@@ -43,6 +43,8 @@ fi
 nm "$OUT/libwolf.a" 2>/dev/null | grep -q "U _\{0,1\}wolf_ecc_process_peer_certs" ||
     { echo "tls13.c does not measure the server's certificate list (build the library anew: LIB_REUSE=0)"; exit 1; }
 
+"$HERE/../trng_entropy/no_xor.sh"
+
 rm -rf "$OUT/path" "$OUT/env"
 mkdir -p "$OUT/path" "$OUT/env"
 W="-Wall -Wextra -Werror"

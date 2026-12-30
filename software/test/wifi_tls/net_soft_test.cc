@@ -3,6 +3,7 @@
  * TLS_SOFT=both links them), with net_world's lwIP sockets leading to an OpenSSL
  * server (test/tls_engine/table_server.c). Where a row also runs over the offload (net_world's pretend module told to
  * answer the same case), both must answer the same status, byte for byte. Run: run_soft.sh */
+#include <execinfo.h>
 #include <errno.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -141,11 +142,33 @@ static void check(bool condition, const char *what, ...)
 // The firmware's and the library's calloc: the program's own definition. The server (OpenSSL, table_server.c) is left out.
 static long alloc_count, alloc_fails_at; // 0: never
 static int alloc_off;
+// Whether the allocation that failed was made to seed a generator: by the names on the stack
+static bool failed_while_seeding;
+static void note_where(void)
+{
+    static const char *const seeding[] = { "wolf_seed", "wolf_glue_seed", "InitRng", "DRBG_Reseed", "psa_random_reseed",
+                                           "psa_crypto_init", "get_entropy", "ctr_drbg", "Hash_DRBG" };
+    void *frames[32];
+    int n = backtrace(frames, 32);
+    char **names = backtrace_symbols(frames, n); // malloc's, so not counted
+    for (int i = 0; names && i < n; i++) {
+        for (const char *s : seeding) {
+            failed_while_seeding |= strstr(names[i], s) != NULL;
+        }
+        // (the start-up of the library does more than seed: these two are its other parts)
+        if (strstr(names[i], "check_wiring") || strstr(names[i], "wolf_ecc_register")) {
+            failed_while_seeding = false;
+            break;
+        }
+    }
+    free(names);
+}
 static void *(*volatile zero)(void *, int, size_t) = memset; // or the compiler makes a calloc() of the two calls
 
 extern "C" void *calloc(size_t n, size_t size)
 {
     if (alloc_fails_at && !alloc_off && ++alloc_count == alloc_fails_at) {
+        note_where();
         return NULL;
     }
     void *p = malloc(n * size);
@@ -159,7 +182,11 @@ extern "C" void *calloc(size_t n, size_t size)
 // wolfSSL takes its memory with malloc and realloc
 static bool alloc_fails(void)
 {
-    return alloc_fails_at && !alloc_off && ++alloc_count == alloc_fails_at;
+    bool fails = alloc_fails_at && !alloc_off && ++alloc_count == alloc_fails_at;
+    if (fails) {
+        note_where();
+    }
+    return fails;
 }
 static void *counting_malloc(size_t n) { return alloc_fails() ? NULL : malloc(n); }
 static void *counting_realloc(void *p, size_t n) { return alloc_fails() ? NULL : realloc(p, n); }
@@ -174,6 +201,8 @@ static int dead_trng;
 static int no_trng;          // a CPU without one: the CSR reads zero
 static int stuck_trng;       // the CSR gives one word for ever
 static long trng_dies_at;    // one DEAD answer at this read from now; 0: never
+static long trng_sticks_at;  // from this read from now on the CSR gives one word; 0: never
+static long trng_words;      // words the CSR has been asked for
 static int locks_held, locks_made;
 static void (*in_engine_hook)(void); // runs once, when the engine's lock is next taken: inside a library call
 
@@ -181,6 +210,10 @@ extern "C" {
 uint32_t trng_read_seed(void)
 {
     static uint32_t prng = 0x2545F491;
+    trng_words++;
+    if (trng_sticks_at && !--trng_sticks_at) {
+        stuck_trng = 1;
+    }
     if (no_trng) {
         return 0;
     }
@@ -563,6 +596,7 @@ static void fresh(int backend)
     dead_trng = 0;
     stuck_trng = 0;
     trng_dies_at = 0;
+    trng_sticks_at = 0;
     trng_mbedtls_health_reset();
     world_sntp = (uint32_t)time(NULL);
     store.tls_backend = backend;
@@ -1043,6 +1077,99 @@ static void test_entropy_counts(void)
     close_cmd(h);
 }
 
+// --- seeding: what each connection takes from the TRNG, and every way it can fail ----------
+
+static bool no_entropy(const Res &r)
+{
+    return r.status == "87,NO ENTROPY SOURCE" || r.status == "13,TLS HANDSHAKE FAILED: NO ENTROPY";
+}
+
+// One connection from the OPEN to the close, and the words the TRNG was asked for
+static long words_of_one(Res *out)
+{
+    long before = trng_words;
+    Res r = open_tls();
+    long words = trng_words - before;
+    if (handle(r) >= 0) {
+        close_cmd(handle(r));
+    }
+    if (out) {
+        *out = r;
+    }
+    return words;
+}
+
+// In a process of its own: the first connection is the first since power-on
+static int seeding_words(void)
+{
+    fresh(SOFT);
+    long words[11];
+    Res r;
+    for (int i = 1; i <= 10; i++) {
+        words[i] = words_of_one(&r);
+        check(r.status == "00,OK", "connection %d: 00,OK (%s)", i, r.status.c_str());
+    }
+    printf("  note  TRNG words of connection 1, 2, 3, 10: %ld, %ld, %ld, %ld\n", words[1], words[2], words[3],
+           words[10]);
+    // the large first batches (3,200) and the handshake's batch (256 at least), then one batch for every connection
+    check(words[1] >= 3200 + 256 && words[1] < 3200 + 1024, "the first connection: %ld words", words[1]);
+    for (int i = 2; i <= 10; i++) {
+        check(words[i] >= 256 && words[i] < 1024, "connection %d: %ld words", i, words[i]);
+    }
+    check(words[2] == words[3] && words[3] == words[10], "the same for every later connection");
+    return failures != 0;
+}
+
+// A source that fails or sticks at any word of the third connection's batch: NO ENTROPY, never a connection
+static void seeding_fails(void)
+{
+    fresh(SOFT);
+    words_of_one(NULL);
+    words_of_one(NULL);
+    Res r;
+    long batch = words_of_one(&r);
+    for (int sticks = 0; sticks < 2; sticks++) {
+        int bad = 0, rows = 0;
+        // (a word repeated fewer than 11 times at the very end passes the repetition count)
+        for (long at = 1; at <= batch - 24; at += 13, rows++) {
+            fresh(SOFT);
+            words_of_one(NULL);
+            if (sticks) {
+                trng_sticks_at = at;
+            } else {
+                dead_trng = 0;
+                trng_dies_at = at;
+            }
+            words_of_one(&r);
+            if (!no_entropy(r) && ++bad <= 3) {
+                printf("  note  %s at word %ld of %ld: %s\n", sticks ? "stuck" : "dead", at, batch, r.status.c_str());
+            }
+        }
+        check(rows > 15 && !bad, "the TRNG %s at any of %d places of a connection's words: NO ENTROPY (%d others)",
+              sticks ? "stuck" : "dead once", rows, bad);
+    }
+    fresh(SOFT);
+    words_of_one(NULL);
+    words_of_one(NULL);
+    dead_trng = 1;
+    words_of_one(&r);
+    check(r.status == "87,NO ENTROPY SOURCE", "a dead TRNG at the third connection: 87 (%s)", r.status.c_str());
+    fresh(SOFT);
+    words_of_one(NULL);
+    words_of_one(NULL);
+    stuck_trng = 1;
+    words_of_one(&r);
+    check(r.status == "87,NO ENTROPY SOURCE", "a stuck TRNG at the third connection: 87 (%s)", r.status.c_str());
+    check(words_of_one(&r) >= 0 && r.status == "87,NO ENTROPY SOURCE", "... and it stays (%s)", r.status.c_str());
+    fresh(SOFT);
+}
+
+static void test_seeding(void)
+{
+    printf("Seeding: the words of each connection, and a TRNG that fails in any of them\n");
+    seeding_fails();
+}
+
 // --- an allocation that fails, anywhere in an OPEN ---------------------------------------
 
 // One OPEN with the nth allocation failing, then one without a failure, which has to succeed. Returns 0 when the first
@@ -1053,6 +1180,7 @@ static int oom_at(long n, int version)
     script.cfg.version_min = script.cfg.version_max = version;
     alloc_count = 0;
     alloc_fails_at = n;
+    failed_while_seeding = false;
     Res r = open_tls();
     bool reached = alloc_count >= n;
     alloc_fails_at = 0;
@@ -1070,13 +1198,18 @@ static int oom_at(long n, int version)
     }
     reset_c64();
     // memory is not entropy: 87 would name the wrong cause (and the module answers 17)
-    bool blamed = r.status == "87,NO ENTROPY SOURCE";
-    if (left || !works || blamed) {
+    bool blamed = no_entropy(r);
+    // without memory to seed a generator nothing comes up
+    bool seeding = reached && failed_while_seeding;
+    if (seeding) {
+        printf("  note  allocation %ld, %04x, in the seeding: \"%s\"\n", n, version, r.status.c_str());
+    }
+    if (left || !works || blamed || (seeding && r.status == "00,OK")) {
         printf("  FAIL  allocation %ld, %04x: \"%s\", then \"%s\"%s\n", n, version, r.status.c_str(),
                again.status.c_str(), left ? ", something left" : "");
         return 2;
     }
-    return reached ? 1 : 0;
+    return reached ? (seeding ? 3 : 1) : 0;
 }
 
 // The first OPEN since power-on: every allocation of the start-up and of the handshake behind it, each in a process of
@@ -1084,7 +1217,7 @@ static int oom_at(long n, int version)
 static void test_oom_start(void)
 {
     printf("An allocation that fails at the first OPEN\n");
-    int bad = 0;
+    int bad = 0, seeding = 0;
     long n = 1;
     for (; n < 4000; n++) {
         fflush(stdout);
@@ -1098,11 +1231,14 @@ static void test_oom_start(void)
         if (code == 0) {
             break;
         }
-        if (code != 1 && ++bad <= 5) {
+        seeding += (code == 3);
+        if (code != 1 && code != 3 && ++bad <= 5) {
             printf("  note  allocation %ld of the first OPEN: exit %d, status 0x%x\n", n, code, status);
         }
     }
     check(!bad && n > 20 && n < 4000, "%ld allocations of the first OPEN: %d leave the interface broken", n - 1, bad);
+    printf("  note  %d of them in the seeding\n", seeding);
+    check(!wolf() || seeding > 0, "the sweep reaches the allocations of the seeding");
 }
 
 static void test_oom(void)
@@ -1110,10 +1246,11 @@ static void test_oom(void)
     printf("An allocation that fails in an OPEN, the library up\n");
     warm_up();
     for (int version = 0x0303; version <= 0x0304; version++) {
-        int bad = 0;
+        int bad = 0, seeding = 0;
         long n = 1;
         for (; n < 4000; n++) {
             int got = oom_at(n, version);
+            seeding += (got == 3);
             if (got == 0) {
                 break;
             }
@@ -1123,6 +1260,8 @@ static void test_oom(void)
         }
         check(!bad && n > 20 && n < 4000, "%04x: %ld allocations of an OPEN, each failing once: %d bad", version, n - 1,
               bad);
+        printf("  note  %04x: %d of them in the seeding\n", version, seeding);
+        check(!wolf() || seeding > 0, "%04x: the sweep reaches the allocations of the seeding", version);
     }
 }
 
@@ -1905,6 +2044,7 @@ int main(int argc, char **argv)
 #if defined(TEST_SOFT_MBEDTLS) && defined(TEST_SOFT_WOLFSSL)
     in_child("selection", []() -> int { test_selection(); return failures != 0; });
 #endif
+    in_child("the words of each connection", seeding_words);
     test_first_commands();
     test_oom_start();
     test_oom();
@@ -1916,6 +2056,7 @@ int main(int argc, char **argv)
     test_sessions();
     test_abort_reset();
     test_entropy_counts();
+    test_seeding();
     test_verify_bounds();
 #ifdef TEST_SOFT_MBEDTLS
     if (!wolf()) {

@@ -57,8 +57,8 @@ static int wiring_check(void)
     return (ecc_psa_driver_check_wiring() == PSA_SUCCESS) ? 0 : -1;
 }
 
-// The one full reseed of a handshake: the TRNG, with the WiFi module's bytes over it
-// when it can be asked. The draws of the handshake then only read the TRNG
+// The one full reseed of a handshake: the TRNG, with the WiFi module's bytes hashed in
+// behind it when it can be asked. The draws of the handshake then only read the TRNG
 // (tls_drbg_check.c). A failed reseed leaves the generator usable.
 static int before_handshake(void)
 {

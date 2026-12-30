@@ -35,6 +35,7 @@ $(RESULT)/$(PRJ): $(OBJS)
 
 test: all
 	@$(RESULT)/$(PRJ)
+	@$(PATH_SW)/test/trng_entropy/no_xor.sh
 
 clean:
 	@rm -rf $(OUTPUT) $(RESULT)

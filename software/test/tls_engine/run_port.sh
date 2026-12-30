@@ -70,6 +70,8 @@ for symbol in pk:u1541_psa_verify_hash pk_wrap:u1541_psa_verify_hash ssl_tls:u15
         echo "the library goes round tls_verify_guard.c or tls_x509_rules.c (${symbol%:*}.o)"; exit 1; }
 done
 
+"$HERE/../trng_entropy/no_xor.sh"
+
 rm -rf "$OUT/path" "$OUT/env" "$OUT/product"
 mkdir -p "$OUT/path" "$OUT/env" "$OUT/product"
 W="-Wall -Wextra -Werror"
