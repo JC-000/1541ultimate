@@ -179,6 +179,12 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
  * itself when the compiler is told there is none) GCM_SMALL takes its place, with
  * neither tables nor multiplications, and several times slower.
  *
+ * That is AES-GCM only. ChaCha20-Poly1305, which is offered first, is NOT
+ * constant time without a hardware multiplier: Poly1305 multiplies, and the
+ * software multiplication of libgcc takes a time that depends on the operands
+ * (measured on rv32i; the class of CVE-2026-3579). To be decided before any
+ * build for such a CPU is used.
+ *
  * WOLF_GLUE_AES_FAST gives up both protections for table lookups. */
 #ifndef WOLF_GLUE_AES_FAST
   #define WC_AES_BITSLICED
