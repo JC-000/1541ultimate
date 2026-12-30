@@ -116,6 +116,11 @@ int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
 void wolf_ecc_scrub_stack(void);
 
+// Whether the master secret of this connection is bound to its handshake: 1 for
+// TLS 1.3, and for TLS 1.2 when the extended master secret (RFC 7627) was
+// negotiated; 0 for TLS 1.2 without it, and before the handshake is done.
+int wolf_ecc_ems(const WOLFSSL *ssl);
+
 // To say why a handshake failed: wolfSSL reports any error in the check of a
 // certificate as -155 (ASN_SIG_CONFIRM_E), a forged signature and a faulty engine
 // alike. Clear before the handshake and read 'error' after it:

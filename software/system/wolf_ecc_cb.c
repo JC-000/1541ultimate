@@ -644,6 +644,12 @@ int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
     return ret;
 }
 
+int wolf_ecc_ems(const WOLFSSL *ssl)
+{
+    (void)ssl;
+    return -1; // not there yet
+}
+
 const wolf_ecc_stats_t *wolf_ecc_stats(void)
 {
     return &stats;
