@@ -5,7 +5,7 @@
 #   run_port.sh <mbedtls-4.1.2 directory> <output directory>
 # Needs cc, c++, OpenSSL 3 (OPENSSL_DIR), python3 with jinja2 and jsonschema.
 # JOBS: compilers. GUARD: a command the test binary runs under. LIB_REUSE=1: keep a library already built there.
-# ENGINE_SRC: another tls_engine.c (for a RED run). SAN: sanitizer flags.
+# ENGINE_SRC: another tls_engine.c (for a RED run). SAN: sanitizer flags. EXTRA: more compiler options, first.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 SOFTWARE=$(cd "$HERE/../.." && pwd)
@@ -25,7 +25,7 @@ T=$OUT/tfpsa
 INCLUDES="-I$SYSTEM -I$SYSTEM/mbedtls -I$SYSTEM/tests -I$MBED/include -I$MBED/library -I$T/include
     -I$T/drivers/builtin/include -I$T/drivers/builtin/src -I$T/core -I$T/dispatch -I$T/extras
     -I$T/platform -I$T/utilities"
-FLAGS="-O2 -g -DRUNS_ON_PC -DECC_PSA_DRIVER_TESTING -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
+FLAGS="$EXTRA -O2 -g -DRUNS_ON_PC -DECC_PSA_DRIVER_TESTING -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
     -DTF_PSA_CRYPTO_CONFIG_FILE=\"u1541_crypto_config.h\""
 PORT="-DTLS_ENGINE_PORT -I$SYSTEM/tls_port -I$SOFTWARE/wifi/tls -I$SOFTWARE/network"
 
@@ -62,6 +62,18 @@ if "$SYSTEM/tls_port/check_no_time.sh" "$OUT/env/probe.o" >/dev/null; then
     exit 1
 fi
 "$SYSTEM/tls_port/check_no_time.sh" "$OUT/libmbed.a" "$OUT"/path/*.o
+
+# A library without certificate dates must not compile with the engine, whatever an sdkconfig says
+mkdir -p "$OUT/env/no_date"
+printf '#undef MBEDTLS_HAVE_TIME_DATE\n' > "$OUT/env/no_date/no_date.h"
+printf '#define CONFIG_MBEDTLS_SSL_PROTO_TLS1_3 1\n#define CONFIG_MBEDTLS_SSL_PROTO_TLS1_2 1\n#define CONFIG_MBEDTLS_HAVE_TIME_DATE 1\n' \
+    > "$OUT/env/no_date/sdkconfig.h"
+if $CC -std=gnu11 -I"$OUT/env/no_date" $FLAGS -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"no_date.h\" $INCLUDES $PORT \
+        -fsyntax-only "$ENGINE_SRC" 2> "$OUT/env/no_date/errors"; then
+    echo "the engine compiles without MBEDTLS_HAVE_TIME_DATE: certificate dates would be ignored"
+    exit 1
+fi
+grep -q 'Without MBEDTLS_HAVE_TIME_DATE' "$OUT/env/no_date/errors" || { cat "$OUT/env/no_date/errors"; exit 1; }
 
 # The environment and the table
 $P $W -c "$SYSTEM/tests/field_engine_model.c" -o "$OUT/env/field_engine_model.o"

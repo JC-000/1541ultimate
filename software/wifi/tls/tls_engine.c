@@ -52,6 +52,10 @@ static int tls_clock_set(time_t seconds)
 #if !CONFIG_MBEDTLS_HAVE_TIME_DATE
 #error "Without CONFIG_MBEDTLS_HAVE_TIME_DATE certificate dates are ignored: an expired certificate would verify"
 #endif
+// The library's own switch: the symbol above is the ESP-IDF's, and only says what that build system was told
+#if !defined(MBEDTLS_HAVE_TIME_DATE)
+#error "Without MBEDTLS_HAVE_TIME_DATE certificate dates are ignored: an expired certificate would verify"
+#endif
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY
 #error "The bundle needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY: without it most servers' cross-signed chains fail"
 #endif
