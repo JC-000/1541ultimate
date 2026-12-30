@@ -45,6 +45,10 @@ OPTIONS += -DENGINE_DETECT=$(ENGINE_DETECT) -DFIELD_ENGINE_EXTERNAL_LOCK
 # below the library calls measured on a C64 Ultimate, P-256 and P-384 chains:
 # wolfSSL 4,264 bytes, Mbed TLS 3,432. The caller's frames and RSA come on top.
 OPTIONS += -DNET_WORKER_STACK_BYTES=16384
+# The C64 Ultimate's image ends about 100 KB under the end of its memory region (linker.x), most of it the heap. TLS
+# in software does not fit above that, so these builds have a smaller heap: 7.5 MiB instead of 8.
+TLS_HEAP_BYTES ?= 0x780000
+OPTIONS += -DconfigTOTAL_HEAP_SIZE=$(TLS_HEAP_BYTES)
 ifeq ($(TLS_BACKEND_CHOICE),1)
 OPTIONS += -DTLS_BACKEND_CHOICE=1
 endif
@@ -73,6 +77,8 @@ TLS_OBJS = $(addprefix $(TLS_OUT)/,$(TLS_NAMES:.c=.o))
 # Only the port's files see its stand-in headers
 TLS_ENGINE_FLAGS = -DTLS_ENGINE_PORT -I$(PATH_SW)/system/tls_port -I$(PATH_SW)/system/trust_roots \
                    -I$(PATH_SW)/wifi/tls
+# The libraries' private headers
+TLS_LIB_FLAGS = -I$(TLS_TFPSA_DIR)/drivers/builtin/src -I$(TLS_MBEDTLS_DIR)/library
 # The library's draws ask the TRNG first (tls_drbg_check.c)
 TLS_FLAGS_psa_crypto_random = -Dmbedtls_ctr_drbg_random=u1541_ctr_drbg_random
 
@@ -82,7 +88,7 @@ $(TLS_OUT)/$(notdir $(1:.c=.o)): $(1) | $(TLS_OUT)
 	@echo Compiling $$(<F)
 	@$$(CC) $(2) $$(TLS_FLAGS_$$(basename $$(@F))) $$(COPTIONS) -std=gnu11 $$(PATH_INC) -c -o $$@ $$<
 endef
-$(foreach s,$(TLS_LIB_SRCS),$(eval $(call tls_object,$(s),)))
+$(foreach s,$(TLS_LIB_SRCS),$(eval $(call tls_object,$(s),$$(TLS_LIB_FLAGS))))
 $(foreach s,$(TLS_ENGINE_SRCS),$(eval $(call tls_object,$(s),$$(TLS_ENGINE_FLAGS))))
 
 $(TLS_OUT):
