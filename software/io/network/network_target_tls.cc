@@ -307,7 +307,17 @@ void NetworkTarget :: tls_backend_select(void)
     }
     if (tls_be->available()) {
         int esp_err;
-        tls_be->close_all(&esp_err, TLS_CLOSE_ALL_RPC_MS); // if lost, the next OPEN of each slot frees it
+        // This is the last call the old back end gets: a C64 reset and every later OPEN go to the new one. So one
+        // that did not get out is sent again. One that stays lost leaves its sessions there until it restarts, or
+        // until it is chosen again and an OPEN takes their slot.
+        for (int i = 0; i <= TLS_UNSENT_RETRIES; i++) {
+            if (tls_be->close_all(&esp_err, TLS_CLOSE_ALL_RPC_MS) != WIFI_TLS_UNSENT) {
+                break;
+            }
+            if (i < TLS_UNSENT_RETRIES) {
+                vTaskDelay(pdMS_TO_TICKS(TLS_UNSENT_DELAY_MS));
+            }
+        }
     }
     tls_be = wanted;
     memset(tls_unconfirmed, 0, sizeof(tls_unconfirmed));

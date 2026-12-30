@@ -40,6 +40,7 @@ struct Fake {
     bool stats_busy;
     int last_slot; // of the last OPEN
     uint32_t close_all_ms;
+    int close_all_unsent; // so many CLOSE_ALLs do not get out
     bool soft;     // as a back end on this processor: the start-up is asked first
     int sum(void) const
     {
@@ -120,6 +121,10 @@ template <int N> static int f_close_all(int *err, uint32_t ms)
 {
     fake[N].count[OP_CLOSE_ALL]++;
     fake[N].close_all_ms = ms;
+    if (fake[N].close_all_unsent) {
+        fake[N].close_all_unsent--;
+        return WIFI_TLS_UNSENT;
+    }
     return wifi_tls_close_all(err, ms);
 }
 
@@ -335,6 +340,29 @@ static void test_in_use(void)
     close_cmd(h);
 }
 
+// L1: the CLOSE_ALL of a change is the old back end's last: a later C64 reset goes to the new one
+static void test_close_all_unsent(void)
+{
+    printf("A CLOSE_ALL of a change that does not get out\n");
+    fresh();
+    want(FAKE_A_ID);
+    info(0xFF);
+    fake[0].close_all_unsent = 3;
+    int before = fake[0].count[OP_CLOSE_ALL];
+    want(FAKE_B_ID);
+    info(0xFF);
+    check(fake[0].count[OP_CLOSE_ALL] == before + 4, "unsent: sent again until it gets out (%d)",
+          fake[0].count[OP_CLOSE_ALL] - before);
+    fresh();
+    want(FAKE_A_ID);
+    info(0xFF);
+    fake[0].close_all_unsent = 1000;
+    before = fake[0].count[OP_CLOSE_ALL];
+    want(FAKE_B_ID);
+    check(info_byte(0xFF, 15) == FAKE_B_ID && fake[0].count[OP_CLOSE_ALL] == before + 11,
+          "unsent: 10 retries, then the change goes on (%d)", fake[0].count[OP_CLOSE_ALL] - before);
+}
+
 static void test_state_of_the_old_one(void)
 {
     printf("What a change drops\n");
@@ -498,6 +526,7 @@ int main(void)
     test_routing(1);
     test_in_use();
     test_state_of_the_old_one();
+    test_close_all_unsent();
     test_startup_refusals();
     test_before_the_first_open();
     printf("\n%d checks, %d failures\n", checks, failures);
