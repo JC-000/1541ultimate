@@ -74,6 +74,10 @@
 #define WOLFSSL_ASN_ALLOW_0_SERIAL
 
 /* platform: all calls on one task, the application does the socket I/O */
+/* Unnamed unions in the library's structs, whatever C standard a file is compiled
+ * with: the library decides it by __STDC_VERSION__, and a file built as C11 would
+ * see another layout of wc_CryptoInfo than one built as C99 */
+#define HAVE_ANONYMOUS_INLINE_AGGREGATES 1
 #define SINGLE_THREADED
 #define WOLFSSL_USER_IO
 #define WOLFSSL_NO_SOCK

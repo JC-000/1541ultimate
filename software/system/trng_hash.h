@@ -5,7 +5,7 @@
  * is used before the library is set up, so not through PSA.
  *
  * A build with Mbed TLS takes the library's own SHA-512 (trng_hash_mbedtls.c). A
- * build without the library (trngtest, the host tests of the callback) takes
+ * build without that library (wolfSSL alone, trngtest, the host tests of the callback) takes
  * trng_hash_builtin.c.
  */
 #ifndef TRNG_HASH_H

@@ -1,5 +1,6 @@
 /* The UCI TLS commands over the soft back end, end to end on the host: the real network_target(_tls).cc, the real
- * tls_local.cc, session engine, start-up, driver and Mbed TLS, with net_world's lwIP sockets leading to an OpenSSL
+ * tls_local.cc, session engine, start-up, driver and library (Mbed TLS, wolfSSL, or both in one program as
+ * TLS_SOFT=both links them), with net_world's lwIP sockets leading to an OpenSSL
  * server (test/tls_engine/table_server.c). Where a row also runs over the offload (net_world's pretend module told to
  * answer the same case), both must answer the same status, byte for byte. Run: run_soft.sh */
 #include <errno.h>
@@ -23,27 +24,67 @@
 extern "C" {
 #include "table_server.h"
 #include "field_engine_model.h"
+#ifdef TEST_SOFT_MBEDTLS
 #include "psa/crypto.h"
+#endif
 #include "root_table.h"
 #include "tls_backend.h"
+#ifdef TEST_SOFT_MBEDTLS
 #include "tls_verify_guard.h"
+#endif
+#ifdef TEST_SOFT_WOLFSSL
+#include <wolfssl/wolfcrypt/memory.h>
+#include "wolf_ecc_cb.h"
+#endif
+#ifndef TEST_SOFT_MBEDTLS // the same limits, by wolfSSL's names
+#define TLS_VERIFY_MAX_COST_MS WOLF_ECC_VERIFY_MAX_COST_MS
+#define TLS_CHAIN_MAX_CERTS    WOLF_ECC_CHAIN_MAX_CERTS
+#define TLS_CHAIN_MAX_BYTES    WOLF_ECC_CHAIN_MAX_BYTES
+#endif
 #include "trng.h"
 #include "trng_hash.h"
 #include "trng_mbedtls.h"
 int tls_sessions_open(void);
+#if defined(TEST_SOFT_MBEDTLS) && defined(TEST_SOFT_WOLFSSL)
+int wolf_tls_sessions_open(void);
+#endif
 }
 
 extern NetworkTarget net;
+
+// The setting "TLS Back End (bench)" of the library under test: its id (tls_backend.h) plus 1
+#ifdef TEST_SOFT_MBEDTLS
+static int SOFT = TLS_BACKEND_ID_MBEDTLS + 1;
+#else
+static int SOFT = TLS_BACKEND_ID_WOLFSSL + 1;
+#endif
+#ifdef TEST_SOFT_WOLFSSL
+static bool wolf(void) { return SOFT == TLS_BACKEND_ID_WOLFSSL + 1; }
+#else
+static bool wolf(void) { return false; }
+#endif
+#define LIB_ID (SOFT - 1)
+
+// Sessions of every engine in the program
+static int sessions_open(void)
+{
+#if defined(TEST_SOFT_MBEDTLS) && defined(TEST_SOFT_WOLFSSL)
+    return tls_sessions_open() + wolf_tls_sessions_open();
+#else
+    return tls_sessions_open();
+#endif
+}
 
 // The worker's priority, as tls_local.cc leaves it
 static UBaseType_t priority = PRIO_NETSERVICE, highest_verifying, highest_locking;
 extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t) { return priority; }
 extern "C" void vTaskPrioritySet(TaskHandle_t, UBaseType_t next) { priority = next; }
 
-// The double on the PSA verify entry: run_soft.sh compiles tls_verify_guard.c with psa_verify_hash renamed to this, so it
-// sees exactly the verifications that are computed
 static struct { int total, rsa4096, p521, other; uint32_t cost; } verified;
 
+#ifdef TEST_SOFT_MBEDTLS
+// The double on the PSA verify entry: run_soft.sh compiles tls_verify_guard.c with psa_verify_hash renamed to this, so it
+// sees exactly the verifications that are computed
 extern "C" psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
                                              size_t hash_length, const uint8_t *signature, size_t signature_length)
 {
@@ -59,6 +100,27 @@ extern "C" psa_status_t test_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algor
                          : (bits <= 2048 ? 220 : bits <= 3072 ? 480 : 850);
     return psa_verify_hash(key, alg, hash, hash_length, signature, signature_length);
 }
+#endif
+
+#ifdef TEST_SOFT_WOLFSSL
+// wolfSSL's engine hands the budget of a handshake to the glue around each call: run_soft.sh compiles
+// tls_engine_wolf.c with wolf_ecc_set_budget renamed to this. There is no secp521r1 to count
+extern "C" void test_set_budget(wolf_ecc_budget_t *budget)
+{
+    static wolf_ecc_budget_t *bound;
+    static uint16_t count, cost;
+    if (budget) {
+        count = budget->verifications;
+        cost = budget->cost_ms;
+    } else if (bound) {
+        verified.total += bound->verifications - count;
+        verified.cost += bound->cost_ms - cost;
+        highest_verifying = priority > highest_verifying ? priority : highest_verifying;
+    }
+    bound = budget;
+    wolf_ecc_set_budget(budget);
+}
+#endif
 
 static int checks, failures;
 
@@ -92,6 +154,16 @@ extern "C" void *calloc(size_t n, size_t size)
     }
     return p;
 }
+
+#ifdef TEST_SOFT_WOLFSSL
+// wolfSSL takes its memory with malloc and realloc
+static bool alloc_fails(void)
+{
+    return alloc_fails_at && !alloc_off && ++alloc_count == alloc_fails_at;
+}
+static void *counting_malloc(size_t n) { return alloc_fails() ? NULL : malloc(n); }
+static void *counting_realloc(void *p, size_t n) { return alloc_fails() ? NULL : realloc(p, n); }
+#endif
 
 // --- what the firmware's side of the start-up needs ----------------------------------
 
@@ -287,10 +359,14 @@ static void serve(int s, const uint8_t *data, size_t size)
         p.got.append((const char *)plain, n);
     }
     if (script.mode == SRV_HALF) {
-        if (first) {
+        // once the server has its flight: a long ClientHello (wolfSSL's, with ML-KEM) comes in two pieces
+        if (!p.sent_after) {
             uint8_t half[600];
             int m = server_get(p.srv, half, sizeof(half));
-            server_push(s, EV_DATA, bytes(half, half + m), 0, 10);
+            if (m > 0) {
+                p.sent_after = true;
+                server_push(s, EV_DATA, bytes(half, half + m), 0, 10);
+            }
         }
         return;
     }
@@ -476,7 +552,7 @@ static void reset_c64(void)
     net.close_sockets_after_reset();
 }
 
-// A fresh world on one back end: 1 the module's (pretend), 2 Mbed TLS on this processor
+// A fresh world on one back end: 1 the module's (pretend), SOFT the library under test on this processor
 static void fresh(int backend)
 {
     reset_c64();
@@ -490,7 +566,7 @@ static void fresh(int backend)
     trng_mbedtls_health_reset();
     world_sntp = (uint32_t)time(NULL);
     store.tls_backend = backend;
-    world_peer = (backend == 2) ? peer : NULL;
+    world_peer = (backend != 1) ? peer : NULL;
     set_root(ca);
     script_default();
     info(0xFF); // selects
@@ -499,8 +575,8 @@ static void fresh(int backend)
 
 static void nothing_left(const char *what)
 {
-    check(tls_sessions_open() == 0 && world_open_sockets() == 0 && locks_held == 0,
-          "%s: nothing left (%d sessions, %d sockets, %d locks)", what, tls_sessions_open(), world_open_sockets(),
+    check(sessions_open() == 0 && world_open_sockets() == 0 && locks_held == 0,
+          "%s: nothing left (%d sessions, %d sockets, %d locks)", what, sessions_open(), world_open_sockets(),
           locks_held);
 }
 
@@ -520,20 +596,21 @@ static void row(const char *name, const char *want, setup_t module, setup_t serv
 {
     std::string got[2];
     size_t n = strlen(want);
-    for (int backend = 1; backend <= 2; backend++) {
+    for (int i = 0; i < 2; i++) {
+        int backend = i ? SOFT : 1;
         fresh(backend);
         if (backend == 1 && module) {
             module();
         }
-        if (backend == 2 && server) {
+        if (backend == SOFT && server) {
             server();
         }
         Res r = act();
-        got[backend - 1] = r.status;
+        got[i] = r.status;
         if (handle(r) >= 0) {
             close_cmd(handle(r));
         }
-        if (backend == 2) {
+        if (backend == SOFT) {
             nothing_left(name);
         }
     }
@@ -590,7 +667,7 @@ static void test_rows(void)
 // (engine_table.c says the same). The module draws there for its own ECDH and may answer NO ENTROPY instead.
 static void test_late_entropy_13(void)
 {
-    fresh(2);
+    fresh(SOFT);
     script.on_hello = []() { dead_trng = 1; };
     Res r = open_tls();
     check(handle(r) >= 0, "TRNG gone after a TLS 1.3 ClientHello: the handshake needs none (%s)", r.status.c_str());
@@ -602,13 +679,13 @@ static void test_late_entropy_13(void)
 // that is too slow, even when the call completed the handshake.
 static void test_slow_engine(void)
 {
-    fresh(2);
+    fresh(SOFT);
     script.on_hello = []() { in_engine_hook = []() { world_advance(4000); }; }; // 20 s, in the server's flight
     Res r = open_tls();
     check(r.status == "15,TLS HANDSHAKE TIMEOUT", "an engine call of 20 s: 15 (%s)", r.status.c_str());
     nothing_left("slow engine call");
     // TLS 1.2 in one delivery: the call that ends past the deadline is the one that establishes
-    fresh(2);
+    fresh(SOFT);
     script.cfg.version_max = 0x0303;
     script.on_hello = []() { in_engine_hook = []() { world_advance(4000); }; };
     r = open_tls();
@@ -619,7 +696,7 @@ static void test_slow_engine(void)
 // the library's start-up verifies once itself (the wiring check): out of the way before anything is counted
 static void warm_up(void)
 {
-    fresh(2);
+    fresh(SOFT);
     close_cmd(handle(open_tls()));
 }
 
@@ -628,10 +705,10 @@ static void warm_up(void)
 static void test_open(void)
 {
     printf("OPEN and START_TLS: the reply, TLS_INFO, the trust modes\n");
-    fresh(2);
+    fresh(SOFT);
     Res r = info(0xFF);
-    check(r.status == "00,OK" && r.data.size() == 19 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == 1,
-          "info $FF: ready, entropy and time bits, back end 1 (got %02x, %d)", r.data.size() == 19 ? r.data[4] : 0,
+    check(r.status == "00,OK" && r.data.size() == 19 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == LIB_ID,
+          "info $FF: ready, entropy and time bits, back end of the library (got %02x, %d)", r.data.size() == 19 ? r.data[4] : 0,
           r.data.size() == 19 ? r.data[15] : -1);
     check(r.data.size() == 19 && r.data[6] == 0 && r.data[7] == 1 && r.data[8] == 0,
           "info $FF: bytes 6-8 are a version, 0.1, on the soft back end");
@@ -639,24 +716,26 @@ static void test_open(void)
     r = info(0xFF);
     check(r.status == "00,OK" && r.data.size() == 16 && r.data[15] == 0,
           "info $FF on the offload: 16 bytes, nothing appended (%zu)", r.data.size());
-    fresh(2);
+    fresh(SOFT);
 
     struct { const char *name; int version; uint8_t ems_bit; int no_ems; } cases[] = {
         { "TLS 1.3", 0x0304, 0, 0 }, { "TLS 1.2", 0x0303, 1, 0 }, { "TLS 1.2 without EMS", 0x0303, 0, 1 } };
     for (auto &c : cases) {
-        fresh(2);
+        fresh(SOFT);
         script.cfg.version_min = script.cfg.version_max = c.version;
         script.cfg.no_ems = c.no_ems;
         r = open_tls();
+        // wolfSSL offers the hybrid X25519MLKEM768 (4588) first, and it is taken in TLS 1.3
+        int group = (wolf() && c.version == 0x0304) ? 4588 : 29;
         check(r.status == "00,OK" && r.data.size() == 8 && (r.data[1] | (r.data[2] << 8)) == c.version &&
-              r.data[5] == 0x1D && (r.data[7] & 1) == c.ems_bit, "%s: 00,OK, version, X25519, EMS bit (%s)", c.name,
-              r.status.c_str());
+              (r.data[5] | (r.data[6] << 8)) == group && (r.data[7] & 1) == c.ems_bit,
+              "%s: 00,OK, version, group %d, EMS bit (%s)", c.name, group, r.status.c_str());
         int h = handle(r);
         uint8_t spki[32];
         cert_spki_sha256(leaf, spki);
         Res i = info(h);
-        check(i.data.size() == 48 && memcmp(&i.data[8], spki, 32) == 0 && i.data[44] == 1 && i.data[6] == 0,
-              "%s: info on the handle: the leaf key's hash, back end 1", c.name);
+        check(i.data.size() == 48 && memcmp(&i.data[8], spki, 32) == 0 && i.data[44] == LIB_ID && i.data[6] == 0,
+              "%s: info on the handle: the leaf key's hash, back end %d", c.name, LIB_ID);
         check(write_cmd(h, "hello").status == "00,OK", "%s: WRITE", c.name);
         std::string last;
         check(read_all(h, &last, 5) == "hello", "%s: the echo comes back", c.name);
@@ -665,7 +744,7 @@ static void test_open(void)
         nothing_left(c.name);
     }
 
-    fresh(2);
+    fresh(SOFT);
     r = upload(der_of(ca));
     check(r.status == "00,OK", "CUSTOM: $22 takes the root (%s)", r.status.c_str());
     set_root(other_ca); // BUNDLE's table must not matter
@@ -674,7 +753,7 @@ static void test_open(void)
     close_cmd(handle(r));
     nothing_left("CUSTOM");
 
-    fresh(2);
+    fresh(SOFT);
     uint8_t spki[32];
     cert_spki_sha256(leaf, spki);
     set_root(other_ca);
@@ -683,7 +762,7 @@ static void test_open(void)
     close_cmd(handle(r));
     nothing_left("PIN");
 
-    fresh(2);
+    fresh(SOFT);
     int t = open_tcp();
     r = start_tls(t);
     check(handle(r) == t, "START_TLS on an open socket: 00,OK (%s)", r.status.c_str());
@@ -693,7 +772,7 @@ static void test_open(void)
     close_cmd(t);
     nothing_left("START_TLS");
 
-    fresh(2);
+    fresh(SOFT);
     t = open_tcp();
     dead_trng = 1;
     r = start_tls(t);
@@ -706,12 +785,12 @@ static void test_open(void)
         { "RSA 1024", ca_rsa_short, "97,CUSTOM CA REJECTED: RSA KEY < 2048" },
         { "a leaf", leaf, "97,CUSTOM CA REJECTED: NOT A CA" } };
     for (auto &b : bad) {
-        fresh(2);
+        fresh(SOFT);
         r = upload(der_of(b.c));
         check(r.status == b.want, "$22 %s: %s (%s)", b.name, b.want, r.status.c_str());
         check(open_tls(1).status == "97,NO CUSTOM CA", "$22 %s: none held", b.name);
     }
-    fresh(2);
+    fresh(SOFT);
     r = upload(bytes(100, 7));
     check(r.status.compare(0, 27, "97,CUSTOM CA INVALID: -0x21") == 0 ||
           r.status.compare(0, 25, "97,CUSTOM CA INVALID: -0x") == 0, "$22 no certificate: 97 INVALID (%s)",
@@ -738,7 +817,7 @@ static void test_streams(void)
         { THEN_RST, "reset", "bye", "12,RECEIVE ERROR: ", true },
         { THEN_GARBAGE, "a bad record", "", "16,TLS SESSION FAILED: -0x", true } };
     for (auto &e : ends) {
-        fresh(2);
+        fresh(SOFT);
         script.then = e.then;
         int h = handle(open_tls());
         std::string last;
@@ -750,7 +829,7 @@ static void test_streams(void)
         nothing_left(e.name);
     }
 
-    fresh(2);
+    fresh(SOFT);
     int h = handle(open_tls());
     Res r = read_cmd(h);
     check(r.status.compare(0, 3, "02,") == 0, "no data: 02 (%s)", r.status.c_str());
@@ -769,7 +848,7 @@ static void test_streams(void)
     nothing_left("upload");
 
     // 256 KiB down
-    fresh(2);
+    fresh(SOFT);
     script.then = THEN_BLOB;
     blob = pattern(256 * 1024, 9);
     h = handle(open_tls());
@@ -782,7 +861,7 @@ static void test_streams(void)
     nothing_left("download");
 
     // a server that dribbles
-    fresh(2);
+    fresh(SOFT);
     script.chunk = 13;
     script.gap_ms = 5;
     h = handle(open_tls());
@@ -796,10 +875,10 @@ static void test_streams(void)
 static void test_sessions(void)
 {
     printf("Two sessions at once, selection\n");
-    fresh(2);
+    fresh(SOFT);
     int a = handle(open_tls());
     int b = handle(open_tls(0, "example.com", 1));
-    check(a >= 0 && b >= 0 && a != b && tls_sessions_open() == 2, "two sessions open");
+    check(a >= 0 && b >= 0 && a != b && sessions_open() == 2, "two sessions open");
     check(open_tls().status == "91,TLS SESSIONS IN USE", "a third: 91");
     std::string last;
     for (int i = 0; i < 8; i++) {
@@ -813,18 +892,22 @@ static void test_sessions(void)
     check(info(0xFF).data[2] == 2, "info counts two");
     // selection (WP2): a change waits until no entry is in use
     store.tls_backend = 1;
-    check(info(0xFF).data[15] == 1 && tls_sessions_open() == 2, "in use: the soft back end stays");
+    check(info(0xFF).data[15] == LIB_ID && sessions_open() == 2, "in use: the soft back end stays");
     close_cmd(a);
     close_cmd(b);
     nothing_left("two sessions");
     world_peer = NULL;
     Res r = open_tls();
-    check(handle(r) >= 0 && info(0xFF).data[15] == 0 && world_count(0x30) == 1 && tls_sessions_open() == 0,
+    check(handle(r) >= 0 && info(0xFF).data[15] == 0 && world_count(0x30) == 1 && sessions_open() == 0,
           "then the module takes over");
     close_cmd(handle(r));
-    store.tls_backend = 0; // the build's default is the soft one
+    store.tls_backend = 0; // the build's default is the soft one: Mbed TLS where both are linked
     world_peer = peer;
-    check(info(0xFF).data[15] == 1, "Default is the soft back end in this build");
+#ifdef TEST_SOFT_MBEDTLS
+    check(info(0xFF).data[15] == TLS_BACKEND_ID_MBEDTLS, "Default is Mbed TLS in this build");
+#else
+    check(info(0xFF).data[15] == TLS_BACKEND_ID_WOLFSSL, "Default is wolfSSL in this build");
+#endif
 }
 
 // --- aborts and C64 resets --------------------------------------------------------------
@@ -861,7 +944,7 @@ static void test_abort_reset(void)
         struct { const char *when; int mode; } waits[] = { { "waiting for the server", SRV_NOTHING },
                                                            { "mid flight", SRV_HALF } };
         for (auto &w : waits) {
-            fresh(2);
+            fresh(SOFT);
             script.mode = w.mode;
             (k.is_reset ? world_reset_hook : world_abort_hook) = k.hook;
             (k.is_reset ? world_reset_at : world_abort_at) = world_tick + 400;
@@ -870,13 +953,13 @@ static void test_abort_reset(void)
             snprintf(what, sizeof(what), "%s during OPEN, %s", k.name, w.when);
             check((world_tick - at) * 5 <= 110, "%s: ends within a slice (%u ms)", what, (world_tick - at) * 5);
             if (!k.is_reset) {
-                check(tls_sessions_open() == 0, "%s: the session is closed before any reset", what);
+                check(sessions_open() == 0, "%s: the session is closed before any reset", what);
             }
             after_stop(what);
         }
         // noted while an engine call runs: the call finishes, then everything is given back
         for (int lock = 0; lock < 2; lock++) {
-            fresh(2);
+            fresh(SOFT);
             static void (*chosen)(void);
             chosen = k.hook;
             if (lock == 0) {
@@ -890,7 +973,7 @@ static void test_abort_reset(void)
             after_stop(what);
         }
         // during a transfer
-        fresh(2);
+        fresh(SOFT);
         script.then = -1;
         int h = handle(open_tls());
         (k.is_reset ? world_reset_hook : world_abort_hook) = k.hook;
@@ -899,7 +982,7 @@ static void test_abort_reset(void)
         write_cmd(h, pattern(890, 1));
         world_socks[h].send_blocked = false;
         snprintf(what, sizeof(what), "%s during a WRITE", k.name);
-        check(tls_sessions_open() == (k.is_reset ? 0 : 1), "%s: %d sessions", what, tls_sessions_open());
+        check(sessions_open() == (k.is_reset ? 0 : 1), "%s: %d sessions", what, sessions_open());
         if (!k.is_reset) {
             world_abort_at = 0xFFFFFFFF;
             check(write_cmd(h, "x").status.compare(0, 3, "17,") == 0, "%s: the handle answers 17 until CLOSE", what);
@@ -926,7 +1009,7 @@ static void test_entropy_counts(void)
         { "TLS 1.3, RSA-4096 path", 0x0304, leaf4096, inter4096, ca_rsa4096 },
         { "TLS 1.2, RSA-4096 path", 0x0303, leaf4096, inter4096, ca_rsa4096 } };
     for (auto &c : cases) {
-        fresh(2);
+        fresh(SOFT);
         script.cfg.version_min = script.cfg.version_max = c.version;
         script.cfg.leaf = c.l;
         script.cfg.inter = c.i;
@@ -935,7 +1018,10 @@ static void test_entropy_counts(void)
         counts(&r0, &d0);
         Res r = open_tls();
         counts(&r1, &d1);
-        check(handle(r) >= 0 && r1 - r0 == 1 && d1 - d0 >= 2, "%s: %u reseed, %u draws (%s)", c.name, r1 - r0, d1 - d0,
+        // with wolfSSL the callback gives the seed of the connection's generator and, at the first draw after the
+        // open, of its reseed; its draws ask the TRNG, not this counter
+        check(handle(r) >= 0 && (wolf() ? r1 - r0 == 2 && d1 - d0 >= 1 : r1 - r0 == 1 && d1 - d0 >= 2),
+              "%s: %u reseed, %u draws (%s)", c.name, r1 - r0, d1 - d0,
               r.status.c_str());
         std::string last;
         counts(&r0, &d0);
@@ -948,7 +1034,7 @@ static void test_entropy_counts(void)
     }
 
     // the longest engine call is what $23 $FF bytes 12-13 say: here one is made 2 s long
-    fresh(2);
+    fresh(SOFT);
     script.on_hello = []() { in_engine_hook = []() { world_advance(400); }; };
     int h = handle(open_tls());
     Res r = info(0xFF);
@@ -963,7 +1049,7 @@ static void test_entropy_counts(void)
 // OPEN made fewer than n allocations, 1 when all is well, 2 when something is not
 static int oom_at(long n, int version)
 {
-    fresh(2);
+    fresh(SOFT);
     script.cfg.version_min = script.cfg.version_max = version;
     alloc_count = 0;
     alloc_fails_at = n;
@@ -974,7 +1060,7 @@ static int oom_at(long n, int version)
         close_cmd(handle(r));
     }
     reset_c64();
-    bool left = tls_sessions_open() || world_open_sockets() || locks_held;
+    bool left = sessions_open() || world_open_sockets() || locks_held;
     script_default();
     script.cfg.version_min = script.cfg.version_max = version;
     Res again = open_tls();
@@ -1097,7 +1183,7 @@ static void open_and_close(const char *what)
 
 static int status_start(void)
 {
-    fresh(2);
+    fresh(SOFT);
     seeded_as("before the first seed", 0, 0, 0);
     upload(der_of(ca)); // the start-up, and no handshake
     seeded_as("after the start-up", 0, 3200, 0);
@@ -1106,7 +1192,7 @@ static int status_start(void)
 
 static int status_no_module(void)
 {
-    fresh(2);
+    fresh(SOFT);
     open_and_close("no second source");
     seeded_as("with no second source", 0, 256, 0);
     return 0;
@@ -1114,7 +1200,7 @@ static int status_no_module(void)
 
 static int status_module(void)
 {
-    fresh(2);
+    fresh(SOFT);
     module_mode = 1;
     trng_mbedtls_set_second_source(&module_source);
     open_and_close("a second source");
@@ -1127,7 +1213,7 @@ static int status_module(void)
 
 static int status_module_fails(void)
 {
-    fresh(2);
+    fresh(SOFT);
     module_mode = 3;
     trng_mbedtls_set_second_source(&module_source);
     open_and_close("a failing second source");
@@ -1138,7 +1224,7 @@ static int status_module_fails(void)
 // $22 before any $21: it has to start the library itself
 static int first_ca(void)
 {
-    fresh(2);
+    fresh(SOFT);
     Res r = upload(der_of(ca));
     check(r.status == "00,OK", "$22 first after power-on: an EC root is taken (%s)", r.status.c_str());
     r = open_tls(1);
@@ -1152,7 +1238,7 @@ static int first_ca(void)
 static int no_engine(void)
 {
     no_trng = 1;
-    fresh(2);
+    fresh(SOFT);
     Res r = info(0xFF);
     check(r.data.size() == 19 && (r.data[4] & 0x01) == 0, "no engine: $23 $FF does not say ready (%02x)",
           r.data.size() == 19 ? r.data[4] : 0);
@@ -1170,7 +1256,7 @@ static int stuck_at_start(void)
     reset_c64();
     world_reset();
     world_sntp = (uint32_t)time(NULL);
-    store.tls_backend = 2;
+    store.tls_backend = SOFT;
     world_peer = peer;
     set_root(ca);
     script_default();
@@ -1193,7 +1279,7 @@ static int slow_first_open(void)
     reset_c64();
     world_reset();
     world_sntp = (uint32_t)time(NULL);
-    store.tls_backend = 2;
+    store.tls_backend = SOFT;
     world_peer = peer;
     set_root(ca);
     script_default();
@@ -1221,7 +1307,19 @@ static void test_first_commands(void)
 
 // --- what a command cannot show, asked of the back end itself ----------------------------
 
-extern const tls_backend_t tls_backend_mbedtls;
+static const tls_backend_t &soft_backend(void)
+{
+#ifdef TEST_SOFT_WOLFSSL
+    if (wolf()) {
+        return tls_backend_wolfssl;
+    }
+#endif
+#ifdef TEST_SOFT_MBEDTLS
+    return tls_backend_mbedtls;
+#else
+    return tls_backend_wolfssl;
+#endif
+}
 
 static int asks, cancel_from; // the predicate says yes from this ask on
 static bool cancel_at(void *) { return ++asks >= cancel_from; }
@@ -1236,8 +1334,8 @@ static void test_backend_calls(void)
 {
     printf("The back end's own answers\n");
     warm_up();
-    fresh(2);
-    const tls_backend_t &be = tls_backend_mbedtls;
+    fresh(SOFT);
+    const tls_backend_t &be = soft_backend();
     wifi_tls_open_t open = {};
     open.trust = 0;
     open.slot = 0;
@@ -1255,7 +1353,7 @@ static void test_backend_calls(void)
         uint32_t before = reseeds();
         int result = be.open(&open, 1000, &cancel, &esp_err, &reason);
         // asked after the start-up, again before the reseed, and after it
-        check(result == WIFI_TLS_BUSY && tls_sessions_open() == 0 && reseeds() - before == (from == 3 ? 1u : 0u),
+        check(result == WIFI_TLS_BUSY && sessions_open() == 0 && reseeds() - before == (from == 3 && !wolf() ? 1u : 0u), // wolfSSL seeds inside the open
               "open, aborted from ask %d: BUSY, no session, %u reseeds (%d)", from, reseeds() - before, result);
     }
     wifi_tls_open_t longer = open;
@@ -1263,7 +1361,7 @@ static void test_backend_calls(void)
     check(be.open(&longer, 1000, NULL, &esp_err, &reason) == WIFI_TLS_TOO_LONG, "open: a name over %d bytes",
           WIFI_TLS_MAX_SNI);
 
-    check(be.open(&open, 1000, NULL, &esp_err, &reason) == 0 && tls_sessions_open() == 1, "open");
+    check(be.open(&open, 1000, NULL, &esp_err, &reason) == 0 && sessions_open() == 1, "open");
     static uint8_t out[4096];
     wifi_tls_step_t step = {};
     step.ct_out = out;
@@ -1279,7 +1377,7 @@ static void test_backend_calls(void)
     cancel.deadline = world_tick + 1000;
     check(be.step(0, 77, &step, 1000, &cancel) == WIFI_TLS_UNSENT, "step, aborted within the deadline: UNSENT");
     cancel.use_deadline = false;
-    check(be.close_send(0, 77) == 0 && tls_sessions_open() == 0, "close_send closes and answers 0");
+    check(be.close_send(0, 77) == 0 && sessions_open() == 0, "close_send closes and answers 0");
 
     bytes der = der_of(ca);
     uint8_t reject;
@@ -1296,12 +1394,12 @@ static void test_backend_calls(void)
     nothing_left("back end calls");
 
     // $23 $FF: what it says without a TRNG and without a clock
-    fresh(2);
+    fresh(SOFT);
     dead_trng = 1;
     Res r = info(0xFF);
     check(r.data.size() == 19 && (r.data[4] & 0x02) == 0, "$23 $FF: no entropy bit with a dead TRNG (%02x)",
           r.data.size() == 19 ? r.data[4] : 0);
-    fresh(2);
+    fresh(SOFT);
     world_sntp = 0;
     r = info(0xFF);
     check(r.data.size() == 19 && (r.data[4] & 0x04) == 0, "$23 $FF: no time bit without a clock (%02x)",
@@ -1310,7 +1408,7 @@ static void test_backend_calls(void)
     // the reseed fails although the TRNG read before it worked: 87, not 17, and no connection
     int words = 0;
     for (long at = 1; at < 40; at++) {
-        fresh(2);
+        fresh(SOFT);
         trng_dies_at = at;
         uint32_t before = reseeds();
         r = open_tls();
@@ -1326,13 +1424,13 @@ static void test_backend_calls(void)
     check(words == 0, "a TRNG that answers DEAD once, at any of the first reads of an OPEN: 87 or NO ENTROPY (%d others)",
           words);
     // ... and inside the reseed itself
-    fresh(2);
+    fresh(SOFT);
     trng_dies_at = 20;
     r = open_tls();
     check(r.status == "87,NO ENTROPY SOURCE", "a TRNG that fails inside the reseed: 87 (%s)", r.status.c_str());
 
     // an abort noted before the engine ran takes nothing from the stream
-    fresh(2);
+    fresh(SOFT);
     int h = handle(open_tls());
     write_cmd(h, "abcdef");
     world_advance(10);
@@ -1358,7 +1456,7 @@ static void test_backend_calls(void)
     nothing_left("aborted READ");
 
     // one call of over 65 s is reported as 65535 ms (last: the longest call is kept until reset)
-    fresh(2);
+    fresh(SOFT);
     script.on_hello = []() { in_engine_hook = []() { world_advance(14000); }; };
     open_tls();
     r = info(0xFF);
@@ -1366,6 +1464,7 @@ static void test_backend_calls(void)
           r.data.size() == 19 ? r.data[12] | (r.data[13] << 8) : -1);
 }
 
+#ifdef TEST_SOFT_MBEDTLS
 // --- the guard's two limits, asked directly: no list within 6 certificates reaches 17 cheap verifications ---
 
 extern "C" psa_status_t u1541_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
@@ -1393,6 +1492,7 @@ static void test_budget(void)
           verified.total);
     psa_destroy_key(key);
 }
+#endif
 
 // --- what a server can make one handshake cost ------------------------------------------
 
@@ -1422,7 +1522,7 @@ struct Hostile {
 static Hostile hostile(const cert_t *l, const std::vector<const cert_t *> &list, const cert_t *root, int version,
                        int trust = 0)
 {
-    fresh(2);
+    fresh(SOFT);
     for (auto &p : peers) {
         if (p.srv) {
             server_free(p.srv);
@@ -1475,7 +1575,9 @@ static void test_verify_bounds(void)
         refused("5 expired same-name P-521 CAs", hostile(under_x, five, ca, version), "9", 0);
         refused("a P-521 root needed", hostile(under521, {}, ca521, version), NOT_TRUSTED, 0);
         refused("a P-521 intermediate needed", hostile(under_i521, { inter521 }, ca521, version), NOT_TRUSTED, 0);
-        refused("a P-521 leaf", hostile(leaf521, { inter521 }, ca521, version), "14,TLS ALERT RECEIVED: 40", 0);
+        // wolfSSL in TLS 1.3: a chain it cannot check, not an alert
+        refused("a P-521 leaf", hostile(leaf521, { inter521 }, ca521, version),
+                (wolf() && version == 0x0304) ? NOT_TRUSTED : "14,TLS ALERT RECEIVED: 40", 0);
         // the bug P-521 was compiled in for: a certificate nobody needs must not end the handshake
         Hostile h = hostile(leaf, { unneeded }, ca, version);
         check(h.r.status == "00,OK" && h.p521 == 0, "an unneeded P-521 certificate in the list, %04x: 00,OK (%s)", version,
@@ -1504,8 +1606,10 @@ static void test_verify_bounds(void)
     cert_t *old3 = cert_make("loop", KEY_RSA3072, NULL, NULL, 1, -20 * DAY, -DAY, "SHA256");
     cert_t *under3 = cert_make("example.com", KEY_P256, old3, "example.com", 0, -DAY, 10 * DAY, "SHA256");
     Hostile h3 = hostile(under3, std::vector<const cert_t *>(5, old3), other_ca, 0x0304);
-    check(h3.cost <= 4500 && h3.computed == 9, "RSA-3072, 5 expired same-name CAs: 9 computed, at most 4.5 s (%d, %u)",
-          h3.computed, h3.cost);
+    // wolfSSL leaves expired issuers out of the way up, and then there is none: nothing to verify
+    int want3 = wolf() ? 0 : 9;
+    check(h3.cost <= 4500 && h3.computed == want3, "RSA-3072, 5 expired same-name CAs: %d computed, at most 4.5 s (%d, %u)",
+          want3, h3.computed, h3.cost);
 
     cert_t *long_e = cert_make("long exponent", KEY_RSA2048_E65539, NULL, NULL, 1, -DAY, 30 * DAY, "SHA256");
     cert_t *under_e = cert_make("example.com", KEY_P256, long_e, "example.com", 0, -DAY, 10 * DAY, "SHA256");
@@ -1540,14 +1644,33 @@ static void test_verify_bounds(void)
                 LIST_TOO_LONG, 0);
         // a compressed point is not decompressed: MBEDTLS_PK_PARSE_EC_COMPRESSED is off
         Hostile h = hostile(leaf, { point }, ca, version);
-        check(h.r.status != "00,OK" && h.computed == 0, "a certificate with a compressed point, %04x: refused (%s)",
-              version, h.r.status.c_str());
+        if (wolf()) { // a certificate the chain does not need is left out, whatever is in it
+            check(h.r.status == "00,OK", "an unneeded certificate with a compressed point, %04x: left out (%s)", version,
+                  h.r.status.c_str());
+        } else {
+            check(h.r.status != "00,OK" && h.computed == 0, "a certificate with a compressed point, %04x: refused (%s)",
+                  version, h.r.status.c_str());
+        }
         nothing_left("compressed point");
     }
 
     Hostile honest = hostile(leaf4096, { inter4096 }, ca_rsa4096, 0x0304);
     check(honest.r.status == "00,OK" && honest.computed == 3, "the honest RSA-4096 path: 3 verifications (%d, %s)",
           honest.computed, honest.r.status.c_str());
+}
+
+static int cert_list_too_long(const uint8_t *body, size_t len, int tls13)
+{
+#ifdef TEST_SOFT_WOLFSSL
+    if (wolf()) {
+        return wolf_ecc_cert_list_too_long(body, len, tls13);
+    }
+#endif
+#ifdef TEST_SOFT_MBEDTLS
+    return tls_cert_list_too_long(body, len, tls13);
+#else
+    return 0;
+#endif
 }
 
 // The walk over a Certificate message that decides before anything is parsed (tls_verify_guard.h). Each buffer is
@@ -1558,7 +1681,7 @@ static int list_over(const bytes &m, int tls13)
     if (!m.empty()) {
         memcpy(exact, m.data(), m.size());
     }
-    int over = tls_cert_list_too_long(exact, m.size(), tls13);
+    int over = cert_list_too_long(exact, m.size(), tls13);
     free(exact);
     return over;
 }
@@ -1656,7 +1779,7 @@ static bytes client_random(int mode)
     }
     pid_t child = fork();
     if (child == 0) {
-        fresh(2);
+        fresh(SOFT);
         module_mode = mode;
         trng_mbedtls_set_second_source(&module_source);
         script.on_hello = []() { client_hello = world_socks[peer_socket].tx; };
@@ -1696,7 +1819,7 @@ static void test_second_source(void)
 static void test_priority(void)
 {
     warm_up();
-    fresh(2);
+    fresh(SOFT);
     highest_verifying = highest_locking = tskIDLE_PRIORITY;
     int h = handle(open_tls());
     check(h >= 0 && highest_verifying == tskIDLE_PRIORITY && highest_locking == tskIDLE_PRIORITY,
@@ -1705,32 +1828,87 @@ static void test_priority(void)
     write_cmd(h, "x");
     check(priority == PRIO_NETSERVICE, "after a WRITE too");
     close_cmd(h);
-    fresh(2);
+    fresh(SOFT);
     highest_verifying = highest_locking = tskIDLE_PRIORITY;
     check(upload(der_of(ca)).status == "00,OK" && highest_locking == tskIDLE_PRIORITY && priority == PRIO_NETSERVICE,
           "$22 the same (%lu, %lu)", highest_locking, priority);
 }
 
-// ecdsa_secp521r1_sha512 (0603) is not offered
+// Mbed TLS: ecdsa_secp521r1_sha512 (0603) is not offered. wolfSSL has its own list (env_wolf.c): it offers ECDSA with
+// SHA-512 (0603) for the curves it has
 static void test_signature_algorithms(void)
 {
-    fresh(2);
+    fresh(SOFT);
     client_hello.clear();
     script.on_hello = []() { client_hello = world_socks[peer_socket].tx; };
     Res r = open_tls();
     close_cmd(handle(r));
     static const uint8_t list[] = { 0x00, 0x0d, 0x00, 0x12, 0x00, 0x10, 0x04, 0x03, 0x05, 0x03, 0x08, 0x06, 0x08, 0x05,
                                     0x08, 0x04, 0x06, 0x01, 0x05, 0x01, 0x04, 0x01 };
-    check(std::search(client_hello.begin(), client_hello.end(), list, list + sizeof(list)) != client_hello.end(),
-          "the ClientHello offers 0403 0503 0806 0805 0804 0601 0501 0401 and nothing else");
+    static const uint8_t wolf_list[] = { 0x00, 0x0d, 0x00, 0x1a, 0x00, 0x18, 0x06, 0x03, 0x05, 0x03, 0x04, 0x03,
+        0x08, 0x06, 0x08, 0x0b, 0x08, 0x05, 0x08, 0x0a, 0x08, 0x04, 0x08, 0x09, 0x06, 0x01, 0x05, 0x01, 0x04, 0x01 };
+    const uint8_t *want = wolf() ? wolf_list : list;
+    size_t n = wolf() ? sizeof(wolf_list) : sizeof(list);
+    check(std::search(client_hello.begin(), client_hello.end(), want, want + n) != client_hello.end(),
+          "the ClientHello offers the library's list of signature algorithms and nothing else");
 }
 
-int main(void)
+#if defined(TEST_SOFT_MBEDTLS) && defined(TEST_SOFT_WOLFSSL)
+// --- one program, three back ends (TLS_SOFT=both) ----------------------------------------
+
+static void test_selection(void)
+{
+    printf("Selection between the module, Mbed TLS and wolfSSL\n");
+    warm_up();
+    static const int order[] = { 1, 2, 3, 1, 3, 2 };
+    for (int choice : order) {
+        fresh(choice);
+        Res i = info(0xFF);
+        Res r = open_tls();
+        bool module = choice == 1;
+        check(i.data.size() == (module ? 16u : 19u) && i.data[15] == choice - 1 && handle(r) >= 0,
+              "setting %d: back end %d, %zu bytes, %s", choice, i.data.size() > 15 ? i.data[15] : -1, i.data.size(),
+              r.status.c_str());
+        check(tls_sessions_open() == (choice == 2) && wolf_tls_sessions_open() == (choice == 3),
+              "setting %d: the session is in that engine and no other (%d, %d)", choice, tls_sessions_open(),
+              wolf_tls_sessions_open());
+        close_cmd(handle(r));
+        nothing_left("selection");
+    }
+    // a change waits until no entry is in use, and then the CA of the old one is gone
+    fresh(2);
+    check(upload(der_of(ca)).status == "00,OK", "$22 to Mbed TLS");
+    int h = handle(open_tls(1));
+    store.tls_backend = 3;
+    check(info(0xFF).data[15] == TLS_BACKEND_ID_MBEDTLS && tls_sessions_open() == 1, "in use: Mbed TLS stays");
+    close_cmd(h);
+    Res r = open_tls(1);
+    check(r.status == "97,NO CUSTOM CA" && info(0xFF).data[15] == TLS_BACKEND_ID_WOLFSSL,
+          "then wolfSSL, which holds no CA (%s)", r.status.c_str());
+    check(upload(der_of(ca)).status == "00,OK", "$22 to wolfSSL");
+    h = handle(open_tls(1));
+    check(h >= 0, "CUSTOM on wolfSSL");
+    close_cmd(h);
+    nothing_left("selection, CA");
+}
+#endif
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1) { // of a program with both: the library the rows run on
+        SOFT = (strcmp(argv[1], "wolfssl") ? TLS_BACKEND_ID_MBEDTLS : TLS_BACKEND_ID_WOLFSSL) + 1;
+    }
+    printf("netsoft on %s\n", wolf() ? "wolfSSL" : "Mbed TLS");
+#ifdef TEST_SOFT_WOLFSSL
+    wolfSSL_SetAllocators(counting_malloc, free, counting_realloc);
+#endif
     fem_init(32, 4);
     make_certs();
     net.worker = (TaskHandle_t)&world_wake_task;
+#if defined(TEST_SOFT_MBEDTLS) && defined(TEST_SOFT_WOLFSSL)
+    in_child("selection", []() -> int { test_selection(); return failures != 0; });
+#endif
     test_first_commands();
     test_oom_start();
     test_oom();
@@ -1743,7 +1921,11 @@ int main(void)
     test_abort_reset();
     test_entropy_counts();
     test_verify_bounds();
-    test_budget();
+#ifdef TEST_SOFT_MBEDTLS
+    if (!wolf()) {
+        test_budget(); // wolfSSL's budget: test/wolf_glue
+    }
+#endif
     test_cert_list();
     test_second_source();
     test_signature_algorithms();

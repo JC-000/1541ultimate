@@ -51,7 +51,8 @@ SRCS_C  += tls_startup_mbedtls.c tls_platform_mbedtls.c ecc_psa_driver.c ecc_psa
 # the entropy callback hashes with the library's SHA-512
 SRCS_C  += trng_hash_mbedtls.c
 else
-SRCS_C  += trng_hash_wolfssl.c
+# not with wolfSSL's SHA-512, which takes memory: a failure for lack of it would be reported as a failed TRNG
+SRCS_C  += trng_hash_builtin.c
 endif
 ifneq ($(TLS_WOLF),)
 SRCS_C  += tls_startup_wolfssl.c wolf_ecc_cb.c wolf_gcm.c wolf_seed.c
