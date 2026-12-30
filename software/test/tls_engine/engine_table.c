@@ -2486,6 +2486,7 @@ static void rows_trust(void)
         conn_t *c = start(&cfg, &o, PEER_NORMAL);
         pump(c);
         expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_EXT_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
     }
     SHAPE(.key_usage = "critical,keyAgreement");
     cfg.leaf = cert_make("key agreement", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
@@ -2516,6 +2517,7 @@ static void rows_trust(void)
         { "keyUsage without keyCertSign", { .key_usage = "critical,digitalSignature" } },
         { "CA:FALSE with keyCertSign", { .constraints = "critical,CA:FALSE" } },
         { "no basicConstraints", { .constraints = "" } },
+        { "CA:FALSE without keyUsage", { .constraints = "critical,CA:FALSE", .key_usage = "" } },
     };
     for (unsigned i = 0; i < sizeof(upload) / sizeof(upload[0]); i++) {
         ROW("SET_CA refused: %s", upload[i].name);
@@ -3090,6 +3092,87 @@ static void rows_hostile_bytes(void)
     CHECK(env_fuzz_certificate(der, n) == 0, "out of bounds");
 }
 
+static void exact(const char *what, const server_cfg_t *cfg, const cert_t *ca, uint32_t flags)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("%s, 0x%04x", what, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == flags, "verify 0x%x, want 0x%x", c->r.verify_flags, flags);
+    }
+}
+
+static void rows_selection(void)
+{
+    // A table root that signed nothing here has the name of the chain's intermediate: it must not stand in its way
+    cert_t *signer = cert_make("sel signer", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_slot(1);
+    cert_t *unrelated = cert_make("sel shared", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_slot(2);
+    cert_t *named_alike = cert_make("sel shared", KEY_P256, signer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .inter = named_alike,
+                         .leaf = cert_make("sel leaf", KEY_P256, named_alike, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    roots(signer, unrelated, NULL);
+    bundle("an unrelated table root with the name of the intermediate", &cfg, 0);
+
+    roots(signer, NULL, NULL);
+    cert_t *stranger = cert_make("sel stranger", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sel old", KEY_P256, stranger, "leaf.test", 0, -10 * DAY, -DAY, "SHA256") };
+    bundle("an expired leaf under a root not in the table", &cfg, VERIFY_EXPIRED | VERIFY_NOT_TRUSTED);
+
+    // The key identifier says which of two issuers of one name signed: that one is judged, however the other looks
+    cert_next_key_slot(3);
+    cert_next_key_ids(NULL);
+    cert_t *stale = cert_make("sel twin", KEY_P256, signer, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_next_key_slot(4);
+    cert_next_key_ids(NULL);
+    cert_t *good = cert_make("sel twin", KEY_P256, signer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_ids(NULL);
+    cfg = (server_cfg_t){ .inter = stale, .more = { good },
+                          .leaf = cert_make("sel under stale", KEY_P256, stale, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256") };
+    exact("the signing intermediate expired, a good one of its name and another key beside it", &cfg, signer,
+          env_reports_signing_issuer() ? VERIFY_EXPIRED : VERIFY_NOT_TRUSTED);
+
+    // The signature that is one too many for the handshake is the server's own, in CertificateVerify
+    if (env_caps_chain()) {
+        cert_next_key_slot(5);
+        cert_t *big = cert_make("sel big root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        const cert_t *ca = big;
+        cfg = (server_cfg_t){ 0 };
+        for (int i = 0; i < 4; i++) {
+            char cn[24];
+            snprintf(cn, sizeof(cn), "sel big %d", i);
+            cert_next_key_slot(6 + i);
+            ca = cfg.more[3 - i] = cert_make(cn, KEY_RSA4096, ca, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        cert_next_key_slot(10);
+        cfg.leaf = cert_make("sel big leaf", KEY_RSA4096, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// A field engine that does not answer as it should is not the server's certificate
+static void rows_engine_fault(void)
+{
+    if (!env_engine_fault(0)) {
+        return;
+    }
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        ROW("an engine fault during the handshake, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        env_engine_fault(1);
+        pump(c);
+        env_engine_fault(0);
+        expect_failed(c, TLS_FAIL_NONE);
+    }
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -3143,6 +3226,8 @@ int main(void)
     GROUP(rows_ca_as_server);
     GROUP(rows_allocations);
     GROUP(rows_hostile_bytes);
+    GROUP(rows_selection);
+    GROUP(rows_engine_fault);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

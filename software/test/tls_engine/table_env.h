@@ -89,6 +89,12 @@ int env_takes_underscore(void);
 // Whether a wildcard covers names when the name asked has a label in punycode ("xn--")
 int env_takes_idn_wildcard(void);
 
+// 1: the field engine fails from now on; 0: it is well again. Returns 0 where this build cannot do that
+int env_engine_fault(int on);
+
+// Whether, of two issuers of one name, the one the key identifier points to is the one whose dates are reported
+int env_reports_signing_issuer(void);
+
 #ifdef __cplusplus
 }
 #endif

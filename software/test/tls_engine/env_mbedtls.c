@@ -296,3 +296,14 @@ int env_takes_idn_wildcard(void)
 {
     return 1;
 }
+
+int env_engine_fault(int on)
+{
+    (void)on;
+    return 0;
+}
+
+int env_reports_signing_issuer(void)
+{
+    return 0;
+}

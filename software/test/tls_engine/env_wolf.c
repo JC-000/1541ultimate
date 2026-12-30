@@ -336,3 +336,20 @@ int env_takes_idn_wildcard(void)
 {
     return 0;
 }
+
+int env_engine_fault(int on)
+{
+    static int broken;
+    fem_force_status(on ? 0xFFFFFFFFu : 0);
+    if (broken && !on && (wolf_ecc_recover() != 0)) {
+        printf("env: the engine did not recover\n");
+        exit(2);
+    }
+    broken = on;
+    return 1;
+}
+
+int env_reports_signing_issuer(void)
+{
+    return 1;
+}
