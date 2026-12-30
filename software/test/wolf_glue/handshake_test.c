@@ -44,6 +44,10 @@ typedef struct {
     wolf_ecc_stats_t hs;    // during the handshake
     char group[48], cipher[48];
     unsigned long write_batches, read_batches; // of the bitsliced AES, h->bulk
+    // Of what the client sent: how many ClientHellos, and of the first one the
+    // length of its record and the groups of its key shares, in their order
+    int hellos, hello_size, shares;
+    uint16_t share[4];
 } result_t;
 
 // Runs of the bitsliced AES: the Makefile builds a copy of the library's aes.c
@@ -84,19 +88,58 @@ static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
     return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
 }
 
-// The first bytes the client sent: its ClientHello
-static unsigned char hello[128];
+// The first bytes the client sent: its ClientHello, and a second one if there is
+static unsigned char hello[8192];
 static int hello_length;
 
 static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
 {
-    if (!hello_length) {
-        hello_length = size < (int)sizeof(hello) ? size : (int)sizeof(hello);
-        memcpy(hello, buffer, (size_t)hello_length);
-    }
     ssize_t n = send(*(int *)ctx, buffer, (size_t)size, 0);
     (void)ssl;
+    if (n > 0) {
+        size_t room = sizeof(hello) - (size_t)hello_length;
+        size_t take = (size_t)n < room ? (size_t)n : room;
+        memcpy(hello + hello_length, buffer, take);
+        hello_length += (int)take;
+    }
     return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+static int be16(const unsigned char *p)
+{
+    return p[0] << 8 | p[1];
+}
+
+// The ClientHellos among the records that were sent: a handshake record in the
+// clear whose message is of type 1. Everything after the ServerHello is type 23
+static void read_hellos(result_t *result)
+{
+    for (int at = 0; at + 6 <= hello_length; at += 5 + be16(hello + at + 3)) {
+        if (hello[at] != 22 || hello[at + 5] != 1) {
+            continue;
+        }
+        if (++result->hellos > 1) {
+            continue;
+        }
+        result->hello_size = 5 + be16(hello + at + 3);
+        if (at + result->hello_size > hello_length) {
+            continue;
+        }
+        const unsigned char *end = hello + at + result->hello_size;
+        const unsigned char *p = hello + at + 5 + 4 + 2 + 32;
+        p += 1 + p[0];    // session id
+        p += 2 + be16(p); // cipher suites
+        p += 1 + p[0];    // compression
+        for (p += 2; p + 4 <= end; p += 4 + be16(p + 2)) {
+            if (be16(p) != 51) {
+                continue;
+            }
+            const unsigned char *list = p + 6, *stop = list + be16(p + 4);
+            for (; list + 4 <= stop && result->shares < 4; list += 4 + be16(list + 2)) {
+                result->share[result->shares++] = (uint16_t)be16(list);
+            }
+        }
+    }
 }
 
 static const char *in_certs(const char *name, const char *suffix)
@@ -225,6 +268,7 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
         }
     }
     result.hs = *wolf_ecc_stats();
+    read_hellos(&result);
     test_time_offset = 0;
     test_time_unset = 0;
     if (keep_open) {
@@ -266,7 +310,7 @@ typedef struct {
     uint32_t keygen256, keygen384, ecdh256, ecdh384, verify256, verify384, x_keygen, x_shared;
 } ops_t;
 
-static void must_succeed(const hs_t *h, const ops_t *want)
+static result_t must_succeed(const hs_t *h, const ops_t *want)
 {
     result_t r = handshake(h);
     const wolf_ecc_stats_t *s = &r.hs;
@@ -284,6 +328,7 @@ static void must_succeed(const hs_t *h, const ops_t *want)
     CHECK(r.load.routed == 0 && done_by_device(&r.load) == 0, "%s: operations while loading the root", h->name);
     // A call without a device id during a handshake is a path past the context
     CHECK(s->routed == 0, "%s: %u calls without a device id", h->name, s->routed);
+    return r;
 }
 
 // 'error' is what wolfSSL_get_error() has to give: a refusal for another reason
@@ -362,6 +407,53 @@ static void defaults(void)
         h.name = others[i].server;
         r = handshake(&h);
         CHECK(r.ok, "offered group %s: error %d", h.name, r.error);
+    }
+}
+
+// The client as it ships (no share chosen by the test): the first ClientHello
+// carries the hybrid and then plain X25519, so a server that has either of them
+// answers it. 'hellos' counts what the client sent: 2 means a HelloRetryRequest
+#ifndef WOLF_GLUE_NO_PQ
+#define SHARES 2
+#else
+#define SHARES 1
+#endif
+static void key_shares(void)
+{
+    static const struct {
+        const char *name, *server, *chain_name, *group;
+        int hellos;
+        ops_t ops; // without the key generations of the shares
+    } cases[] = {
+        { "server with X25519 only", "x25519", "p256", "X25519", 1, { 0, 0, 0, 0, 3, 0, 0, 1 } },
+#ifndef WOLF_GLUE_NO_PQ
+        { "server with the hybrid only", "hybrid", "p256", "X25519MLKEM768", 1, { 0, 0, 0, 0, 3, 0, 0, 1 } },
+#endif
+        // These two ask again: what shows that the count sees a retry
+        { "server with P-384 only", "p384", "p384", "SECP384R1", 2, { 0, 1, 0, 1, 0, 3, 0, 0 } },
+        { "server with P-256 only", "p256", "p256", "SECP256R1", 2, { 1, 0, 1, 0, 3, 0, 0, 0 } },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char root[20], chain[20], leaf[20];
+        snprintf(root, sizeof(root), "%s-root", cases[i].chain_name);
+        snprintf(chain, sizeof(chain), "%s-chain", cases[i].chain_name);
+        snprintf(leaf, sizeof(leaf), "%s-leaf", cases[i].chain_name);
+        hs_t h = { cases[i].name, root, chain, leaf, cases[i].server, 0, NULL };
+        ops_t want = cases[i].ops;
+        want.x_keygen = SHARES;
+        result_t r = must_succeed(&h, &want);
+        printf("  %-34s %d ClientHello(s), the first %d bytes, %d share(s), group %s\n", h.name, r.hellos,
+               r.hello_size, r.shares, r.group);
+        CHECK(r.hellos == cases[i].hellos, "%s: %d ClientHellos", h.name, r.hellos);
+        CHECK(!strcmp(r.group, cases[i].group), "%s: group %s", h.name, r.group);
+        CHECK(r.shares == SHARES, "%s: %d key shares", h.name, r.shares);
+#ifndef WOLF_GLUE_NO_PQ
+        CHECK(r.share[0] == WOLFSSL_X25519MLKEM768 && r.share[1] == WOLFSSL_ECC_X25519,
+              "%s: shares %04x %04x", h.name, r.share[0], r.share[1]);
+#else
+        CHECK(r.share[0] == WOLFSSL_ECC_X25519, "%s: share %04x", h.name, r.share[0]);
+#endif
     }
 }
 
@@ -1251,6 +1343,7 @@ int main(int argc, char **argv)
 
     good_handshakes();
     defaults();
+    key_shares();
     server_suites();
     self_signature();
     bad_handshakes();
