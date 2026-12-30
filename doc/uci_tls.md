@@ -117,9 +117,11 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 | 9..11 | `FF FF FF` while bit 0 of byte 4 is set (a bundle is present, the date is unknown; not a date), else 0 |
 | 12..13 | the longest the module's dispatcher was blocked since boot, ms (LE); 0 while bit 0 is clear |
 | 14 | entries not yet claimed (0 or 1; what `$25` would close) |
-| 15 | 0 |
+| 15 | the TLS back end, for diagnostics only: 0 the WiFi module (1 Mbed TLS, 2 wolfSSL on this processor, in bench builds) |
 
 Bytes 2 and 14 are the Ultimate's own bookkeeping of its entries, not counts the module reported. A session whose CLOSE was sent and not answered (the cleanup after an abort, a CLOSE whose wait ended on an abort or a reset or timed out) is booked as freed, and the module may hold it until the next OPEN, which takes that slot first, or until a C64 reset.
+
+A program sees the same commands and status codes whichever back end byte 15 names. One back end serves all handles: a change of back end takes effect only while no TLS entry is in use, and drops the custom CA.
 
 Bytes 3 and 5 do not say whether a device has TLS: test bit 0 of byte 4. A device where it never sets has none.
 
@@ -134,7 +136,8 @@ A TLS handle, 48 bytes, `00,OK`. A handle that failed after its handshake still 
 | 7 | the same bits as byte 7 of the open reply |
 | 8..39 | SHA-256 of the leaf certificate's SubjectPublicKeyInfo |
 | 40..43 | handshake time, ms (LE) |
-| 44..47 | 0 |
+| 44 | the TLS back end of the session, for diagnostics only, as byte 15 of the capability record |
+| 45..47 | 0 |
 
 Any other handle: no data, 81.
 
