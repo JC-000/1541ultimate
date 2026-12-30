@@ -10,6 +10,7 @@
 #include <wolfssl/wolfcrypt/rsa.h>
 #include <wolfssl/error-ssl.h>
 #include "trng_mbedtls.h"
+#include "wolf_seed.h"
 #include "ecc_fe.h"
 #include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/wolfcrypt/aes.h>
@@ -682,19 +683,23 @@ static void seed_edges(void)
     int any = 0;
 
     CHECK(trng_mbedtls_set_second_source(&source) == 0, "second source");
+    // The generator the seeds come from (wolf_seed.c) takes two batches when it starts and one for each request
+    wolf_seed_stop();
     memset(seed, 0, sizeof(seed));
     CHECK(wolf_glue_seed(seed, sizeof(seed)) == 0, "seed");
-    // Every part of a long seed gets bytes of both sources
     CHECK(source_calls == 3 && source_longest == 128, "%d fetches of up to %d", source_calls, source_longest);
     for (int i = 260; i < 300; i++) {
         any |= seed[i];
     }
     CHECK(any, "the end of the seed was not written");
+    source_calls = 0;
+    CHECK(wolf_glue_seed(seed, sizeof(seed)) == 0, "second seed");
+    CHECK(source_calls == 1, "%d fetches once it is up", source_calls);
     trng_mbedtls_set_second_source(NULL);
 
-    // The TRNG dies after the first 128 bytes: nothing of the seed remains
+    // The TRNG dies in the request's batch of 256 words: nothing of the seed remains
     memset(seed, 0xAA, sizeof(seed));
-    trng_dies_at = trng_reads + 300;
+    trng_dies_at = trng_reads + 128;
     CHECK(wolf_glue_seed(seed, sizeof(seed)) == WC_HW_E, "seed with a TRNG that died");
     any = 0;
     for (unsigned i = 0; i < sizeof(seed); i++) {
@@ -702,6 +707,12 @@ static void seed_edges(void)
     }
     CHECK(!any, "bytes of a failed seed are left");
     trng_dies_at = 0;
+    // ... and the next request starts it again, with the large batches
+    CHECK(trng_mbedtls_set_second_source(&source) == 0, "second source");
+    source_calls = 0;
+    CHECK(wolf_glue_seed(seed, sizeof(seed)) == 0, "seed after the source is back");
+    CHECK(source_calls == 3, "%d fetches after a failure", source_calls);
+    trng_mbedtls_set_second_source(NULL);
 }
 
 // No memory for the working context: MEMORY_E, and nothing is done
