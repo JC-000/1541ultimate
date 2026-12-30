@@ -497,8 +497,12 @@ static WOLFSSL_CTX *share_ctx;
 static WOLFSSL *share_ssl;
 static int share_result;
 
+// Where the caller of wolf_ecc_connection_new() stands on the stack
+static const byte *share_caller;
+
 static void call_connection_new(void)
 {
+    share_caller = __builtin_frame_address(0);
     share_result = wolf_ecc_connection_new(share_ctx, &share_ssl);
 }
 
@@ -516,6 +520,14 @@ static void shares_on_the_stack(void)
     on_own_stack(call_connection_new);
     CHECK(share_result == 0, "connection with shares: %d", share_result);
     CHECK(keys_made == keys && draws >= least && draws < DRAWS, "%d keys, %d draws", keys_made, draws);
+    // Cleared on the way out, as the connect wrapper does: the searches below only
+    // know some of what a key generation leaves. From a little under the caller,
+    // past the frames of the call itself, to near the end of the scrub
+    int dirty = 0;
+    for (const byte *at = share_caller - 3800; at < share_caller - 512; at++) {
+        dirty += *at != 0;
+    }
+    CHECK(!dirty, "connection_new: %d bytes below the call are not cleared", dirty);
     for (int i = 0; i < keys_made; i++) {
         nothing_left(made[i], 32, "connection_new: an X25519 private key");
     }
