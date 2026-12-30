@@ -1275,6 +1275,34 @@ static void test_backend_calls(void)
           r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
 }
 
+// --- the guard's two limits, asked directly: no list within 6 certificates reaches 17 cheap verifications ---
+
+extern "C" psa_status_t u1541_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg, const uint8_t *hash,
+                                              size_t hash_length, const uint8_t *signature, size_t signature_length);
+
+static void test_budget(void)
+{
+    warm_up();
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_VERIFY_HASH);
+    psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    mbedtls_svc_key_id_t key;
+    check(psa_generate_key(&a, &key) == PSA_SUCCESS, "a P-256 key");
+    static const uint8_t hash[32] = { 1 }, signature[64] = { 2 };
+    tls_verify_budget_t budget = {};
+    memset(&verified, 0, sizeof(verified));
+    tls_verify_bind(&budget);
+    for (int i = 0; i < 20; i++) {
+        u1541_psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, signature, 64);
+    }
+    tls_verify_bind(NULL);
+    check(verified.total == TLS_VERIFY_MAX_COUNT && budget.refused == 4, "20 cheap verifications: 16 computed (%d)",
+          verified.total);
+    psa_destroy_key(key);
+}
+
 // --- what a server can make one handshake cost ------------------------------------------
 
 static std::vector<const cert_t *> extra_certs;
@@ -1458,6 +1486,7 @@ int main(void)
     test_abort_reset();
     test_entropy_counts();
     test_verify_bounds();
+    test_budget();
     test_signature_algorithms();
     test_priority();
     test_backend_calls();
