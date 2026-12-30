@@ -2583,6 +2583,46 @@ static void rows_trust(void)
     }
 }
 
+// A server name as a C64 may ask it, against a certificate that carries exactly that name. want 0: comes up; else the
+// verify bits of the refusal
+static void named(const char *asked, const char *san, uint32_t want)
+{
+    cert_t *leaf = cert_make("server names leaf", KEY_P256, root256, san, 0, -DAY, 2 * DAY, "SHA256");
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        ROW("server name '%s' against %s, 0x%04x", asked, san, v);
+        server_cfg_t cfg = server_of(v, leaf);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = asked };
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        pump(c);
+        if (!want) {
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u reason %u verify 0x%x", c->r.state, c->r.fail_reason,
+                  c->r.verify_flags);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == want, "verify 0x%x, want 0x%x", c->r.verify_flags, want);
+        }
+        drop(c);
+    }
+}
+
+static void rows_server_names(void)
+{
+    named("nas", "DNS:nas", 0); // one label: a server in the home network
+    named("c64server", "DNS:c64server", 0);
+    named("LOCALHOST", "DNS:localhost", 0);
+    named("leaf.test.", "DNS:leaf.test", env_takes_trailing_dot() ? 0 : VERIFY_NAME);
+    named("leaf.test", "DNS:leaf.test.", env_takes_trailing_dot() ? 0 : VERIFY_NAME);
+    named("other", "DNS:nas", VERIFY_NAME);
+    // Names a strict library does not take at all: a mismatch, not a fault of the module
+    named("a-.lan", "DNS:a-.lan", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("host.123", "DNS:host.123", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("2001:db8::1", "IP:2001:db8::1", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("192.168.1.2", "IP:192.168.1.2", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("192.168.1.3", "IP:192.168.1.2", VERIFY_NAME);
+    named("with space.test", "DNS:x.test", VERIFY_NAME);
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2626,6 +2666,7 @@ int main(void)
     GROUP(rows_p521);
     GROUP(rows_sha1);
     GROUP(rows_trust);
+    GROUP(rows_server_names);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

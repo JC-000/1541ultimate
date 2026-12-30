@@ -61,6 +61,12 @@ int env_has_hybrid(void);
 // The ClientHello's signature_algorithms in order, to be pinned; returns their number, or 0 to pin nothing
 int env_sigalgs(const uint16_t **list);
 
+// Whether a trailing dot in the name asked, or in the certificate, is left out of the comparison
+int env_takes_trailing_dot(void);
+// Whether names are matched that are no host name by the strict rule: a label ending in '-', a last label of digits, an
+// IP address literal against an iPAddress entry
+int env_takes_odd_names(void);
+
 #ifdef __cplusplus
 }
 #endif

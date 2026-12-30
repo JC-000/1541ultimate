@@ -87,6 +87,8 @@
  * are checked without the device id of the context (asn.c,
  * CheckCertSignature_ex). */
 
+/* A server's name may be one label ("nas"): a server in the home network */
+#define WOLFSSL_ALLOW_SINGLE_LABEL_HOSTNAME
 /* The application gives the time (UTC seconds). The firmware's time() must not be
  * used on this CPU. */
 #define USER_TIME

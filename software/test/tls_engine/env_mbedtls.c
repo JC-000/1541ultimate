@@ -249,3 +249,13 @@ int env_sigalgs(const uint16_t **list)
     *list = algs;
     return (int)(sizeof(algs) / sizeof(algs[0]));
 }
+
+int env_takes_trailing_dot(void)
+{
+    return 0;
+}
+
+int env_takes_odd_names(void)
+{
+    return 1;
+}

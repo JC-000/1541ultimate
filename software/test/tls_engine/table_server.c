@@ -186,7 +186,9 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     forced_ids = 0;
     if (!mine.v1 && san) {
         char value[300];
-        snprintf(value, sizeof(value), "DNS:%s", san);
+        // "DNS:", "IP:" or "email:" already there: taken as it is
+        snprintf(value, sizeof(value), "%s%s", strchr(san, ':') && (!strncmp(san, "DNS:", 4) || !strncmp(san, "IP:", 3) ||
+                 !strncmp(san, "email:", 6)) ? "" : "DNS:", san);
         add_ext(c->x, signer, NID_subject_alt_name, value);
     }
     if (forced_eku) {

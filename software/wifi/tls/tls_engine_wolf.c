@@ -59,6 +59,7 @@ typedef struct {
     int anchor_len;
     uint32_t anchor_dates;     // VERIFY_EXPIRED or VERIFY_FUTURE: the anchor was not loaded for its dates
     char name[TLS_SNI_MAX_LEN + 1];
+    uint8_t name_refused;      // no name the library matches a certificate against: the first step says 94
     // What the certificate check told (cert_seen)
     int cert_error;            // of the first certificate refused, 0: none
     uint32_t cert_flags;
@@ -449,9 +450,17 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         wolfSSL_SetIOReadCtx(s->ssl, s);
         wolfSSL_SetIOWriteCtx(s->ssl, s);
         if (p->sni_len && // only PIN goes without a name, and PIN does not check one
-            ((wolfSSL_UseSNI(s->ssl, WOLFSSL_SNI_HOST_NAME, s->name, (word16)p->sni_len) != WOLFSSL_SUCCESS) ||
-             ((p->trust != TLS_TRUST_PIN) && (wolfSSL_check_domain_name(s->ssl, s->name) != WOLFSSL_SUCCESS)))) {
+            (wolfSSL_UseSNI(s->ssl, WOLFSSL_SNI_HOST_NAME, s->name, (word16)p->sni_len) != WOLFSSL_SUCCESS)) {
             ret = ESP_ERR_NO_MEM;
+        } else if (p->sni_len && (p->trust != TLS_TRUST_PIN) &&
+                   (wolfSSL_check_domain_name(s->ssl, s->name) != WOLFSSL_SUCCESS)) {
+            // Without memory the library says so. Else it does not take the name (an IP address, a label ending in
+            // '-'): no certificate can match it, which is what the Ultimate is told, and nothing is sent
+            if (wolfSSL_get_error(s->ssl, 0) == MEMORY_ERROR) {
+                ret = ESP_ERR_NO_MEM;
+            } else {
+                s->name_refused = 1;
+            }
         }
     }
     if ((ret == 0) && (p->trust == TLS_TRUST_PIN)) {
@@ -652,6 +661,11 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
 // Runs the handshake until the library wants input or output, the handshake is over, or it fails
 static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
 {
+    if (s->name_refused) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = VERIFY_NAME;
+        return DOMAIN_NAME_MISMATCH;
+    }
     if (sh_refused(s)) {
         return tls_refuse_version(s, r);
     }
