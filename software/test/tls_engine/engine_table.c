@@ -3219,6 +3219,8 @@ typedef struct {
     int ok;
 } nc_t;
 
+static const char *nc_leaf_constraints; // basicConstraints of the server's certificate, "": none; NULL: CA:FALSE
+
 static void nc_row(const nc_t *t)
 {
     char what[140];
@@ -3242,6 +3244,9 @@ static void nc_row(const nc_t *t)
         issuer = two;
         cfg.more[0] = two;
         cfg.more[1] = one;
+    }
+    if (nc_leaf_constraints) {
+        cert_next_constraints(nc_leaf_constraints);
     }
     cfg.leaf = cert_make(t->cn ? t->cn : "nc leaf", KEY_P256, issuer, t->san, 0, -DAY, 2 * DAY,
                          (issuer == one) || (issuer == root) ? "SHA256" : "SHA384");
@@ -3382,6 +3387,32 @@ static void rows_name_constraint_forms(void)
         nc_t o = { other[i].name, NULL, other[i].value, NULL, NULL, other[i].san, NULL,
                    env_has_all_name_forms() ? other[i].wolf : other[i].mbed };
         nc_row(&o);
+    }
+}
+
+// The common name of a server certificate without a DNS name is bound by the constraints whatever the certificate says
+// about being a CA
+static void rows_name_constraint_common_name(void)
+{
+    static const struct { const char *name, *bc; } shape[] = {
+        { "no basicConstraints", "" },
+        { "CA:FALSE", "critical,CA:FALSE" },
+    };
+    static const struct { const char *name, *value; int ok; } under[] = {
+        { "outside the permitted", "critical,permitted;DNS:example.org", 0 },
+        { "in an excluded", "critical,excluded;DNS:leaf.test", 0 },
+        { "inside the permitted", "critical,permitted;DNS:leaf.test", 1 },
+    };
+    for (unsigned i = 0; i < sizeof(shape) / sizeof(shape[0]); i++) {
+        for (unsigned j = 0; j < sizeof(under) / sizeof(under[0]); j++) {
+            char name[120];
+            snprintf(name, sizeof(name), "common name only, %s, %s", shape[i].name, under[j].name);
+            nc_t t = { name, NULL, under[j].value, NULL, "leaf.test", NULL, NULL,
+                       under[j].ok };
+            nc_leaf_constraints = shape[i].bc;
+            nc_row(&t);
+            nc_leaf_constraints = NULL;
+        }
     }
 }
 
@@ -3883,6 +3914,7 @@ int main(void)
     GROUP(rows_hostile_bytes);
     GROUP(rows_ca_purpose);
     GROUP(rows_name_constraint_forms);
+    GROUP(rows_name_constraint_common_name);
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);

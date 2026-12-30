@@ -156,6 +156,18 @@ void cert_next_serial(long serial)
 }
 
 static int next_padding;
+static struct { int nid, critical, len, times; const void *der; } raw_ext[4];
+static int raw_exts;
+
+void cert_next_raw_extension(int nid, int critical, const void *der, int len, int times)
+{
+    MUST(raw_exts < 4);
+    raw_ext[raw_exts].nid = nid;
+    raw_ext[raw_exts].critical = critical;
+    raw_ext[raw_exts].der = der;
+    raw_ext[raw_exts].len = len;
+    raw_ext[raw_exts++].times = times;
+}
 
 void cert_next_padding(int bytes)
 {
@@ -199,6 +211,18 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
         add_ext(c->x, signer, NID_name_constraints, forced_nc);
     }
     forced_nc = NULL;
+    for (int i = 0; i < raw_exts; i++) {
+        ASN1_OCTET_STRING *value = ASN1_OCTET_STRING_new();
+        MUST(value && ASN1_OCTET_STRING_set(value, raw_ext[i].der, raw_ext[i].len));
+        X509_EXTENSION *e = X509_EXTENSION_create_by_NID(NULL, raw_ext[i].nid, raw_ext[i].critical, value);
+        MUST(e);
+        for (int k = 0; k < raw_ext[i].times; k++) {
+            MUST(X509_add_ext(c->x, e, -1));
+        }
+        X509_EXTENSION_free(e);
+        ASN1_OCTET_STRING_free(value);
+    }
+    raw_exts = 0;
     if (!mine.v1 && *ku) {
         add_ext(c->x, signer, NID_key_usage, ku);
     }

@@ -6,7 +6,7 @@
  * Name constraints (RFC 5280 4.2.1.10), of every CA on the chain, the trust anchor included, over every certificate
  * below it:
  *   dNSName     the subject alternative names, and the common name of a server certificate that has no DNS name among
- *               them. A wildcard name has to be inside a permitted subtree as a whole, and is refused when an excluded
+ *               them, whatever its basicConstraints says. A wildcard name has to be inside a permitted subtree as a whole, and is refused when an excluded
  *               subtree holds one of its names
  *   iPAddress   the subject alternative names
  *   any other form (directoryName, rfc822Name, URI, ...) is not evaluated: a critical extension that holds one is

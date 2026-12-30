@@ -228,7 +228,7 @@ static int names_within(tls_x509_rules_t *rules, span_t value, int critical, con
             }
         }
     }
-    if ((depth == 0) && !dns_names && !mbedtls_x509_crt_get_ca_istrue(crt)) {
+    if ((depth == 0) && !dns_names) { // whatever its basicConstraints says: the library matches the name with it
         for (const mbedtls_x509_name *part = &crt->subject; part; part = part->next) {
             span_t name = { part->val.p, part->val.len };
             if (OID_IS(&part->oid, MBEDTLS_OID_AT_CN) && host_like(name.p, name.len) &&
