@@ -742,6 +742,21 @@ int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
     return ret;
 }
 
+int wolf_ecc_shutdown(WOLFSSL *ssl)
+{
+    int ret = wolfSSL_shutdown(ssl); // reads what the server still sends
+    forget_master_secret(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
+int wolf_ecc_update_keys(WOLFSSL *ssl)
+{
+    int ret = wolfSSL_update_keys(ssl);
+    wolf_ecc_scrub_stack();
+    return ret;
+}
+
 int wolf_ecc_ems(const WOLFSSL *ssl)
 {
     if (!ssl || !ssl->options.handShakeDone) {

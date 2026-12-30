@@ -337,6 +337,16 @@ static void call_read(void)
     call_result = wolf_ecc_read(connection, answer, 4);
 }
 
+static void call_update_keys(void)
+{
+    call_result = wolf_ecc_update_keys(connection);
+}
+
+static void call_shutdown(void)
+{
+    call_result = wolf_ecc_shutdown(connection);
+}
+
 static const char *in_certs(const char *name, const char *suffix)
 {
     static char path[4][600];
@@ -472,6 +482,14 @@ static void aes_in_a_connection(const char *suite)
     on_own_stack(call_read);
     CHECK(call_result == 4 && !memcmp(answer, "ping", 4), "%s: read after the KeyUpdate %d", suite, call_result);
     both_directions("a record with the new keys");
+    // A KeyUpdate of the client's own, then the end: both through the wrappers
+    on_own_stack(call_update_keys);
+    CHECK(call_result == WOLFSSL_SUCCESS, "%s: update_keys %d", suite, wolfSSL_get_error(connection, call_result));
+    both_directions("wolf_ecc_update_keys()");
+    on_own_stack(call_shutdown);
+    CHECK(call_result == WOLFSSL_SUCCESS || call_result == WOLFSSL_SHUTDOWN_NOT_DONE, "%s: shutdown %d", suite,
+          call_result);
+    both_directions("wolf_ecc_shutdown()");
 
     hang_up(child);
     wolfSSL_CTX_free(ctx);

@@ -107,12 +107,11 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 //                 it was the device
 int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 
-// wolfSSL_connect(), wolfSSL_read() and wolfSSL_write() of this client: use these.
-// The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
+// wolfSSL_connect(), wolfSSL_read(), wolfSSL_write(), wolfSSL_shutdown() and
+// wolfSSL_update_keys() of this client: use these. The AES key setup inside them (in the handshake, and on a KeyUpdate) leaves the
 // GHASH key and round keys on the stack; these clear it on the way out. The task
 // needs 4.5 KB of stack below the call. After another call that derives
-// keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
-// function. These also wipe the TLS 1.2 master secret that the library would keep
+// keys, call wolf_ecc_scrub_stack() from the same function. These also wipe the TLS 1.2 master secret that the library would keep
 // in the session object once a handshake is done.
 // TLS 1.2 renegotiation: every HelloRequest of the server after the handshake is
 // answered with the no_renegotiation warning and the connection stays up, up to
@@ -126,6 +125,8 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
+int wolf_ecc_shutdown(WOLFSSL *ssl);
+int wolf_ecc_update_keys(WOLFSSL *ssl);
 void wolf_ecc_scrub_stack(void);
 
 // Whether the master secret of this connection is bound to its handshake: 1 for
@@ -155,14 +156,18 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx);
 #endif
 
 // A file that includes this header cannot name the functions that the wrappers
-// stand for, nor their relatives: the compiler stops at them. The device cannot
-// clear for them, because the key setup runs after its last call of the
-// operation. This does not reach a file that leaves this header out, nor what
-// else derives keys: wolfSSL_update_keys() and wolfSSL_shutdown(), after which
-// wolf_ecc_scrub_stack() is to be called.
+// and wolf_ecc_connection_new() stand for, nor their relatives, nor the calls
+// that would keep secrets or reuse an object: the compiler stops at them. The
+// device cannot clear for them, because the key setup runs after its last call
+// of the operation. This does not reach a file that leaves this header out.
+// CARRY-wolfssl.md lists every entry point of the library and why.
 #ifndef WOLF_ECC_ALLOW_DIRECT_CALLS
-#pragma GCC poison wolfSSL_connect wolfSSL_connect_TLSv13 wolfSSL_read wolfSSL_write
-#pragma GCC poison wolfSSL_read_ex wolfSSL_write_ex wolfSSL_peek wolfSSL_recv wolfSSL_send
+#pragma GCC poison wolfSSL_connect wolfSSL_connect_TLSv13 wolfSSL_connect_cert wolfSSL_negotiate
+#pragma GCC poison wolfSSL_read wolfSSL_write wolfSSL_read_ex wolfSSL_write_ex wolfSSL_peek wolfSSL_recv
+#pragma GCC poison wolfSSL_send wolfSSL_shutdown wolfSSL_SendUserCanceled wolfSSL_update_keys
+#pragma GCC poison wolfSSL_UseKeyShare wolfSSL_NoKeyShares wolfSSL_clear wolfSSL_make_eap_keys
+#pragma GCC poison wolfSSL_KeepHandshakeResources wolfSSL_UseSecureRenegotiation
+#pragma GCC poison wolfSSL_CTX_UseSecureRenegotiation
 #endif
 
 #endif

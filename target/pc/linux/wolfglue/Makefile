@@ -132,7 +132,9 @@ rv32residue: | fetch
 
 # A file that includes wolf_ecc_cb.h cannot call the wolfSSL functions that leave
 # key material on the stack. The same line compiles when it asks for them
-DIRECT = connect connect_TLSv13 read write read_ex write_ex peek recv send
+DIRECT = connect connect_TLSv13 connect_cert negotiate read write read_ex write_ex peek recv send \
+    shutdown SendUserCanceled update_keys UseKeyShare NoKeyShares clear make_eap_keys \
+    KeepHandshakeResources UseSecureRenegotiation CTX_UseSecureRenegotiation
 nodirect: | fetch
 	@for f in $(DIRECT); do \
 	    line="#include \"wolf_ecc_cb.h\"\nvoid *p(void) { return (void *)wolfSSL_$$f; }\n"; \

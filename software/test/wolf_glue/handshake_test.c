@@ -6,6 +6,8 @@
  *
  *   handshake_test <test_server> <certificate directory> <tls12_server>
  */
+// The cases choose the key shares themselves
+#define WOLF_ECC_ALLOW_DIRECT_CALLS
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
