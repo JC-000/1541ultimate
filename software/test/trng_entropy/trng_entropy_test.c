@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "trng.h"
+#include "trng_hash.h"
 #include "trng_mbedtls.h"
 
 static int checks, failures;
@@ -52,16 +53,34 @@ uint32_t trng_read_seed(void)
     return ((uint32_t)TRNG_ES16 << 30) | word;
 }
 
-// What the callback makes of the words handed out, for an output of 'len' bytes
-static void fold(uint8_t *out, size_t len)
+// What the callback makes of the words handed out, for an output of 'len' bytes: every
+// block of 64 bytes is the SHA-512 of its own batch, the last block's batch first, and
+// the second source's bytes behind the batch of the first block
+static void conditioned(uint8_t *out, size_t len, const uint8_t *module, size_t module_len)
 {
-    size_t words = (len + 1) / 2;
-    memset(out, 0, len);
-    for (size_t i = 0; i < len; i++) {
-        for (int pass = 0; pass < TRNG_WORDS_PER_OUTPUT_WORD; pass++) {
-            out[i] ^= (uint8_t)(given[pass * words + i / 2] >> (8 * (i & 1)));
+    size_t blocks = (len + 63) / 64, per = (size_t)given_count / blocks, at = 0;
+    for (size_t b = blocks; b-- > 0; at += per) {
+        uint8_t digest[64];
+        trng_hash_t h;
+        trng_hash_start(&h);
+        for (size_t i = 0; i < per; i++) {
+            uint8_t bytes[2] = { (uint8_t)given[at + i], (uint8_t)(given[at + i] >> 8) };
+            trng_hash_update(&h, bytes, 2);
         }
+        if (b == 0 && module_len) {
+            trng_hash_update(&h, module, module_len);
+        }
+        trng_hash_finish(&h, digest);
+        size_t n = (len - 64 * b < 64) ? len - 64 * b : 64;
+        memcpy(out + 64 * b, digest, n);
     }
+}
+
+// The words one callback takes for an output of 'len' bytes and a batch of 'words'
+static int batch(size_t len, int words)
+{
+    int blocks = (int)((len + 63) / 64);
+    return (words + blocks - 1) / blocks * blocks;
 }
 
 static int all_zero(const uint8_t *p, size_t len)
@@ -133,7 +152,7 @@ static int fake_fetch(uint8_t *buf, size_t len)
         memset(buf, 0x5A, len);
         return (int)len;
     case SRC_ECHO:
-        fold(buf, len);
+        memcpy(buf, given, len);
         return (int)len;
     case SRC_SILENT_SUCCESS:
         return (int)len;
@@ -159,6 +178,17 @@ static void reset_source(src_mode_t mode)
     fetch_bytes = 0;
 }
 
+// The output with the good source's bytes hashed in
+static int took_the_source(const uint8_t *out, size_t len)
+{
+    uint8_t want[512], module[128];
+    for (int i = 0; i < 128; i++) {
+        module[i] = (uint8_t)(i * 37 + 11);
+    }
+    conditioned(want, len, module, len < 128 ? len : 128);
+    return memcmp(out, want, len) == 0;
+}
+
 // One callback with a good TRNG. It succeeds with the TRNG's estimate whatever the
 // second source does; 'xored' is the difference to what the TRNG alone gives, and
 // the counters that moved are in 'delta'.
@@ -171,7 +201,7 @@ static void run(size_t len, uint8_t *out, uint8_t *xored, trng_second_stats_t *d
     reset_rng(RNG_GOOD);
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, len) == 0);
     CHECK(bits == 8 * len);
-    fold(trng, len);
+    conditioned(trng, len, NULL, 0);
     for (size_t i = 0; i < len; i++) {
         xored[i] = out[i] ^ trng[i];
     }
@@ -191,7 +221,7 @@ static void expect_failure(void);
 
 static void test_second_source(void)
 {
-    uint8_t out[512], x[512], first[128], pattern[128];
+    uint8_t out[512], x[512], first[128];
     trng_second_stats_t d;
 
     // none registered
@@ -216,22 +246,19 @@ static void test_second_source(void)
 
     CHECK(trng_mbedtls_set_second_source(&fake) == 0);
 
-    // present and good: the same number of bytes, XORed
+    // present and good: its bytes go through the same hash as the TRNG's words
     reset_source(SRC_GOOD);
     run(128, out, x, &d);
-    for (int i = 0; i < 128; i++) {
-        pattern[i] = (uint8_t)(i * 37 + 11);
-    }
-    CHECK(memcmp(x, pattern, 128) == 0);
+    CHECK(took_the_source(out, 128) && !all_zero(x, 64));
     CHECK(fetch_calls == 1 && fetch_bytes == 128);
     CHECK_COUNTS(1, 0, 0, 0, 0);
 
-    // one fetch per callback, so that its wait has one bound whatever the size: the
-    // bytes past what one fetch gives are the TRNG's alone
+    // one fetch per callback, so that its wait has one bound whatever the size: it is
+    // hashed into the first block, the others are the TRNG's alone
     reset_source(SRC_GOOD);
     run(300, out, x, &d);
     CHECK(fetch_calls == 1 && fetch_bytes == 128);
-    CHECK(memcmp(x, pattern, 128) == 0 && all_zero(x + 128, 172));
+    CHECK(took_the_source(out, 300) && !all_zero(x, 64) && all_zero(x + 64, 236));
     CHECK_COUNTS(1, 0, 0, 0, 0);
 
     // constant bytes: the output still varies with the TRNG
@@ -245,12 +272,10 @@ static void test_second_source(void)
     run(128, out, x, &d);
     CHECK(all_zero(x, 128) && d.empty == 1 && d.mixed == 0); // the TRNG's words and nothing else
 
-    // The TRNG's own bytes cancel: the output is zero. That is what XOR does with
-    // correlated sources. The module cannot produce this: it is sent a length
-    // and never sees TRNG output.
+    // bytes that are the TRNG's own do not cancel anything: they are hashed behind them
     reset_source(SRC_ECHO);
     run(128, out, x, &d);
-    CHECK(all_zero(out, 128));
+    CHECK(!all_zero(out, 64) && !all_zero(x, 64) && d.mixed == 1);
 
     // success without writing anything leaves the TRNG's bytes
     reset_source(SRC_SILENT_SUCCESS);
@@ -410,7 +435,8 @@ static void test_wipes(void)
         reset_source(modes[i]);
         reset_wipes();
         run(128, out, x, &d);
-        CHECK(word_wipes == 1 && source_wipes == 1 && dirty_wipes == 0);
+        // the words of both blocks and the digest
+        CHECK(word_wipes == 3 && source_wipes == 1 && dirty_wipes == 0);
         CHECK(fetch_buffer && (wiped_source_buffer == fetch_buffer));
     }
     // a TRNG that dies with words already in the buffer
@@ -419,7 +445,7 @@ static void test_wipes(void)
     words_left = 100;
     reset_wipes();
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT);
-    CHECK(word_wipes == 1 && source_wipes == 0 && dirty_wipes == 0);
+    CHECK(word_wipes == 2 && source_wipes == 0 && dirty_wipes == 0);
     CHECK(trng_mbedtls_set_second_source(NULL) == 0);
 }
 
@@ -431,13 +457,58 @@ static void test_trng_alone(void)
         size_t len = sizes[s], bits = 999;
         reset_rng(RNG_GOOD);
         memset(out, 0xA5, sizeof(out));
+        trng_mbedtls_generator_dropped();
         CHECK(mbedtls_platform_get_entropy(0, &bits, out + 1, len) == 0);
         CHECK(bits == 8 * len);
-        // Every pass reads whole chunks of 32 bytes and one rest
-        CHECK(given_count == TRNG_WORDS_PER_OUTPUT_WORD * (int)((len + 1) / 2));
-        fold(want, len);
+        CHECK(given_count == batch(len, TRNG_START_CALL_WORDS));
+        conditioned(want, len, NULL, 0);
         CHECK(memcmp(out + 1, want, len) == 0);
         CHECK(out[0] == 0xA5 && out[1 + len] == 0xA5);
+    }
+}
+
+// The words the next callback of 128 bytes takes
+static int next_batch(void)
+{
+    uint8_t out[128];
+    size_t bits;
+    reset_rng(RNG_GOOD);
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == 0);
+    return given_count;
+}
+
+// 3,200 words for the first seed of a generator, its two callbacks; 256 afterwards
+static void test_batches(void)
+{
+    CHECK(TRNG_START_WORDS == 3200 && TRNG_RESEED_WORDS == 256);
+    trng_mbedtls_generator_dropped();
+    CHECK(next_batch() == 1600 && next_batch() == 1600);
+    CHECK(next_batch() == 256 && next_batch() == 256);
+    trng_mbedtls_generator_dropped();
+    CHECK(next_batch() == 1600 && next_batch() == 1600 && next_batch() == 256);
+    // a TRNG that failed: the next one is a start again
+    reset_rng(RNG_DEAD);
+    expect_failure();
+    CHECK(next_batch() == 1600 && next_batch() == 1600 && next_batch() == 256);
+}
+
+// SHA-512 of the build without a library (FIPS 180-4's examples)
+static void test_hash(void)
+{
+    static const struct { const char *text; uint8_t first[8], last[8]; } known[] = {
+        { "abc", { 0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba }, { 0x2a, 0x9a, 0xc9, 0x4f, 0xa5, 0x4c, 0xa4, 0x9f } },
+        { "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+          { 0x8e, 0x95, 0x9b, 0x75, 0xda, 0xe3, 0x13, 0xda }, { 0x5e, 0x96, 0xe5, 0x5b, 0x87, 0x4b, 0xe9, 0x09 } },
+    };
+    for (int i = 0; i < 2; i++) {
+        uint8_t digest[64];
+        trng_hash_t h;
+        trng_hash_start(&h);
+        for (const char *p = known[i].text; *p; p++) {
+            trng_hash_update(&h, (const uint8_t *)p, 1);
+        }
+        CHECK(trng_hash_finish(&h, digest) == 0);
+        CHECK(!memcmp(digest, known[i].first, 8) && !memcmp(digest + 56, known[i].last, 8));
     }
 }
 
@@ -457,8 +528,9 @@ static void test_trng_fails(void)
     expect_failure();
     reset_rng(RNG_DEAD);
     expect_failure();
-    reset_rng(RNG_GOOD);   // dies in the last pass
-    words_left = 64 * TRNG_WORDS_PER_OUTPUT_WORD - 1;
+    reset_rng(RNG_GOOD);   // dies with the last word
+    trng_mbedtls_generator_dropped();
+    words_left = TRNG_START_CALL_WORDS - 1;
     expect_failure();
 }
 
@@ -489,33 +561,46 @@ static uint16_t mixed_word(uint32_t x)
     x *= 0x85EBCA77u;
     return (uint16_t)(x >> 8);
 }
-// healthy words that a 128-byte callback folds to nothing: its four passes of 64 words are the same 64
-static uint16_t folds_to_zero(long i) { return mixed_word((uint32_t)(i % 64)); }
-// ... to all ones: the last pass is the others' complement
-static uint16_t folds_to_ones(long i)
-{
-    uint16_t w = mixed_word((uint32_t)(i % 64));
-    return (i % 256) >= 192 ? (uint16_t)~w : w;
-}
 // a source at the assumed limit: 4 bits of min-entropy, 16 values
 static uint16_t four_bits(long i) { return (uint16_t)(0x1111 * (mixed_word((uint32_t)i) >> 12)); }
 
 // Rows that one test alone can fail: the others pass these words
-// 11 equal words in the middle of good ones: the repetition count
-static uint16_t a_run(long i) { return mixed_word((uint32_t)((i >= 100 && i < 111) ? 100 : i)); }
+// 11 equal words in the middle of good ones, across two reads of the TRNG: the repetition count
+static uint16_t a_run(long i) { return mixed_word((uint32_t)((i >= 106 && i < 117) ? 106 : i)); }
 // ... 10 are one short of it
-static uint16_t a_short_run(long i) { return mixed_word((uint32_t)((i >= 100 && i < 110) ? 100 : i)); }
-// every fourth word the same, from a window's first word on: the proportion
-static uint16_t one_in_four(long i) { return (i % 4) ? mixed_word((uint32_t)i) : 0x5A5A; }
-// four values in no order: too few words in a block (the proportion needs more than one seed's 256 words for it)
-static uint16_t four_values(long i) { return (uint16_t)(0x1111 * (mixed_word((uint32_t)i) & 3)); }
+static uint16_t a_short_run(long i) { return mixed_word((uint32_t)((i >= 106 && i < 116) ? 106 : i)); }
+// One word, in no order, 'others' times besides the first of a window of 512: the proportion
+static uint16_t in_window(long i, int others)
+{
+    long at = i % 512;
+    int rank = 0;
+    for (long j = 1; j < 512; j++) { // the 'others' places with the smallest hashes
+        rank += mixed_word((uint32_t)j + 5000) < mixed_word((uint32_t)at + 5000);
+    }
+    return (at == 0 || rank < others) ? 0x5A5A : mixed_word((uint32_t)i);
+}
+static uint16_t seventy_nine(long i) { return in_window(i, 78); }
+static uint16_t seventy_eight(long i) { return in_window(i, 77); }
+// one block of 32 with four values in no order: too few words in a block
+static uint16_t four_values(long i)
+{
+    return (i >= 320 && i < 352) ? (uint16_t)(0x1111 * (mixed_word((uint32_t)i) & 3)) : mixed_word((uint32_t)i);
+}
 
-// Seeds 'calls' times from the words of p; 1 when every one succeeded
+// short cycles of words that look like noise (review D2, N2)
+static uint16_t cycle_2(long i) { return mixed_word((uint32_t)(i % 2) + 7000); }
+static uint16_t cycle_5(long i) { return mixed_word((uint32_t)(i % 5) + 7000); }
+static uint16_t cycle_7(long i) { return mixed_word((uint32_t)(i % 7) + 7000); }
+static uint16_t cycle_16(long i) { return mixed_word((uint32_t)(i % 16) + 7000); }
+static uint16_t cycle_64(long i) { return mixed_word((uint32_t)(i % 64) + 7000); }
+
+// Seeds 'calls' times from the words of p, from a new generator; 1 when every one succeeded
 static int seeds(uint16_t (*p)(long), int calls)
 {
     uint8_t out[128];
     size_t bits = 0;
     int good = 0;
+    trng_mbedtls_generator_dropped();
     trng_mbedtls_health_reset();
     reset_rng(RNG_PATTERN);
     pattern = p;
@@ -530,6 +615,7 @@ static void health_row(const char *name, uint16_t (*p)(long))
 {
     uint8_t out[128];
     size_t bits = 999;
+    trng_mbedtls_generator_dropped();
     trng_mbedtls_health_reset();
     reset_rng(RNG_PATTERN);
     pattern = p;
@@ -549,7 +635,7 @@ static void health_row(const char *name, uint16_t (*p)(long))
         draws++;
     }
     checks++;
-    if (p != folds_to_zero && p != folds_to_ones && draws >= 64) {
+    if (draws >= 200) {
         failures++;
         printf("FAIL health row, draw check: %s passed %d draws\n", name, draws);
     }
@@ -566,12 +652,33 @@ static void test_health(void)
     health_row("a counter", counter);
     health_row("a counter that steps every 3 words", counter_3);
     health_row("a counter that steps every 16 words", counter_16);
-    health_row("output of all zeros", folds_to_zero);
-    health_row("output of all ones", folds_to_ones);
+    health_row("a cycle of 2", cycle_2);
+    health_row("a cycle of 5", cycle_5);
+    health_row("a cycle of 7", cycle_7);
+    health_row("a cycle of 16", cycle_16);
+    health_row("a cycle of 64", cycle_64);
+
+    // the words are hashed, not folded: a source of 16 values does not give an output of 16 values
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_PATTERN);
+    pattern = four_bits;
+    pattern_at = 0;
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == 0);
+    int values = 0;
+    for (int i = 0; i < 64; i++) {
+        int j = 0;
+        while (j < i && memcmp(out + 2 * i, out + 2 * j, 2)) {
+            j++;
+        }
+        values += (j == i);
+    }
+    CHECK(values > 16);
+    CHECK(given_count >= 1600);
 
     CHECK(!seeds(a_run, 1));
     CHECK(seeds(a_short_run, 1));
-    CHECK(!seeds(one_in_four, 2));
+    CHECK(!seeds(seventy_nine, 1));
+    CHECK(seeds(seventy_eight, 1));
     CHECK(!seeds(four_values, 1));
 
     // a failure stays until reset, whatever the source does next
@@ -609,7 +716,9 @@ static void test_health(void)
 
 int main(void)
 {
+    test_hash();
     test_trng_alone();
+    test_batches();
     test_trng_fails();
     test_flags();
     test_health();

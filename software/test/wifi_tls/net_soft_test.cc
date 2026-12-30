@@ -28,6 +28,7 @@ extern "C" {
 #include "tls_backend.h"
 #include "tls_verify_guard.h"
 #include "trng.h"
+#include "trng_hash.h"
 #include "trng_mbedtls.h"
 int tls_sessions_open(void);
 }
@@ -1550,6 +1551,73 @@ static void test_cert_list(void)
     check(!list_over(m, 1), "bytes behind the TLS 1.3 list are not counted");
 }
 
+// --- the second entropy source ------------------------------------------------------------
+
+static int module_mode; // 0: not ready; 1, 2: its bytes; 3: it fails
+static int module_ready(void) { return module_mode != 0; }
+static int module_may_wait(void) { return 1; }
+static int module_fetch(uint8_t *bytes_out, size_t n)
+{
+    if (module_mode == 3) {
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        bytes_out[i] = (uint8_t)(i * 7 + module_mode);
+    }
+    return (int)n;
+}
+static const trng_second_source_t module_source = { module_ready, module_may_wait, module_fetch };
+
+// One process number for all: the library reseeds after a fork with the number mixed in (psa_crypto_random.c), which
+// would make every copy below differ whatever the module sends
+extern "C" pid_t getpid(void) { return 1541; }
+
+// The ClientHello random of an OPEN in a copy of this process, so that the generator and the TRNG's words are the same
+// each time and only the module's bytes differ
+static bytes client_random(int mode)
+{
+    int fd[2];
+    bytes random(32);
+    if (pipe(fd) != 0) {
+        return bytes();
+    }
+    pid_t child = fork();
+    if (child == 0) {
+        fresh(2);
+        module_mode = mode;
+        trng_mbedtls_set_second_source(&module_source);
+        script.on_hello = []() { client_hello = world_socks[peer_socket].tx; };
+        open_tls();
+        ssize_t n = (client_hello.size() >= 43) ? write(fd[1], client_hello.data() + 11, 32) : 0;
+        _exit(n == 32 ? 0 : 1);
+    }
+    close(fd[1]);
+    int status = 1;
+    if (read(fd[0], random.data(), 32) != 32) {
+        random.clear();
+    }
+    waitpid(child, &status, 0);
+    close(fd[0]);
+    return random;
+}
+
+static void test_second_source(void)
+{
+    printf("The second entropy source\n");
+    // the library's SHA-512, which conditions the words ("abc", FIPS 180-4)
+    uint8_t digest[64];
+    trng_hash_t h;
+    trng_hash_start(&h);
+    trng_hash_update(&h, (const uint8_t *)"abc", 3);
+    check(trng_hash_finish(&h, digest) == 0 && digest[0] == 0xdd && digest[1] == 0xaf && digest[62] == 0xa4 &&
+          digest[63] == 0x9f, "the entropy callback's SHA-512");
+    warm_up();
+    bytes one = client_random(1), two = client_random(2), again = client_random(1), none = client_random(0);
+    check(one.size() == 32 && one == again, "the same words and module bytes give the same ClientHello random");
+    check(two.size() == 32 && one != two, "other module bytes give another one");
+    check(none.size() == 32 && one != none, "and so does a module that is not there");
+}
+
 // Whatever the engine computes, it does at the priority of the menu, so that the menu goes on (review D, M1); the UCI
 // Server task is above both and is not touched
 static void test_priority(void)
@@ -1604,6 +1672,7 @@ int main(void)
     test_verify_bounds();
     test_budget();
     test_cert_list();
+    test_second_source();
     test_signature_algorithms();
     test_priority();
     test_backend_calls();

@@ -60,7 +60,7 @@ build() { # name, extra flags
             -o "$d/${source%.c}.o"
     done
     for source in "$SYSTEM/ecc_psa_driver.c" "$SYSTEM/ecc_psa_wiring.c" "$SYSTEM/ecc_engine.c" "$SYSTEM/field_engine.c" \
-            "$SYSTEM/trng.c" "$SYSTEM/trng_mbedtls.c" "$TESTS/field_engine_model.c" \
+            "$SYSTEM/trng.c" "$SYSTEM/trng_mbedtls.c" "$SYSTEM/trng_hash_mbedtls.c" "$TESTS/field_engine_model.c" \
             "$HERE/support.c" "$HERE/counters.c"; do
         o=$d/$(basename "$source" .c).o
         $CC $FLAGS $2 $INCLUDES -Wall -Wextra -Werror -c "$source" -o "$o"

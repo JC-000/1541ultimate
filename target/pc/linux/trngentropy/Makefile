@@ -17,9 +17,9 @@ CC      = gcc
 COPTIONS = -std=c99 -g -O0 -Wall -Wextra -DRUNS_ON_PC -DTRNG_MBEDTLS_WIPE_HOOK \
            $(addprefix -I, $(VPATH))
 
-SRCS_C  = trng.c trng_mbedtls.c trng_entropy_test.c
+SRCS_C  = trng.c trng_mbedtls.c trng_hash_builtin.c trng_entropy_test.c
 OBJS    = $(addprefix $(OUTPUT)/, $(SRCS_C:%.c=%.o))
-HDRS    = $(PATH_SW)/system/trng.h $(PATH_SW)/system/trng_mbedtls.h
+HDRS    = $(PATH_SW)/system/trng.h $(PATH_SW)/system/trng_mbedtls.h $(PATH_SW)/system/trng_hash.h
 
 .PHONY: all test clean
 

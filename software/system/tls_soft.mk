@@ -39,6 +39,8 @@ endif
 SRCS_C  += tls_startup.c tls_platform.c engine_detect.c field_engine.c ecc_engine.c ecc_fe.c x25519_fe.c
 SRCS_C  += tls_startup_mbedtls.c tls_platform_mbedtls.c ecc_psa_driver.c ecc_psa_wiring.c tls_drbg_check.c
 SRCS_CC += tls_time.cc tls_local.cc
+# the entropy callback hashes with the library's SHA-512
+SRCS_C  += trng_hash_mbedtls.c
 
 OPTIONS += -DENGINE_DETECT=$(ENGINE_DETECT) -DFIELD_ENGINE_EXTERNAL_LOCK
 # The UCI Network worker runs the handshakes (network_target.cc). Deepest stack
@@ -122,4 +124,9 @@ $(OUTPUT)/$(PRJ).out: $(TLS_LIB)
 # the rules above come before "all"
 .DEFAULT_GOAL := all
 
+endif
+
+# the entropy callback (trng_mbedtls.c) in a build without Mbed TLS
+ifneq ($(TLS_SOFT),mbedtls)
+SRCS_C  += trng_hash_builtin.c
 endif

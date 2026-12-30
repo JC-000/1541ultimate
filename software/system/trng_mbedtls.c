@@ -9,12 +9,22 @@
  * The library then calls mbedtls_platform_get_entropy() to seed and to reseed its
  * random generator, on the task that asked for random data. It accepts only a
  * result for which 8 bits of entropy per byte are claimed.
+ *
+ * The output is conditioned: every block of 64 bytes is the SHA-512 (trng_hash.h) of
+ * its own batch of raw TRNG words, with the second source's bytes hashed in behind
+ * them. No words are combined in any other way. The library then does its own
+ * standard steps: the SHA-512 entropy accumulator (mbedtls_entropy_func) and the
+ * AES-256 CTR_DRBG with its derivation function (SP 800-90A). A reseed of CTR_DRBG
+ * XORs the new seed material over the output of the old key and counter, so it adds
+ * to the state and does not replace it.
  */
 #include <string.h>
 #include "trng.h"
+#include "trng_hash.h"
 #include "trng_mbedtls.h"
 
-#define CHUNK 32
+#define CHUNK 32       // bytes of one read of the TRNG
+#define BLOCK_OUTPUT 64 // bytes of one SHA-512
 
 #ifdef TRNG_MBEDTLS_WIPE_HOOK
 void trng_mbedtls_test_wiped(const void *buffer, size_t length);
@@ -26,6 +36,8 @@ static uint32_t failures;
 static uint32_t health_checks;
 // The library's generator has been given bytes of the second source
 static uint8_t holds_second;
+// Words hashed for the generator since it was last started, up to TRNG_START_WORDS
+static uint16_t start_words;
 static uint8_t held; // the second source is left alone
 
 // ---- health tests -------------------------------------------------------------
@@ -33,12 +45,14 @@ static uint8_t held; // the second source is left alone
 // the CSR, so that a fault behind those tests, or a core that wires the CSR wrongly,
 // does not seed the generator with a constant.
 //
-// Assumption: at least 4 bits of min-entropy per 16-bit word. The entropy of the
-// words has not been measured (only the designer has characterised the source), and
-// this is the least with which the callback's own claim holds at all (4 words are
-// XORed into 16 bits claimed, TRNG_WORDS_PER_OUTPUT_WORD). A source that meets it
-// fails one of the tests below with a probability of about 2^-40 per word at most:
-// with 300 words or so for a handshake, under 1 in 10^9 handshakes.
+// These tests find a source that is broken, stuck or in a short cycle. They say nothing
+// about how much entropy a word has: many sources with almost none pass them.
+//
+// The cutoffs assume at least 4 bits of min-entropy per 16-bit word, which has not been
+// measured (only the designer has characterised the source). A source that meets it fails
+// one of them with a probability of about 2^-40 per word at most: under 1 in 10^8 for the
+// start-up's 3,200 words and under 1 in 10^9 for a handshake. A source that has much less
+// fails closed. A failure is not retried.
 //
 // Repetition count test (SP 800-90B 4.4.1): 1 + ceil(40 / 4) equal words in a row.
 #define RCT_CUTOFF 11
@@ -52,11 +66,20 @@ static uint8_t held; // the second source is left alone
 // P <= C(32,4) (4/16)^28 = 5e-13, and C(31,4) (4/16)^27 = 2e-12.
 #define BLOCK_WORDS 32
 #define BLOCK_DISTINCT 5
+// A cycle of up to LAG_MAX words passes all of the above when its words look like noise.
+// For each distance 1..LAG_MAX, the words of a window of 256 that equal the word so far
+// before them are counted. A cycle reaches the cutoff within LAG_CUTOFF words and a
+// period. At the assumed entropy P(Binomial(256, 1/16) >= 64) is 8.5e-22, for all
+// distances together under 6e-20 per window.
+#define LAG_MAX    64
+#define LAG_WINDOW 256
+#define LAG_CUTOFF 64
 
 static struct {
     uint16_t block[BLOCK_WORDS], steps[BLOCK_WORDS];
-    uint16_t last, apt_word, apt_hits, apt_seen;
-    uint8_t run, filled, failed;
+    uint16_t ring[LAG_MAX], lag_hits[LAG_MAX];
+    uint16_t last, apt_word, apt_hits, apt_seen, lag_seen;
+    uint8_t run, filled, failed, ring_at, ring_filled;
 } health;
 
 static int distinct(const uint16_t *words)
@@ -83,6 +106,19 @@ static void health_word(uint16_t word)
     health.apt_seen = (uint16_t)((health.apt_seen + 1) % APT_WINDOW);
     if (health.run >= RCT_CUTOFF || health.apt_hits >= APT_CUTOFF) {
         health.failed = 1;
+    }
+    for (int lag = 1; lag <= health.ring_filled; lag++) {
+        if (health.ring[(health.ring_at + LAG_MAX - lag) % LAG_MAX] == word &&
+                ++health.lag_hits[lag - 1] >= LAG_CUTOFF) {
+            health.failed = 1;
+        }
+    }
+    health.ring[health.ring_at] = word;
+    health.ring_at = (uint8_t)((health.ring_at + 1) % LAG_MAX);
+    health.ring_filled = (uint8_t)(health.ring_filled + (health.ring_filled < LAG_MAX));
+    if (++health.lag_seen == LAG_WINDOW) {
+        health.lag_seen = 0;
+        memset(health.lag_hits, 0, sizeof(health.lag_hits));
     }
     health.block[health.filled] = word;
     health.steps[health.filled] = (uint16_t)(word - health.last);
@@ -154,6 +190,7 @@ const trng_second_stats_t *trng_mbedtls_second_stats(void)
 void trng_mbedtls_generator_dropped(void)
 {
     holds_second = 0;
+    start_words = 0;
 }
 
 void trng_mbedtls_hold_second_source(int hold)
@@ -196,10 +233,10 @@ int trng_mbedtls_make_up_second_source(void (*reseed)(void))
     return 1;
 }
 
-// XORs the second source over output whose estimate comes from the TRNG.
-// Nothing here can fail the callback. Its own function, so that its buffer is only
-// on the stack while it is used.
-static void mix_second_source(uint8_t *output, size_t output_size)
+// Hashes the second source's bytes in behind the TRNG's words. Nothing here can fail
+// the callback. Its own function, so that its buffer is only on the stack while it is
+// used.
+static void add_second_source(trng_hash_t *hash, size_t output_size)
 {
     const trng_second_source_t *source = second;
     uint8_t bytes[TRNG_SECOND_SOURCE_MAX_BYTES];
@@ -216,22 +253,17 @@ static void mix_second_source(uint8_t *output, size_t output_size)
         stats.absent++;
         return;
     }
-    // One fetch per callback, so that the callback waits for the source once at most.
-    // Output past what one fetch gives is the TRNG's alone; the library asks for no
-    // more than that.
+    // One fetch per callback, so that the callback waits for the source once at most
     size_t n = (output_size < sizeof(bytes)) ? output_size : sizeof(bytes);
-    // Zeros change nothing, should a source claim bytes it did not write
     memset(bytes, 0, sizeof(bytes));
     int got = source->fetch(bytes, n);
     if (got == (int)n) {
         // One byte over and over is a source that wrote nothing, or a stuck one:
-        // it is not mixed in, and does not count as held
+        // it does not count as held
         if (n >= 16 && one_value(bytes, n)) {
             stats.empty++;
         } else {
-            for (size_t i = 0; i < n; i++) {
-                output[i] ^= bytes[i];
-            }
+            trng_hash_update(hash, bytes, n);
             holds_second = 1;
             stats.mixed++;
         }
@@ -243,10 +275,30 @@ static void mix_second_source(uint8_t *output, size_t output_size)
     wipe(bytes, sizeof(bytes));
 }
 
+// Reads 'count' raw words, tests them and hashes them. 0 when the TRNG fails.
+static int hash_words(trng_hash_t *hash, size_t count)
+{
+    uint8_t words[CHUNK];
+    int good = 1;
+
+    while (good && count) {
+        size_t n = (count < CHUNK / 2) ? count : CHUNK / 2;
+        good = trng_read(words, 2 * n) == TRNG_OK && healthy(words, 2 * n);
+        if (good) {
+            trng_hash_update(hash, words, 2 * n);
+            count -= n;
+        }
+    }
+    wipe(words, sizeof(words));
+    return good;
+}
+
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
                                  unsigned char *output, size_t output_size)
 {
-    uint8_t words[CHUNK];
+    trng_hash_t hash;
+    uint8_t digest[BLOCK_OUTPUT];
+    int good = 1;
 
     *estimate_bits = 0;
     if (flags != 0) {
@@ -254,38 +306,47 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
     }
     memset(output, 0, output_size);
 
-    for (int pass = 0; pass < TRNG_WORDS_PER_OUTPUT_WORD; pass++) {
-        for (size_t done = 0; done < output_size; done += CHUNK) {
-            size_t n = (output_size - done < CHUNK) ? output_size - done : CHUNK;
-            if (trng_read(words, n) != TRNG_OK || !healthy(words, n)) {
-                // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
-                // The callback FAILS. The second source is not asked and cannot
-                // stand in for the TRNG: its entropy is not counted.
-                // The same choice is made for UCI GET_RANDOM, in draw_random()
-                // (network_target.cc), and for the entropy_source() of the software
-                // TLS port: change all three together.
-                wipe(words, sizeof(words));
-                memset(output, 0, output_size);
-                // A first seed that fails leaves no generator, whatever it was
-                // given before. After a failed reseed this costs one more reseed.
-                holds_second = 0;
-                failures++;
-                return TRNG_ENTROPY_INSUFFICIENT;
-            }
-            for (size_t i = 0; i < n; i++) {
-                output[done + i] ^= words[i];
-            }
+    // The first seed of a generator gets the large batch
+    int starting = start_words < TRNG_START_WORDS;
+    size_t words = starting ? TRNG_START_CALL_WORDS : TRNG_RESEED_WORDS;
+    size_t blocks = (output_size + BLOCK_OUTPUT - 1) / BLOCK_OUTPUT;
+    size_t per_block = 0;
+    while (per_block * blocks < words) { // no divide instruction on the rvlite CPU
+        per_block++;
+    }
+    // Last block first: the second source is asked only when the TRNG has delivered for the others
+    for (size_t block = blocks; good && block-- > 0;) {
+        size_t at = block * BLOCK_OUTPUT;
+        size_t n = (output_size - at < BLOCK_OUTPUT) ? output_size - at : BLOCK_OUTPUT;
+        trng_hash_start(&hash);
+        good = hash_words(&hash, per_block);
+        if (good && block == 0) {
+            add_second_source(&hash, output_size);
+        }
+        good &= trng_hash_finish(&hash, digest) == 0; // also clears the hash
+        if (good) {
+            memcpy(output + at, digest, n);
         }
     }
-    wipe(words, sizeof(words));
-    // Words that pass and still fold to all zeros or all ones: no seed (2^-127 by chance)
-    if (output_size >= 16 && (output[0] == 0x00 || output[0] == 0xFF) && one_value(output, output_size)) {
+    wipe(digest, sizeof(digest));
+    if (!good) {
+        // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
+        // The callback FAILS. The second source cannot stand in for the TRNG: its
+        // entropy is not counted.
+        // The same choice is made for UCI GET_RANDOM, in draw_random()
+        // (network_target.cc), and for the entropy_source() of the software
+        // TLS port: change all three together.
         memset(output, 0, output_size);
+        // A first seed that fails leaves no generator, whatever it was
+        // given before. After a failed reseed this costs one more reseed.
         holds_second = 0;
+        start_words = 0;
         failures++;
         return TRNG_ENTROPY_INSUFFICIENT;
     }
-    mix_second_source(output, output_size);
+    if (starting) {
+        start_words = (uint16_t)(start_words + words);
+    }
     // From the TRNG alone
     *estimate_bits = 8 * output_size;
     return 0;

@@ -6,13 +6,10 @@
  * builds without the library.
  *
  * A second generator can be registered (the one of the WiFi module). Its bytes
- * are XORed over those of the TRNG, so that a flaw in one of the two that nobody
- * has found does not decide what the output is. It is never needed: the entropy
- * estimate counts the TRNG only, and without it the callback does the same.
- *
- * The XOR is safe because the two are independent: the module is sent a length,
- * never a byte of TRNG output. A source that returned the TRNG's own bytes would
- * cancel them, so none may be registered that can see them.
+ * are hashed into the output behind the TRNG's words, so that a flaw in one of the
+ * two that nobody has found does not decide what the output is. It is never needed:
+ * the entropy estimate counts the TRNG only, and without it the callback does the
+ * same.
  */
 #ifndef TRNG_MBEDTLS_H
 #define TRNG_MBEDTLS_H
@@ -24,19 +21,20 @@
 extern "C" {
 #endif
 
-// TRNG words that are XORed into one word of output. The library accepts an answer
-// only when 8 bits of entropy per byte are claimed for it, and no figure is
-// published for the words of this TRNG. So the claim made to the library rests on
-// a margin of 4 words that has not been measured.
-// What sets the number: the entropy per random word that
-// software/application/trng_test/analyze_raw.py reports from raw samples
-// (g_trng_raw, doc/trng_test.md). It models the jitter of the rings, and its result
-// is an upper limit. NIST SP 800-90B on the same samples is a cross-check only: it
-// can take the regular pattern of a ring without jitter for noise.
-// 4 words take 512 bytes of TRNG output for the 128 bytes that the library asks
-// for, about 10 ms at 100 MHz and 21 ms at 50 MHz, polling.
-#ifndef TRNG_WORDS_PER_OUTPUT_WORD
-#define TRNG_WORDS_PER_OUTPUT_WORD 4
+// Raw TRNG words (16 bits each) that are hashed into the output of the callback
+// (trng_mbedtls.c). No figure is published for the entropy of a word, so the first seed of
+// a generator is taken large: 3,200 words hold 256 bits even at 0.1 bit per word. That is
+// about 131 ms at 100 MHz (262 ms at 50 MHz), polling, once. The library asks twice for it,
+// for the seed and for the nonce.
+#ifndef TRNG_START_WORDS
+#define TRNG_START_WORDS 3200
+#endif
+#define TRNG_START_CALL_WORDS (TRNG_START_WORDS / 2)
+// Words of every later callback: the reseed before each handshake, which adds to the
+// state the first seed built. About 10 ms at 100 MHz. To be set from a measurement of the
+// words' entropy.
+#ifndef TRNG_RESEED_WORDS
+#define TRNG_RESEED_WORDS 256
 #endif
 
 // The values of the PSA_ERROR_ codes of the same name
@@ -47,8 +45,7 @@ extern "C" {
 // (20 ms) for a transmit buffer and 200 ms for the answer.
 // A callback calls fetch() once at most. The first seed of the library's generator
 // is two callbacks (the seed and a nonce), so with a module that does not answer it
-// waits up to 440 ms, plus about 21 ms (100 MHz) or 42 ms (50 MHz) of polling the
-// TRNG. A reseed is one callback.
+// waits up to 440 ms, plus the polling of the TRNG above. A reseed is one callback.
 #define TRNG_SECOND_SOURCE_MAX_WAIT_MS 220
 // The most that one fetch() is asked for, which is what the library asks of one
 // callback

@@ -37,7 +37,7 @@ O=$OUT/obj
 
 # The library path and the start-up, as the firmware links them
 for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c trng.c trng_mbedtls.c \
-        tls_drbg_check.c; do
+        trng_hash_mbedtls.c tls_drbg_check.c; do
     $CC -std=gnu11 $FLAGS -DECC_PSA_DRIVER_TESTING $LIBINC -c "$SYSTEM/$source" -o "$O/${source%.c}.o"
 done
 for source in field_engine.c engine_detect.c; do

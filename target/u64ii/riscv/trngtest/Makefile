@@ -16,6 +16,7 @@ FINAL    =  $(RESULT)/$(PRJ).cfw $(RESULT)/$(PRJ).elf
 SRCS_C   =	itu.c \
 			trng.c \
 			trng_mbedtls.c \
+			trng_hash_builtin.c \
 			trng_stats.c \
 			trng_test.c
 
