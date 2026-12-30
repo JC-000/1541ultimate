@@ -439,6 +439,24 @@ static void test_startup_refusals(void)
     }
 }
 
+// H2: the commands that can come before the first open. Only the CA upload does work in the library.
+static void test_before_the_first_open(void)
+{
+    printf("Commands before the first open\n");
+    fresh();
+    want(FAKE_A_ID);
+    fake[0].soft = true;
+    startup_result = TLS_SOFT_OK;
+    startup_calls = 0;
+    check(info(0xFF).status == "00,OK", "before: $23 $FF");
+    check(info(5).status == "81,INVALID PARAMS", "before: $23 h has no entry");
+    check(run({ 0x03, 0x25 }).status == "00,OK", "before: $25");
+    net.c64_reset();
+    net.close_sockets_after_reset();
+    check(!startup_calls, "before: none of these, nor a C64 reset, starts TLS (%d)", startup_calls);
+    check(upload_ca().status == "00,OK" && startup_calls == 1, "before: $22 starts it (%d)", startup_calls);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -451,6 +469,7 @@ int main(void)
     test_in_use();
     test_state_of_the_old_one();
     test_startup_refusals();
+    test_before_the_first_open();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

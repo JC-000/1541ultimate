@@ -3,7 +3,7 @@
  *
  * Start-up of TLS in software on the RiscV CPU: locks, presence of the TRNG and of
  * the field engine, the library's initialisation and the engine's known answer
- * test. It runs once per library, at the first TLS open, and again at
+ * test. It runs once per library, at the first TLS open or CA upload, and again at
  * the next one after a failure. A back end calls it through
  * io/network/tls_soft_gate.h, which turns a refusal into the command's status.
  *
@@ -38,7 +38,9 @@ typedef enum {
 
 #if defined(TLS_SOFT_MBEDTLS) || defined(TLS_SOFT_WOLFSSL)
 
-// The start-up call, at every OPEN_TLS and START_TLS before anything is sent. It
+// The start-up call, at every OPEN_TLS and START_TLS before anything is sent, and
+// at the end of a CA upload ($22) before the certificate is parsed: the library
+// cannot parse an EC key before it. It
 // does the start-up when this library has not completed it yet, and reads the TRNG
 // every time. Anything but TLS_SOFT_OK refuses the open; the next open tries again.
 tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib);

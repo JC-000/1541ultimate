@@ -12,6 +12,17 @@
 #define TLS_BACKEND_ID_MBEDTLS 1
 #define TLS_BACKEND_ID_WOLFSSL 2
 
+// What can reach a back end before its first open(), and so before a back end on this processor has started up
+// (tls_soft_gate.h):
+//   available()     before every network command ($21-$25 and all others). It must answer from what the FPGA has
+//                   (engine_available()), never from tls_soft_prepare()
+//   generation()    the same. No start-up
+//   version()       $23 $FF. No start-up
+//   stats()         $23 $FF (the global slot). No start-up: it must answer without the library
+//   set_ca()        the last chunk of a $22 upload, which always comes before an OPEN with trust CUSTOM. It parses a
+//                   certificate, so it starts up first (tls_soft_ca_gate())
+//   close_all()     a C64 reset, or a change of back end. No start-up, no library lock
+// $23 h, $25, $09-$11 and $16 reach a back end only for a session an open() made.
 struct tls_backend_t {
     uint8_t id;
     const char *name;
