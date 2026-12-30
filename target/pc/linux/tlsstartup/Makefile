@@ -25,7 +25,7 @@ HDRS         = $(wildcard $(SYS)/*.h) $(shell find $(TEST)/stubs -name '*.h')
 
 CASES = order_mbedtls order_wolfssl both_libraries not_built no_trng dead_at_boot silent_at_boot \
         silent_then_good dies_later make_up_each_handshake handshake_without_start no_mutex \
-        init_fails engine_test_fails wiring_fails locks times stack init_fails_drops_generator fault_mbedtls fault_wolfssl fault_stays fault_dead_trng
+        init_fails engine_test_fails wiring_fails locks times stack init_fails_drops_generator fault_mbedtls fault_wolfssl fault_stays fault_dead_trng abort_mbedtls abort_wolfssl
 
 .PHONY: all test clean
 .SECONDARY:

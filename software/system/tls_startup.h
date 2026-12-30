@@ -17,6 +17,9 @@
 #ifndef TLS_STARTUP_H
 #define TLS_STARTUP_H
 
+#include <stdbool.h>
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +37,7 @@ typedef enum {
     TLS_SOFT_NOT_AVAILABLE, // at the open: 90,TLS NOT AVAILABLE (no engine, library not built)
     TLS_SOFT_FAILED,        // 17,TLS MODULE NOT RESPONDING, as the module (locks, library or engine test failed)
     TLS_SOFT_ENTROPY_LOST,  // after the open: 13,TLS HANDSHAKE FAILED: NO ENTROPY
+    TLS_SOFT_CANCELLED,     // the command was aborted: no status is read
 } tls_soft_result_t;
 
 #if defined(TLS_SOFT_MBEDTLS) || defined(TLS_SOFT_WOLFSSL)
@@ -43,11 +47,16 @@ typedef enum {
 // cannot parse an EC key before it. It
 // does the start-up when this library has not completed it yet, and reads the TRNG
 // every time. Anything but TLS_SOFT_OK refuses the open; the next open tries again.
-tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib);
+// 'cancelled' (NULL for none) is the command's cancel predicate. The engine's known
+// answer test cannot be cut short; it is asked right after it, and at the end.
+tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib, bool (*cancelled)(void *context), void *context);
 
 // Before each handshake, after a successful tls_soft_prepare(): reads the TRNG and,
 // with Mbed TLS, makes up a first seed that had no bytes of the WiFi module.
-// TLS_SOFT_ENTROPY_LOST when the TRNG has died since the open.
+// TLS_SOFT_ENTROPY_LOST when the TRNG has died since the open, TLS_SOFT_FAILED
+// when the engine has had a fault. The start-up never waits for the WiFi module:
+// this call does, up to TRNG_SECOND_SOURCE_MAX_WAIT_MS for one that is ready and
+// does not answer, so ask the command's cancel predicate before it.
 tls_soft_result_t tls_soft_before_handshake(tls_soft_lib_t lib);
 
 // After a handshake or a connection object has failed: non zero when the TRNG no
@@ -60,7 +69,13 @@ unsigned tls_soft_stack_free(void);
 
 #else
 
-static inline tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib) { (void)lib; return TLS_SOFT_NOT_AVAILABLE; }
+static inline tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib, bool (*cancelled)(void *context), void *context)
+{
+    (void)lib;
+    (void)cancelled;
+    (void)context;
+    return TLS_SOFT_NOT_AVAILABLE;
+}
 static inline tls_soft_result_t tls_soft_before_handshake(tls_soft_lib_t lib) { (void)lib; return TLS_SOFT_NOT_AVAILABLE; }
 static inline int tls_soft_entropy_lost(void) { return 0; }
 static inline unsigned tls_soft_stack_free(void) { return 0; }

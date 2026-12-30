@@ -54,9 +54,12 @@ static Fake fake[2];
 // The start-up of TLS in software, as these fakes see it
 static tls_soft_result_t startup_result;
 static int startup_calls;
-tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
+static bool startup_abortable; // the start-up was given a predicate
+tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib, bool (*cancelled)(void *context), void *context)
 {
     (void)lib;
+    (void)context;
+    startup_abortable = (cancelled != NULL);
     startup_calls++;
     return startup_result;
 }
@@ -72,7 +75,7 @@ static int f_open(const wifi_tls_open_t *open, uint32_t ms, const wifi_tls_cance
     fake[N].count[OP_OPEN]++;
     fake[N].last_slot = open->slot;
     if (fake[N].soft) {
-        int refused = tls_soft_open_gate(TLS_SOFT_LIB_MBEDTLS, err, reason);
+        int refused = tls_soft_open_gate(TLS_SOFT_LIB_MBEDTLS, c, err, reason);
         if (refused) {
             return refused;
         }
@@ -124,7 +127,7 @@ static int f_set_ca(const uint8_t *der, uint16_t len, uint16_t tag, int *err, ui
 {
     fake[N].count[OP_SET_CA]++;
     if (fake[N].soft) {
-        int refused = tls_soft_ca_gate(TLS_SOFT_LIB_MBEDTLS, err, reject);
+        int refused = tls_soft_ca_gate(TLS_SOFT_LIB_MBEDTLS, c, err, reject);
         if (refused) {
             return refused;
         }
@@ -411,6 +414,8 @@ static void test_startup_refusals(void)
         { TLS_SOFT_NO_ENTROPY, "no entropy", "87,NO ENTROPY SOURCE", "17,TLS MODULE NOT RESPONDING", true },
         { TLS_SOFT_NOT_AVAILABLE, "no engine", "90,TLS NOT AVAILABLE", "90,TLS NOT AVAILABLE", true },
         { TLS_SOFT_FAILED, "failed", "17,TLS MODULE NOT RESPONDING", "17,TLS MODULE NOT RESPONDING", false },
+        // as an aborted open of the module; the status is not read after an abort
+        { TLS_SOFT_CANCELLED, "aborted", "17,TLS MODULE NOT RESPONDING", "17,TLS MODULE NOT RESPONDING", false },
     };
     printf("The start-up of a back end in software refuses\n");
     for (const auto &row : rows) {
@@ -418,7 +423,9 @@ static void test_startup_refusals(void)
         want(FAKE_A_ID);
         fake[0].soft = true;
         startup_result = row.result;
+        startup_abortable = false;
         Res r = open_tls();
+        check(startup_abortable, "%s: $21 hands the start-up its cancel predicate", row.name);
         check(r.status == row.open && r.data.empty(), "%s: $21 answers %s (got %s)", row.name, row.open,
               r.status.c_str());
         int t = tcp_open();

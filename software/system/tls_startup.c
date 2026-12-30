@@ -28,6 +28,8 @@ static const tls_soft_library_t *const libraries[TLS_SOFT_LIB_COUNT] = {
 };
 
 static char ready[TLS_SOFT_LIB_COUNT];
+// initialised, and the engine tested; the wiring check may still be due (abort)
+static char enabled[TLS_SOFT_LIB_COUNT];
 static TaskHandle_t worker;
 
 static const tls_soft_library_t *library(tls_soft_lib_t lib)
@@ -42,7 +44,17 @@ static int trng_delivers(void)
     return trng_read(&word, sizeof(word)) == TRNG_OK;
 }
 
-static tls_soft_result_t start(const tls_soft_library_t *l)
+static tls_soft_result_t failed(const tls_soft_library_t *l, const char *what)
+{
+    printf("TLS: %s\n", what);
+    if (l->unwind) {
+        l->unwind();
+    }
+    return TLS_SOFT_FAILED;
+}
+
+// The library, then the engine and its known answer test
+static tls_soft_result_t enable(const tls_soft_library_t *l)
 {
     tls_soft_result_t result = l->init();
     if (result != TLS_SOFT_OK) {
@@ -50,19 +62,12 @@ static tls_soft_result_t start(const tls_soft_library_t *l)
         return result;
     }
     if (l->engine_enable(1) != 0) {
-        printf("TLS: the engine's self test failed\n");
-    } else if (l->wiring_check && l->wiring_check() != 0) {
-        printf("TLS: the library does not use the engine\n");
-    } else {
-        return TLS_SOFT_OK;
+        return failed(l, "the engine's self test failed");
     }
-    if (l->unwind) {
-        l->unwind();
-    }
-    return TLS_SOFT_FAILED;
+    return TLS_SOFT_OK;
 }
 
-tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
+tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib, bool (*cancelled)(void *context), void *context)
 {
     const tls_soft_library_t *l = library(lib);
     if (!l) {
@@ -85,21 +90,28 @@ tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
         return TLS_SOFT_NO_ENTROPY;
     }
     if (!ready[lib]) {
-        tls_soft_result_t result = start(l);
-        if (result != TLS_SOFT_OK) {
-            return result;
+        if (!enabled[lib]) {
+            tls_soft_result_t result = enable(l);
+            if (result != TLS_SOFT_OK) {
+                return result;
+            }
+            enabled[lib] = 1;
+            // the first point after the self test where an abort can be taken
+            if (l->wiring_check && cancelled && cancelled(context)) {
+                return TLS_SOFT_CANCELLED;
+            }
+        }
+        if (l->wiring_check && l->wiring_check() != 0) {
+            enabled[lib] = 0;
+            return failed(l, "the library does not use the engine");
         }
         ready[lib] = 1;
-        // the first seed may have been made without the module's bytes
-        if (l->before_handshake) {
-            l->before_handshake();
-        }
         printf("TLS: ready, %u bytes of stack were never used\n", tls_soft_stack_free());
     } else if (!l->usable() && l->recover() != 0) {
         printf("TLS: the engine is still faulty\n");
         return TLS_SOFT_FAILED;
     }
-    return TLS_SOFT_OK;
+    return (cancelled && cancelled(context)) ? TLS_SOFT_CANCELLED : TLS_SOFT_OK;
 }
 
 tls_soft_result_t tls_soft_before_handshake(tls_soft_lib_t lib)

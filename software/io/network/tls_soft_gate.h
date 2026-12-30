@@ -14,13 +14,15 @@
 #include "tls_startup.h"
 #include "wifi_tls.h"
 
-static inline int tls_soft_open_gate(tls_soft_lib_t lib, int *esp_err, uint8_t *reason)
+static inline int tls_soft_open_gate(tls_soft_lib_t lib, const wifi_tls_cancel_t *cancel, int *esp_err, uint8_t *reason)
 {
     *esp_err = 0;
     *reason = 0;
-    switch (tls_soft_prepare(lib)) {
+    switch (tls_soft_prepare(lib, cancel ? cancel->cancelled : NULL, cancel ? cancel->context : NULL)) {
         case TLS_SOFT_OK:
             return 0;
+        case TLS_SOFT_CANCELLED:
+            return WIFI_TLS_BUSY; // as a wait for the module that an abort ends
         case TLS_SOFT_NO_ENTROPY:
             *reason = WIFI_TLS_REASON_NO_ENTROPY;
             *esp_err = WIFI_TLS_ESP_INVALID_STATE;
@@ -35,13 +37,15 @@ static inline int tls_soft_open_gate(tls_soft_lib_t lib, int *esp_err, uint8_t *
     return WIFI_TLS_REFUSED;
 }
 
-static inline int tls_soft_ca_gate(tls_soft_lib_t lib, int *esp_err, uint8_t *reject)
+static inline int tls_soft_ca_gate(tls_soft_lib_t lib, const wifi_tls_cancel_t *cancel, int *esp_err, uint8_t *reject)
 {
     *esp_err = 0;
     *reject = WIFI_TLS_REJECT_NONE;
-    switch (tls_soft_prepare(lib)) {
+    switch (tls_soft_prepare(lib, cancel ? cancel->cancelled : NULL, cancel ? cancel->context : NULL)) {
         case TLS_SOFT_OK:
             return 0;
+        case TLS_SOFT_CANCELLED:
+            return WIFI_TLS_BUSY; // as a wait for the module that an abort ends
         case TLS_SOFT_NOT_AVAILABLE:
             *esp_err = WIFI_TLS_ESP_NOT_SUPPORTED;
             break;

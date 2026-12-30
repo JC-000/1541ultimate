@@ -375,6 +375,17 @@ static void test_make_up(void)
     CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 3);
     trng_mbedtls_generator_dropped();
     CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 4);
+
+    // held off (during the start-up): the source is not asked, not even whether it
+    // is there, and the make-up stays owed
+    trng_mbedtls_generator_dropped();
+    trng_mbedtls_hold_second_source(1);
+    ready_calls = 0;
+    gather();
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 0 && reseed_calls == 4);
+    CHECK(ready_calls == 0);
+    trng_mbedtls_hold_second_source(0);
+    CHECK(trng_mbedtls_make_up_second_source(fake_reseed) == 1 && reseed_calls == 5);
     CHECK(trng_mbedtls_set_second_source(NULL) == 0);
 }
 

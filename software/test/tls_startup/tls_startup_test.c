@@ -224,10 +224,17 @@ void mbedtls_psa_crypto_free(void)
     psa_drop();
 }
 void trng_mbedtls_generator_dropped(void) { event("generator_dropped"); }
+static int held;
+void trng_mbedtls_hold_second_source(int hold)
+{
+    held = hold;
+    event(hold ? "hold" : "release");
+}
 psa_status_t psa_crypto_init(void)
 {
     CHECK(alt_init != NULL); // the threading functions come first
     event("psa_crypto_init");
+    CHECK(held); // the first seed waits for no module
     if (psa_up) {
         return PSA_SUCCESS;
     }
@@ -311,6 +318,16 @@ int wolf_ecc_recover(void)
 void wolf_ecc_unregister(void) { event("wolf_unregister"); }
 
 // ---- cases --------------------------------------------------------------------
+// The command's cancel predicate
+static int aborted, asked;
+static bool stop(void *context)
+{
+    (void)context;
+    asked++;
+    event("cancel?");
+    return aborted;
+}
+
 #define MB TLS_SOFT_LIB_MBEDTLS
 #define WO TLS_SOFT_LIB_WOLFSSL
 
@@ -324,34 +341,35 @@ static void nothing_started(void)
 static void order_mbedtls(void)
 {
     make_up_result = 1;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    // locks, detection, library, engine, wiring, make-up
-    CHECK(in_order("mutex mutex set_alt seed psa_crypto_init driver_enable engine-access wiring_check make_up reseed"));
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    // locks, detection, library (the module held off), engine, wiring
+    CHECK(in_order("mutex mutex set_alt seed hold psa_crypto_init release driver_enable engine-access wiring_check"));
+    CHECK(count("make_up") == 0 && count("reseed") == 0); // that is before a handshake's
     CHECK(count("mutex") == 7);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK); // once only
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK); // once only
     CHECK(count("psa_crypto_init") == 1 && count("driver_enable") == 1 && count("wiring_check") == 1);
-    CHECK(count("set_alt") == 1 && count("mutex") == 7 && count("make_up") == 1);
+    CHECK(count("set_alt") == 1 && count("mutex") == 7 && count("make_up") == 0);
     CHECK(count("wolfSSL_Init") == 0);
 }
 static void order_wolfssl(void)
 {
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(in_order("mutex seed wolfSSL_Init wolf_register engine-access"));
     CHECK(count("mutex") == 1);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("wolfSSL_Init") == 1 && count("wolf_register") == 1 && wolf_refs == 1);
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK);
     CHECK(count("make_up") == 0 && count("psa_crypto_init") == 0 && count("set_alt") == 0);
 }
 static void both_libraries(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("psa_crypto_init") == 1 && count("wolfSSL_Init") == 1 && count("mutex") == 7);
 }
 static void not_built(void)
 {
-    CHECK(tls_soft_prepare(TLS_SOFT_LIB_COUNT) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(TLS_SOFT_LIB_COUNT, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
     CHECK(tls_soft_before_handshake(TLS_SOFT_LIB_COUNT) == TLS_SOFT_FAILED);
     CHECK(events[0] == 0);
 }
@@ -359,8 +377,8 @@ static void no_engine_build(void) // built without ENGINE_DETECT: the default
 {
     engine_in_fpga = 0;
     for (int i = 0; i < 2; i++) {
-        CHECK(tls_soft_prepare(MB) == TLS_SOFT_NOT_AVAILABLE);
-        CHECK(tls_soft_prepare(WO) == TLS_SOFT_NOT_AVAILABLE);
+        CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
+        CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
     }
     nothing_started();
 }
@@ -368,17 +386,17 @@ static void no_trng(void) // an FPGA with neither: a device without TLS, not a s
 {
     engine_in_fpga = 0;
     trng_kind = TRNG_NONE;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NOT_AVAILABLE);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_NOT_AVAILABLE);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NOT_AVAILABLE);
     nothing_started();
 }
 static void dead_trng(int kind)
 {
     trng_kind = kind;
     for (int i = 0; i < 2; i++) {
-        CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
-        CHECK(tls_soft_prepare(WO) == TLS_SOFT_NO_ENTROPY);
+        CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY);
+        CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NO_ENTROPY);
     }
     nothing_started();
 }
@@ -387,14 +405,14 @@ static void silent_at_boot(void) { dead_trng(TRNG_SILENT); }
 static void silent_then_good(void)
 {
     trng_kind = TRNG_SILENT;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY);
     trng_kind = TRNG_GOOD;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
 }
 static void dies_later(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
     CHECK(!tls_soft_entropy_lost());
     events[0] = 0;
@@ -403,13 +421,13 @@ static void dies_later(void)
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_ENTROPY_LOST);
     CHECK(tls_soft_entropy_lost());
     CHECK(count("make_up") == 0);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY); // the next open
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_NO_ENTROPY);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY); // the next open
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_NO_ENTROPY);
 }
 static void make_up_each_handshake(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(count("make_up") == 1);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(count("make_up") == 0);
     events[0] = 0;
     make_up_result = 1;
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
@@ -425,57 +443,57 @@ static void no_mutex(void)
 {
     extern int tls_platform_locks(void);
     mutex_fail = 1; // the engine's
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     nothing_started();
     CHECK(count("mutex") == 0 && count("set_alt") == 0 && count("seed") == 0);
     CHECK(tls_platform_locks() == 0); // the engine's comes through
     mutex_fail = 1; // the driver's
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     nothing_started();
     CHECK(count("set_alt") == 0);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("mutex") == 7);
 }
 static void init_fails(void)
 {
     psa_init_result = PSA_ERROR_GENERIC_ERROR;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(count("driver_enable") == 0 && count("engine-access") == 0);
     psa_init_result = PSA_ERROR_INSUFFICIENT_ENTROPY;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
     psa_init_result = PSA_SUCCESS;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("set_alt") == 1);
 
     wolf_init_fails = 1;
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(count("wolf_register") == 0 && count("wolfSSL_Cleanup") == 0 && wolf_refs == 0);
     wolf_init_fails = 0;
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
 }
 static void engine_test_fails(void)
 {
     enable_fails = register_fails = 1;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(count("wiring_check") == 0);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(wolf_refs == 0 && count("wolfSSL_Cleanup") == 1);
     enable_fails = register_fails = 0;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("driver_enable") == 2 && wolf_refs == 1);
 }
 static void wiring_fails(void)
 {
     wiring_result = PSA_ERROR_GENERIC_ERROR;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(count("wiring_check") == 2);
     wiring_result = PSA_SUCCESS;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
 }
 static void locks(void)
 {
@@ -490,7 +508,7 @@ static void locks(void)
         CHECK(!"ecc_psa_driver_lock() before start-up went through");
     }
     assert_trap = NULL;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     field_engine_lock();
     CHECK(mutexes[0].held && !mutexes[1].held);
     ecc_psa_driver_lock();
@@ -524,10 +542,10 @@ static int oom_at;
 static void oom(void)
 {
     mutex_fail_at = oom_at;
-    tls_soft_result_t first = tls_soft_prepare(MB);
+    tls_soft_result_t first = tls_soft_prepare(MB, stop, NULL);
     CHECK(first == TLS_SOFT_FAILED);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
     CHECK(live_mutexes() == START_MUTEXES); // none lost on the way
     for (int i = 0; i < 3; i++) {
@@ -542,7 +560,7 @@ static void oom(void)
 static void init_fails_drops_generator(void)
 {
     psa_init_result = PSA_ERROR_GENERIC_ERROR;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
     CHECK(count("generator_dropped") == 1);
     CHECK(count("psa_crypto_free") == 0); // the library has freed it itself
 }
@@ -551,57 +569,84 @@ static void init_fails_drops_generator(void)
 // that: the library is not initialised a second time
 static void fault_mbedtls(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     events[0] = 0;
     mb_faulted = 1;
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED); // the connection it happened on
     CHECK(count("driver_enable") == 0);
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK); // the other one is untouched
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("driver_enable") == 1 && count("wiring_check") == 1);
     CHECK(count("psa_crypto_init") == 0 && count("set_alt") == 0 && count("wolf_recover") == 0);
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_OK);
 }
 static void fault_wolfssl(void)
 {
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     events[0] = 0;
     wolf_faulted = 1;
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_FAILED);
     CHECK(count("wolf_recover") == 0);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     CHECK(count("wolf_recover") == 1 && count("wolfSSL_Init") == 0 && count("wolfSSL_Cleanup") == 0);
     CHECK(wolf_refs == 1);
     CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_OK);
 }
 static void fault_stays(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
     events[0] = 0;
     mb_faulted = wolf_faulted = 1;
     enable_fails = register_fails = 1;
     for (int i = 0; i < 3; i++) {
-        CHECK(tls_soft_prepare(MB) == TLS_SOFT_FAILED);
-        CHECK(tls_soft_prepare(WO) == TLS_SOFT_FAILED);
+        CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_FAILED);
+        CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_FAILED);
         CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
         CHECK(tls_soft_before_handshake(WO) == TLS_SOFT_FAILED);
     }
     CHECK(count("driver_enable") == 3 && count("wolf_recover") == 3); // one for each open
     CHECK(wolf_refs == 1 && count("wolfSSL_Cleanup") == 0);
     enable_fails = register_fails = 0;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
-    CHECK(tls_soft_prepare(WO) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
 }
 static void fault_dead_trng(void)
 {
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     events[0] = 0;
     mb_faulted = 1;
     trng_kind = TRNG_BROKEN;
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_NO_ENTROPY);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_NO_ENTROPY);
     CHECK(count("driver_enable") == 0);
+}
+
+// M4: an abort during the start-up ends it after the engine's self test; what was
+// done is kept, so the test is not paid for twice
+static void abort_mbedtls(void)
+{
+    aborted = 1;
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_CANCELLED);
+    CHECK(in_order("driver_enable engine-access cancel?"));
+    CHECK(count("wiring_check") == 0);
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
+    aborted = 0;
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
+    CHECK(count("driver_enable") == 1 && count("psa_crypto_init") == 1 && count("wiring_check") == 1);
+    aborted = 1; // also when there is nothing to start
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_CANCELLED);
+    aborted = 0;
+    CHECK(tls_soft_prepare(MB, NULL, NULL) == TLS_SOFT_OK); // no predicate
+}
+static void abort_wolfssl(void)
+{
+    aborted = 1;
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_CANCELLED);
+    CHECK(count("wolf_register") == 1);
+    aborted = 0;
+    CHECK(tls_soft_prepare(WO, stop, NULL) == TLS_SOFT_OK);
+    CHECK(count("wolf_register") == 1 && count("wolfSSL_Init") == 1);
 }
 
 static void times(void)
@@ -618,7 +663,7 @@ static void times(void)
 static void stack(void)
 {
     CHECK(tls_soft_stack_free() == 0);
-    CHECK(tls_soft_prepare(MB) == TLS_SOFT_OK);
+    CHECK(tls_soft_prepare(MB, stop, NULL) == TLS_SOFT_OK);
     CHECK(tls_soft_stack_free() == 4000);
 }
 
@@ -630,7 +675,7 @@ int main(int argc, char **argv)
         CASE(no_trng), CASE(dead_at_boot), CASE(silent_at_boot), CASE(silent_then_good), CASE(dies_later),
         CASE(make_up_each_handshake), CASE(handshake_without_start), CASE(no_mutex), CASE(init_fails),
         CASE(engine_test_fails), CASE(wiring_fails), CASE(init_fails_drops_generator), CASE(fault_mbedtls), CASE(fault_wolfssl),
-        CASE(fault_stays), CASE(fault_dead_trng), CASE(locks), CASE(times), CASE(stack),
+        CASE(fault_stays), CASE(fault_dead_trng), CASE(abort_mbedtls), CASE(abort_wolfssl), CASE(locks), CASE(times), CASE(stack),
     };
     if (argc == 3 && !strcmp(argv[1], "oom")) {
         oom_at = atoi(argv[2]);

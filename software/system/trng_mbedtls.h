@@ -104,6 +104,10 @@ int trng_mbedtls_make_up_second_source(void (*reseed)(void));
 // make-up is owed again.
 void trng_mbedtls_generator_dropped(void);
 
+// While held, the callback and the make-up leave the second source alone, so that
+// nothing waits for it: for the start-up, which already holds the worker.
+void trng_mbedtls_hold_second_source(int hold);
+
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,

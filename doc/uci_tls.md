@@ -174,6 +174,13 @@ after an `$21` whose reply the program did not read, so that a session the aband
 
 An ABORT cancels an `$21` or `$24` that is still in flight: the wait ends within about 100 ms and the session the
 command had begun on the module is closed, so nothing is left behind and `$25` afterwards is harmless and answers 0.
+
+<!-- begin: one-time cost of TLS on this processor (bench builds) -->
+One exception, with a back end on this processor (byte 15 of `$23 $FF` is not 0): the first `$21`, `$24` or `$22`
+upload after power-on tests the engine that computes the curves, which takes about 190 ms once and which an ABORT
+cannot cut short. The same test runs again, once per command, at the next such command after an engine fault. The
+ABORT takes effect right after the test.
+<!-- end: one-time cost -->
 An ABORT that arrives after the session was made does not close or free it. Every network target command except `$25` and `$23 $FF` (exactly 3 bytes)
 marks all open entries as claimed, so only the entry the most recent `$21`/`$24` created can be unclaimed, and only
 until the next command.

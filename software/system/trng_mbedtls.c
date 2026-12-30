@@ -24,6 +24,7 @@ static const trng_second_source_t *second;
 static trng_second_stats_t stats;
 // The library's generator has been given bytes of the second source
 static uint8_t holds_second;
+static uint8_t held; // the second source is left alone
 
 // The words must not stay on the stack
 static void wipe(void *buffer, size_t length)
@@ -56,11 +57,16 @@ void trng_mbedtls_generator_dropped(void)
     holds_second = 0;
 }
 
+void trng_mbedtls_hold_second_source(int hold)
+{
+    held = (hold != 0);
+}
+
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
 {
     const trng_second_source_t *source = second;
     // May this task wait comes first, as in the callback
-    if (holds_second || !source || !source->may_wait() || !source->ready()) {
+    if (held || holds_second || !source || !source->may_wait() || !source->ready()) {
         return 0;
     }
     reseed();
@@ -79,7 +85,7 @@ static void mix_second_source(uint8_t *output, size_t output_size)
         stats.absent++;
         return;
     }
-    if (!source->may_wait()) {
+    if (held || !source->may_wait()) {
         stats.no_wait++;
         return;
     }

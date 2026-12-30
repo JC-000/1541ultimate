@@ -24,7 +24,11 @@ static field_engine_t engine;
 static tls_soft_result_t init(void)
 {
     (void)tls_platform_mbedtls_mutex_missing(); // of an earlier time
+    // The first seed is the TRNG's alone: a module that does not answer would be
+    // waited for twice. before_handshake() adds its bytes.
+    trng_mbedtls_hold_second_source(1);
     psa_status_t status = psa_crypto_init();
+    trng_mbedtls_hold_second_source(0);
     int missing = tls_platform_mbedtls_mutex_missing();
     if (status == PSA_SUCCESS && !missing) {
         return TLS_SOFT_OK;
