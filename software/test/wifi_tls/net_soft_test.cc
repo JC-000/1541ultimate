@@ -521,6 +521,24 @@ static void test_late_entropy_13(void)
     nothing_left("late entropy, 1.3");
 }
 
+// One engine call cannot be cut short. When it ends past the 15 s of the handshake the answer is 15, as for a module
+// that is too slow, even when the call completed the handshake.
+static void test_slow_engine(void)
+{
+    fresh(2);
+    script.on_hello = []() { in_engine_hook = []() { world_advance(4000); }; }; // 20 s, in the server's flight
+    Res r = open_tls();
+    check(r.status == "15,TLS HANDSHAKE TIMEOUT", "an engine call of 20 s: 15 (%s)", r.status.c_str());
+    nothing_left("slow engine call");
+    // TLS 1.2 in one delivery: the call that ends past the deadline is the one that establishes
+    fresh(2);
+    script.cfg.version_max = 0x0303;
+    script.on_hello = []() { in_engine_hook = []() { world_advance(4000); }; };
+    r = open_tls();
+    check(r.status == "15,TLS HANDSHAKE TIMEOUT", "an engine call of 20 s, TLS 1.2: 15 (%s)", r.status.c_str());
+    nothing_left("slow engine call, 1.2");
+}
+
 // --- handshakes that succeed: what the C64 is told -------------------------------------
 
 static void test_open(void)
@@ -858,6 +876,7 @@ int main(void)
     net.worker = (TaskHandle_t)&world_wake_task;
     test_rows();
     test_late_entropy_13();
+    test_slow_engine();
     test_open();
     test_streams();
     test_sessions();
