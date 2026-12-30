@@ -12,6 +12,7 @@
 #include "wifi_random.h"
 #include "wifi_tls.h"
 #include "trng.h"
+#include "trng_hash.h"
 #include "trng_mbedtls.h"
 
 Esp32 :: Esp32() : uart(NULL) {}
@@ -1001,42 +1002,64 @@ static void test_call_reply_before_reset(void)
 // The TRNG under the entropy callback: a new word at every read, or a dead one
 static bool trng_dead;
 static uint16_t trng_next;
+static uint8_t trng_given[2 * TRNG_START_CALL_WORDS]; // the words of one callback, as bytes
+static size_t trng_given_bytes;
 extern "C" uint32_t trng_read_seed(void)
 {
     if (trng_dead) {
         return (uint32_t)TRNG_DEAD << 30;
     }
     trng_next = (uint16_t)(trng_next * 25173u + 13849u);
+    if (trng_given_bytes + 2 <= sizeof(trng_given)) {
+        trng_given[trng_given_bytes++] = (uint8_t)trng_next;
+        trng_given[trng_given_bytes++] = (uint8_t)(trng_next >> 8);
+    }
     return ((uint32_t)TRNG_ES16 << 30) | trng_next;
 }
 
 #define GATHER TRNG_SECOND_SOURCE_MAX_BYTES
-static uint8_t trng_only[GATHER], gathered[GATHER];
+static uint8_t gathered[GATHER];
 
 // One callback of the library, with the same TRNG words every time
 static int gather(void)
 {
     size_t bits = 0;
     trng_next = 0;
+    trng_given_bytes = 0;
     waits = 0;
     int result = mbedtls_platform_get_entropy(0, &bits, gathered, GATHER);
     CHECK(trng_dead ? (result != 0 && bits == 0) : (result == 0 && bits == 8 * GATHER));
     return result;
 }
 
+// The output of the last callback: the SHA-512 of each half of its words, the second half first, with the module's
+// bytes, when it took them, behind the half of the first block
+static bool is_conditioned(bool module)
+{
+    uint8_t want[GATHER], bytes[GATHER];
+    for (int i = 0; i < GATHER; i++) {
+        bytes[i] = (uint8_t)(0xA0 + i);
+    }
+    for (int block = 0; block < 2; block++) {
+        trng_hash_t h;
+        trng_hash_start(&h);
+        trng_hash_update(&h, trng_given + (1 - block) * trng_given_bytes / 2, trng_given_bytes / 2);
+        if (block == 0 && module) {
+            trng_hash_update(&h, bytes, GATHER);
+        }
+        trng_hash_finish(&h, want + 64 * block);
+    }
+    return memcmp(gathered, want, GATHER) == 0;
+}
+
 static bool is_trng_only(void)
 {
-    return memcmp(gathered, trng_only, GATHER) == 0;
+    return is_conditioned(false);
 }
 
 static bool is_mixed(void)
 {
-    for (int i = 0; i < GATHER; i++) {
-        if (gathered[i] != (uint8_t)(trng_only[i] ^ (uint8_t)(0xA0 + i))) {
-            return false;
-        }
-    }
-    return true;
+    return is_conditioned(true);
 }
 
 static int reseeds;
@@ -1056,7 +1079,7 @@ static void test_entropy(void)
     // Nothing registered: the TRNG alone, and nothing is sent
     random_setup(GATHER);
     gather();
-    memcpy(trng_only, gathered, GATHER);
+    CHECK(is_trng_only());
     CHECK(uart.transmitted == 0 && stats->absent == 1);
 
     // Registered before the module has reported: not asked
