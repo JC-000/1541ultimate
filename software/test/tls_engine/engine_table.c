@@ -3009,10 +3009,10 @@ static void sweep(const char *what, const server_cfg_t *cfg, const cert_t *ca, i
         if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
             continue;
         }
-        if (trust == TLS_TRUST_CUSTOM) {
-            set_ca(ca, 7);
-        }
         for (; failed && (n < 4000); n++) {
+            if (trust == TLS_TRUST_CUSTOM) {
+                set_ca(ca, 7); // tls_close_all() drops it
+            }
             server_cfg_t one = *cfg;
             one.version_min = one.version_max = v;
             conn_t *c = &conns[0];
@@ -3032,6 +3032,7 @@ static void sweep(const char *what, const server_cfg_t *cfg, const cert_t *ca, i
         }
         CHECK(!up, "%d of %d came up", up, n - 1);
         CHECK(n < 4000, "the sweep did not end");
+        CHECK(n > 100, "the sweep ended after %d allocations: the handshake was not reached", n - 1);
     }
 }
 
