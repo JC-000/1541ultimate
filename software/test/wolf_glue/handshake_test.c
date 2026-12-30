@@ -41,6 +41,7 @@ typedef struct {
     int server_client_order;   // the server takes the client's preference
     const char *server12;      // tls12_server with these options, not test_server
     int tamper;                // what is changed on the way, see below
+    int tamper_value;
 } hs_t;
 
 // What the path between the two does to a record
@@ -49,7 +50,10 @@ enum {
     TAMPER_VERSIONS,   // the ClientHello loses supported_versions: TLS 1.2 to a server
     TAMPER_SIGNATURE,  // the last byte of ServerKeyExchange, part of its signature
     TAMPER_RENEG_INFO, // the ServerHello loses renegotiation_info
-    TAMPER_SAYS_13     // the version field of the ServerHello says 0x0304
+    TAMPER_SAYS_13,    // the version field of the ServerHello says 0x0304
+    TAMPER_MARK,       // the server random ends in "DOWNGRD" and tamper_value
+    TAMPER_SIGALGS     // the ClientHello offers tamper_value only, to make a
+                       // server sign with what the client did not offer
 };
 
 typedef struct {
@@ -67,6 +71,7 @@ typedef struct {
     int ems_before, ems;           // wolf_ecc_ems() before the handshake and after
     int hash_algo, sig_algo;       // of the server's signature
     int tampered;                  // a record was changed
+    int ske_sigalg;                // of ServerKeyExchange, when records are taken apart
     int alerts_sent, hs_sent;      // records of these types after the handshake
     int nonces, nonces_counted_on; // explicit nonces of the records sent, and how
                                    // many are the one before plus one
@@ -110,7 +115,18 @@ static int be16(const unsigned char *p)
     return p[0] << 8 | p[1];
 }
 
-static int tamper, tampered;
+static int tamper, tampered, tamper_value, ske_sigalg;
+
+// The extension of this type in [p, end), its type and length first, or NULL
+static const unsigned char *find_extension(const unsigned char *p, const unsigned char *end, int type)
+{
+    for (; p + 4 <= end; p += 4 + be16(p + 2)) {
+        if (be16(p) == type) {
+            return p;
+        }
+    }
+    return NULL;
+}
 
 // The extension of this type in [p, end) gets a type that nobody knows
 static int rename_extension(unsigned char *p, const unsigned char *end, int type)
@@ -134,6 +150,15 @@ static void alter_server_record(unsigned char *r, int length)
     if (tamper == TAMPER_SIGNATURE && r[5] == 12) {
         r[length - 1] ^= 1;
         tampered = 1;
+    } else if (r[5] == 12 && tamper == TAMPER_SIGALGS) {
+        // curve type, group, the point with its length, the algorithm
+        const unsigned char *p = r + 5 + 4 + 3;
+        ske_sigalg = be16(p + 1 + p[0]);
+    } else if (r[5] == 2 && tamper == TAMPER_MARK) {
+        unsigned char *mark = r + 5 + 4 + 2 + 32 - 8;
+        memcpy(mark, "DOWNGRD", 7);
+        mark[7] = (unsigned char)tamper_value;
+        tampered = 1;
     } else if (r[5] == 2 && tamper == TAMPER_SAYS_13) {
         r[10] = 4;
         tampered = 1;
@@ -152,7 +177,7 @@ static int receive(WOLFSSL *ssl, char *buffer, int size, void *ctx)
     int fd = *(int *)ctx;
     (void)ssl;
 
-    if (tamper != TAMPER_SIGNATURE && tamper != TAMPER_RENEG_INFO && tamper != TAMPER_SAYS_13) {
+    if (tamper == TAMPER_NONE || tamper == TAMPER_VERSIONS) {
         ssize_t n = recv(fd, buffer, (size_t)size, 0);
         length = at = 0;
         return n > 0 ? (int)n : WOLFSSL_CBIO_ERR_CONN_CLOSE;
@@ -224,13 +249,23 @@ static int transmit(WOLFSSL *ssl, char *buffer, int size, void *ctx)
     static unsigned char altered[8192];
     (void)ssl;
     // The first record is the ClientHello
-    if (tamper == TAMPER_VERSIONS && !hello_length && size > 100 && size <= (int)sizeof(altered)) {
+    if ((tamper == TAMPER_VERSIONS || tamper == TAMPER_SIGALGS) && !hello_length && size > 100 &&
+        size <= (int)sizeof(altered)) {
         memcpy(altered, buffer, (size_t)size);
         unsigned char *p = altered + 5 + 4 + 2 + 32;
         p += 1 + p[0];    // session id
         p += 2 + be16(p); // cipher suites
         p += 1 + p[0];    // compression
-        tampered = rename_extension(p + 2, p + 2 + be16(p), 43);
+        if (tamper == TAMPER_VERSIONS) {
+            tampered = rename_extension(p + 2, p + 2 + be16(p), 43);
+        } else {
+            unsigned char *list = (unsigned char *)find_extension(p + 2, p + 2 + be16(p), 13);
+            for (int i = 6; list && i < 4 + be16(list + 2); i += 2) {
+                list[i] = (unsigned char)(tamper_value >> 8);
+                list[i + 1] = (unsigned char)tamper_value;
+                tampered = 1;
+            }
+        }
         buffer = (char *)altered;
     }
     ssize_t n = send(*(int *)ctx, buffer, (size_t)size, 0);
@@ -395,7 +430,9 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     hello_length = 0;
     memset(&out, 0, sizeof(out));
     tamper = h->tamper;
+    tamper_value = h->tamper_value;
     tampered = 0;
+    ske_sigalg = 0;
     test_time_offset = h->clock_ahead;
     test_time_unset = h->clock_unset;
     operation = 0;
@@ -453,6 +490,7 @@ static result_t connection(WOLFSSL_CTX *ctx, const hs_t *h)
     result.hs = *wolf_ecc_stats();
     read_hellos(&result);
     result.tampered = tampered;
+    result.ske_sigalg = ske_sigalg;
     result.alerts_sent = out.alerts;
     result.hs_sent = out.handshakes;
     result.nonces = out.nonces;
@@ -587,6 +625,120 @@ static void good_handshakes(void)
 #endif
 }
 
+// What the first ClientHello of the client offers, byte for byte: nothing may be
+// added, dropped or moved, in particular no SHA-1 or MD5, no session ticket, no
+// pre-shared key and no early data. 'hello' is the record as it was sent
+static const unsigned char offered_suites[] = {
+    0x13, 0x03, 0x13, 0x01, 0x13, 0x02, // TLS 1.3: ChaCha20, AES-128, AES-256
+#ifndef WOLF_GLUE_NO_TLS12
+    // ECDHE: ChaCha20, AES-128, AES-256, each for ECDSA and then for RSA
+    0xcc, 0xa9,
+  #ifndef NO_RSA
+    0xcc, 0xa8,
+  #endif
+    0xc0, 0x2b,
+  #ifndef NO_RSA
+    0xc0, 0x2f,
+  #endif
+    0xc0, 0x2c,
+  #ifndef NO_RSA
+    0xc0, 0x30,
+  #endif
+#endif
+};
+
+static const unsigned char offered_sigalgs[] = {
+#ifdef WOLF_GLUE_MLDSA
+  #ifndef NO_RSA
+    0x00, 0x1e,
+  #else
+    0x00, 0x0c,
+  #endif
+#else
+  #ifndef NO_RSA
+    0x00, 0x18,
+  #else
+    0x00, 0x06,
+  #endif
+#endif
+    0x06, 0x03, 0x05, 0x03, 0x04, 0x03, // ECDSA with SHA-512, -384, -256
+#ifdef WOLF_GLUE_MLDSA
+    0x09, 0x04, 0x09, 0x05, 0x09, 0x06, // ML-DSA-44, -65, -87
+#endif
+#ifndef NO_RSA
+    0x08, 0x06, 0x08, 0x0b, 0x08, 0x05, 0x08, 0x0a, 0x08, 0x04, 0x08, 0x09, // RSA-PSS
+    0x06, 0x01, 0x05, 0x01, 0x04, 0x01, // RSA PKCS #1
+#endif
+};
+
+static const unsigned char offered_groups[] = {
+#ifndef WOLF_GLUE_NO_PQ
+    0x00, 0x08, 0x11, 0xec,
+#else
+    0x00, 0x06,
+#endif
+    0x00, 0x1d, 0x00, 0x17, 0x00, 0x18, // X25519, P-256, P-384
+};
+
+static void client_hello_policy(void)
+{
+#ifndef WOLF_GLUE_NO_TLS12
+    static const unsigned char versions[] = { 0x04, 0x03, 0x04, 0x03, 0x03 };
+#else
+    static const unsigned char versions[] = { 0x02, 0x03, 0x04 };
+#endif
+    static const unsigned char formats[] = { 0x01, 0x00 };
+#ifndef WOLF_GLUE_NO_TLS12
+    static const unsigned char empty_reneg[] = { 0x00 };
+#endif
+    static const unsigned char name[] = { 0, 12, 0, 0, 9, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't' };
+    // Every extension there may be. 'value' NULL: its content is checked elsewhere
+    static const struct { int type, size; const unsigned char *value; } extensions[] = {
+        { 0, sizeof(name), name },
+        { 10, sizeof(offered_groups), offered_groups },
+        { 11, sizeof(formats), formats },
+        { 13, sizeof(offered_sigalgs), offered_sigalgs },
+        { 43, sizeof(versions), versions },
+        { 51, 0, NULL }, // key shares: key_shares()
+#ifndef WOLF_GLUE_NO_TLS12
+        { 23, 0, formats },        // extended master secret
+        { 0xff01, 1, empty_reneg }, // renegotiation_info, of a first handshake
+#endif
+    };
+    const int expected = (int)(sizeof(extensions) / sizeof(extensions[0]));
+    int seen[sizeof(extensions) / sizeof(extensions[0])] = { 0 };
+    const unsigned char *end = hello + 5 + be16(hello + 3);
+    const unsigned char *p = hello + 5 + 4;
+
+    CHECK(hello[0] == 22 && hello[5] == 1 && end <= hello + hello_length, "no ClientHello");
+    CHECK(be16(p) == 0x0303, "legacy version %04x", be16(p));
+    p += 2 + 32;
+    CHECK(p[0] == 0, "session id of %d bytes", p[0]);
+    p += 1 + p[0];
+    CHECK(be16(p) == sizeof(offered_suites) && !memcmp(p + 2, offered_suites, sizeof(offered_suites)),
+          "cipher suites of the ClientHello (%d bytes)", be16(p));
+    p += 2 + be16(p);
+    CHECK(p[0] == 1 && p[1] == 0, "compression methods");
+    p += 1 + p[0];
+    CHECK(p + 2 + be16(p) == end, "length of the extensions");
+    for (p += 2; p + 4 <= end; p += 4 + be16(p + 2)) {
+        int i = 0;
+        while (i < expected && extensions[i].type != be16(p)) {
+            i++;
+        }
+        CHECK(i < expected, "extension %d is offered", be16(p));
+        if (i < expected) {
+            seen[i]++;
+            CHECK(!extensions[i].value || (be16(p + 2) == extensions[i].size &&
+                                           !memcmp(p + 4, extensions[i].value, (size_t)extensions[i].size)),
+                  "extension %d is not as designed", be16(p));
+        }
+    }
+    for (int i = 0; i < expected; i++) {
+        CHECK(seen[i] == 1, "extension %d is offered %d times", extensions[i].type, seen[i]);
+    }
+}
+
 // What wolf_ecc_ctx_configure() gives when the application chooses nothing
 static void defaults(void)
 {
@@ -597,31 +749,7 @@ static void defaults(void)
 #ifndef WOLF_GLUE_NO_PQ
     CHECK(strstr(r.group, "MLKEM768") != NULL, "group %s", r.group);
 #endif
-    // The server chooses the suite. What the client can do is list ChaCha20 first:
-    // record header 5, handshake header 4, version 2, random 32, session id, length 2
-    int at = 5 + 4 + 2 + 32;
-    at += 1 + hello[at] + 2;
-    static const unsigned char order[] = {
-        0x13, 0x03, 0x13, 0x01, 0x13, 0x02, // TLS 1.3: ChaCha20, AES-128, AES-256
-#ifndef WOLF_GLUE_NO_TLS12
-        // ECDHE: ChaCha20, AES-128, AES-256, each for ECDSA and then for RSA
-        0xcc, 0xa9,
-  #ifndef NO_RSA
-        0xcc, 0xa8,
-  #endif
-        0xc0, 0x2b,
-  #ifndef NO_RSA
-        0xc0, 0x2f,
-  #endif
-        0xc0, 0x2c,
-  #ifndef NO_RSA
-        0xc0, 0x30,
-  #endif
-#endif
-    };
-    CHECK(at + (int)sizeof(order) <= hello_length && !memcmp(hello + at, order, sizeof(order)),
-          "cipher suite order in the ClientHello");
-    CHECK(be16(hello + at - 2) == sizeof(order), "%d bytes of cipher suites", be16(hello + at - 2));
+    client_hello_policy();
     // The other groups are offered too
     static const struct { const char *server; int ops; } others[] = { { "x25519", 5 }, { "p256", 5 }, { "p384", 5 } };
     for (int i = 0; i < 3; i++) {
@@ -1555,6 +1683,43 @@ static void tls12_bad_signatures(void)
     }
 }
 
+// ServerKeyExchange signed with what the client did not offer: SHA-1 and
+// SHA-224. The server is made to by changing the offer on the way; the client
+// refuses the message itself, before it would verify or answer anything
+static void tls12_unoffered_signatures(void)
+{
+    static const struct { const char *name, *chain_name; int sigalg; } cases[] = {
+        { "SKE signed with SHA-1, ECDSA", "p256", 0x0203 },
+        { "SKE signed with SHA-224, ECDSA", "p256", 0x0303 },
+#ifndef NO_RSA
+        { "SKE signed with SHA-1, RSA", "rsa", 0x0201 },
+        { "SKE signed with SHA-224, RSA", "rsa", 0x0301 },
+#endif
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char root[20], chain[20], leaf[20];
+        int ecdsa = !strcmp(cases[i].chain_name, "p256");
+        snprintf(root, sizeof(root), "%s-root", cases[i].chain_name);
+        snprintf(chain, sizeof(chain), "%s-chain", cases[i].chain_name);
+        snprintf(leaf, sizeof(leaf), "%s-leaf", cases[i].chain_name);
+        // Security level 0: OpenSSL signs with SHA-1 at no other
+        hs_t h = { .name = cases[i].name, .root = root, .chain = chain, .key = leaf,
+                   .server12 = ecdsa ? "groups=X25519 cipher=ECDHE-ECDSA-AES128-GCM-SHA256@SECLEVEL=0"
+                                     : "groups=X25519 cipher=ECDHE-RSA-AES128-GCM-SHA256@SECLEVEL=0",
+                   .tamper = TAMPER_SIGALGS, .tamper_value = cases[i].sigalg };
+        result_t r = handshake(&h);
+        printf("  %-34s refused: error %d, signed with %04x, verify %u\n", h.name, r.error, r.ske_sigalg,
+               r.hs.verify[0]);
+        CHECK(r.tampered && r.ske_sigalg == cases[i].sigalg, "%s: the server signed with %04x", h.name,
+              r.ske_sigalg);
+        CHECK(!r.ok && r.error == MATCH_SUITE_ERROR, "%s: ok %d, error %d", h.name, r.ok, r.error);
+        // The two certificates of the chain, and not ServerKeyExchange
+        CHECK(r.hs.verify[0] == (ecdsa ? 2u : 0u) && r.hs.x25519_shared == 0, "%s: %u verifications", h.name,
+              r.hs.verify[0]);
+    }
+}
+
 // The extended master secret is offered and not required, and the application can
 // ask whether the connection has it
 static void tls12_ems(void)
@@ -1661,6 +1826,22 @@ static void tls12_downgrade(void)
     r = handshake(&h);
     printf("  %-34s refused: error %d, %u device operations\n", h.name, r.error, done_by_device(&r.hs));
     CHECK(r.tampered && !r.ok && r.error == VERSION_ERROR, "%s: ok %d, error %d", h.name, r.ok, r.error);
+
+    // The mark itself, put into a 1.2 ServerHello: "DOWNGRD" and 1 for TLS 1.2,
+    // 0 for 1.1 and below. Another last byte is no mark, and what fails then is
+    // the signature over the changed random
+    static const struct { const char *name; int last, error; } marks[] = {
+        { "random ends in DOWNGRD 01", 1, VERSION_ERROR },
+        { "random ends in DOWNGRD 00", 0, VERSION_ERROR },
+        { "random ends in DOWNGRD 02", 2, VERIFY_SIGN_ERROR },
+    };
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+        hs_t m = { .name = marks[i].name, .root = "p256-root", .chain = "p256-chain", .key = "p256-leaf",
+                   .server12 = "groups=X25519", .tamper = TAMPER_MARK, .tamper_value = marks[i].last };
+        r = handshake(&m);
+        printf("  %-34s refused: error %d\n", m.name, r.error);
+        CHECK(r.tampered && !r.ok && r.error == marks[i].error, "%s: ok %d, error %d", m.name, r.ok, r.error);
+    }
 
     // The same change with a server that has no 1.3: no mark, and the refusal
     // is another one (the two sides saw different ClientHellos)
@@ -1996,6 +2177,7 @@ int main(int argc, char **argv)
     tls12_groups();
     tls12_signatures();
     tls12_bad_signatures();
+    tls12_unoffered_signatures();
     tls12_ems();
     tls12_refused();
     tls12_renegotiation();
