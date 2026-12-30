@@ -18,13 +18,20 @@ typedef struct cert cert_t;
 cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const char *san, int is_ca, long from_s,
                   long to_s, const char *md);
 void cert_next_serial(long serial); // the next cert_make() takes this serial number, 0 included
+// The next cert_make() takes these in place of its own. NULL: as usual; "": the extension is left out
+typedef struct {
+    const char *constraints, *key_usage, *ext_key_usage; // OpenSSL's syntax
+    int unknown_critical;                                // adds a critical extension nobody knows
+    int v1;                                              // an X.509 v1 certificate, without extensions
+} cert_shape_t;
+void cert_next_shape(const cert_shape_t *shape);
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 
 typedef struct {
     int version_min, version_max; // 0x0303, 0x0304
     const cert_t *leaf, *inter;   // inter may be NULL
-    const cert_t *more[2];        // sent after inter, in this order; each may be NULL
+    const cert_t *more[8];        // sent after inter, in this order; each may be NULL
     const char *ciphers12;        // OpenSSL names; NULL: the default
     const char *suites13;
     const char *groups;           // NULL: the default
@@ -52,5 +59,14 @@ int server_signature(const server_t *s, int *hash, int *pss);
 int server_renegotiate(server_t *s);
 int server_client_hellos(const server_t *s);   // how many the server has received
 int server_got_no_renegotiation(const server_t *s);
+
+// The two below change what the server signed, which a server cannot be told to do with SHA-1. flight is what it sent in
+// answer to the ClientHello (hello: that record), *len its length, room for max. hash: "SHA1" or "SHA256". 0: not found
+// TLS 1.2: signs the ServerKeyExchange again, with the leaf's key
+int server_resign_key_exchange(const cert_t *leaf, const char *hash, const uint8_t *hello, uint8_t *flight, int *len,
+                               int max);
+// TLS 1.3 with TLS_AES_128_GCM_SHA256: signs CertificateVerify again and renews the Finished that follows it
+int server_resign_certificate_verify(const server_t *s, const cert_t *leaf, const char *hash, const uint8_t *hello,
+                                     int hello_len, uint8_t *flight, int *len, int max);
 
 #endif
