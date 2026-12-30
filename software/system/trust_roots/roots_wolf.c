@@ -62,6 +62,23 @@ const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_le
     return p;
 }
 
+int roots_wolf_anchored(const root_table_t *table, const uint8_t *der, size_t len)
+{
+    size_t name_len = 0;
+    const uint8_t *name = roots_wolf_issuer(der, len, &name_len);
+    unsigned first = 0, n = name ? root_table_find_subject(table, name, name_len, &first) : 0;
+
+    for (unsigned k = first; k < first + n; k++) {
+        size_t root_len;
+        const uint8_t *root = root_table_der(table, k, &root_len);
+        int faults = wolf_ecc_cert_faults(root, (unsigned)root_len, NULL);
+        if ((faults >= 0) && !(faults & (WOLF_ECC_CERT_EXPIRED | WOLF_ECC_CERT_FUTURE))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     roots_wolf_t *r = (roots_wolf_t *)arg;

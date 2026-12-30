@@ -25,6 +25,10 @@ typedef struct {
 // The choose() of wolf_ecc_anchors_t; arg is a roots_wolf_t. 0, or MEMORY_E
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count);
 
+// Whether the issuer of a certificate is a root of the table that is within its dates, by name: the way up from the
+// server's certificate ends there
+int roots_wolf_anchored(const root_table_t *table, const uint8_t *der, size_t len);
+
 // The issuer Name of a DER certificate, its SEQUENCE header included, as root_table_find_subject() wants it; NULL
 // when the bytes are no certificate. Reads nothing outside der[0..len)
 const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_len);

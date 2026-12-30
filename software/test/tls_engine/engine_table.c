@@ -1105,6 +1105,23 @@ static void rows_bundle(void)
                &cfg, 0);
     }
 
+    // The way up ends at a root of the table: what the server sends beyond it, an expired cross certificate of that
+    // root, says nothing about the dates of the chain
+    cert_t *anchor = cert_make("anchor r", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *elder = cert_make("elder x", KEY_P384, NULL, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    cert_t *crossed = cert_make("anchor r", KEY_P256, elder, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    roots(anchor, NULL, NULL);
+    cfg = server_of(V13, cert_make("wrong name under r", KEY_P256, anchor, "other.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = crossed;
+    cfg.more[0] = elder;
+    bundle("an expired cross certificate beyond the root of the table, wrong name", &cfg, VERIFY_NAME);
+    cert_t *stale_inter = cert_make("stale inter", KEY_P384, anchor, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cfg = server_of(V13, cert_make("wrong name under stale", KEY_P256, stale_inter, "other.test", 0, -DAY, 2 * DAY,
+                                   "SHA384"));
+    cfg.inter = stale_inter;
+    cfg.more[0] = crossed;
+    bundle("an expired intermediate below the root of the table, wrong name", &cfg, VERIFY_NAME | VERIFY_EXPIRED);
+
     // CUSTOM's CA is nothing to BUNDLE
     roots(root256, NULL, NULL);
     set_ca(other_root, 7);

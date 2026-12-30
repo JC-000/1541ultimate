@@ -148,12 +148,16 @@ static uint32_t verify_bits_of(int faults)
 }
 
 // Follows the issuer names from the server's certificate towards the anchor, through what the server sent: the dates
-// of the issuers on the way count, as in tls_engine.c, and anchor_named says whether the way ends at the anchor
+// of the issuers on the way count, as in tls_engine.c, and anchor_named says whether the way ends at the anchor. The
+// anchor is the uploaded CA or, with BUNDLE, a root of the table: what the server sent beyond it is not on the way
 static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     int at = 0;
     for (int step = 0; step < count; step++) {
         const WOLFSSL_BUFFER_INFO *c = &certs[at];
+        if ((s->trust == TLS_TRUST_BUNDLE) && roots_wolf_anchored(s->roots.table, c->buffer, c->length)) {
+            return;
+        }
         if (wolf_ecc_names_issuer(c->buffer, c->length, s->anchor, s->anchor_len)) {
             s->anchor_named = 1;
             // With the anchor left out for its dates the library has not tried this signature, and a namesake's is
