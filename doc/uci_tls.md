@@ -181,6 +181,11 @@ upload after power-on tests the engine that computes the curves, which takes abo
 cannot cut short. The same test runs again, once per command, at the next such command after an engine fault. The
 ABORT takes effect right after the test.
 <!-- end: one-time cost -->
+<!-- begin: abort on this processor (bench builds) -->
+A second one with such a back end: checking the server's certificates cannot be cut short either. An ABORT or a C64
+reset during it takes effect when it ends, at most about 5 s later (longer while the menu keeps the processor busy).
+Until then the next network command that needs the worker stays busy.
+<!-- end: abort on this processor -->
 An ABORT that arrives after the session was made does not close or free it. Every network target command except `$25` and `$23 $FF` (exactly 3 bytes)
 marks all open entries as claimed, so only the entry the most recent `$21`/`$24` created can be unclaimed, and only
 until the next command.
@@ -276,28 +281,57 @@ client matches on those.
 
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
+<!-- begin: the back end on this processor (bench builds) -->
 Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`, back end
 `software/io/wifi/tls_local.cc`; only a C64 Ultimate built with `TLS_SOFT=mbedtls` has it), where it differs from the
-module's:
+module's. Times are estimates: none has been measured on a device.
+
+What a server's certificates may cost is limited (`software/system/tls_verify_guard.h`):
+
+- The server's list may hold at most 6 certificates and 12 KiB of them. A longer list is
+  `93,CERTIFICATE NOT TRUSTED: 0x00000100`, refused before any signature is looked at.
+- One handshake verifies at most 16 signatures, and at most 5 s of them by estimate (an RSA-4096 signature counts
+  0.85 s, so at most 5 of those). A signature past the limit counts as bad.
+- No secp521r1 signature is verified. A secp521r1 certificate that the chain does not need is read and ignored. A
+  chain that needs one is `93,CERTIFICATE NOT TRUSTED: 0x00000008` (`95` if a certificate on the way is also out of
+  date). ecdsa_secp521r1_sha512 is not offered, so a server whose own key is secp521r1 answers with an alert
+  (`14,TLS ALERT RECEIVED: 40`). `$22` refuses a secp521r1 CA (`97,CUSTOM CA REJECTED: CURVE`). The list offered is
+  0403 0503 0806 0805 0804 0601 0501 0401; a TLS 1.2 server that signs with ECDSA and SHA-512 only does not connect.
+- An RSA signature is not verified when the public exponent is above 65537 (`93`).
+
+Times and codes:
+
+- Verifying the server's chain happens in one call of the library, which cannot be cut short. An ABORT or a C64 reset
+  takes effect when it returns. A handshake whose call ends past the 15 s limit answers 15 if the call succeeded, even
+  though the server then has seen a complete handshake followed by a close; if the call ended in a refusal, the
+  refusal's own code is answered.
+- `$21` and `$24` can therefore take a few seconds longer than the [Timing](#timing) table says: wait 60 s before
+  treating the interface as wedged.
+- The first `$21`, `$24` or `$22` after power-on also tests the engine that computes the curves (about 190 ms).
+- The library computes at the priority of the menu, so the menu goes on, more slowly, during a handshake; the UCI
+  Server task and the network services come first.
+- `87,NO ENTROPY SOURCE`: the TRNG gives nothing, or its words failed a health test (`software/system/trng_mbedtls.c`:
+  one word over and over, a few values in turn, a counter). A failed health test lasts until the next start.
+- `17,TLS MODULE NOT RESPONDING`: also when there is no memory for the seed of a handshake, or the library or the
+  engine's test failed.
+- `90,TLS NOT AVAILABLE`: also on an FPGA without the field engine.
+
+Other differences:
 
 - BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
   A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
   server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
-- secp521r1 is for signatures only, in software. Its signature algorithm (ecdsa_secp521r1_sha512) is offered, so TLS
-  1.3 accepts a server with a P-521 key; a TLS 1.2 server with one is refused, because TLS 1.2 ties the certificate's
-  curve to the groups offered.
 - The library's generator is reseeded once before each handshake, and every random draw first reads the TRNG, so a
   TRNG that stops is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A
   connection that is already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG
   that stops after that is not noticed by it.
 - `$23 $FF` bytes 6-8 are 0: there is no module application behind this back end. Bytes 12..13 are the longest single
-  call of the engine since boot, ms.
-- One engine call verifies a whole certificate chain and cannot be cut short. An abort or a C64 reset takes effect
-  when it returns, and a handshake whose call ends past the 15 s limit answers 15.
+  call of the engine since boot, ms, the start-up's test and the reseed included.
 - A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
   4.1.1.
 - In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and
   a critical name constraint is refused even when it permits the name (Mbed TLS).
+<!-- end: the back end on this processor -->
 
 | Flag | Meaning |
 |---|---|
