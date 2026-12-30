@@ -2597,6 +2597,12 @@ static void rows_server_names(void)
     named("192.168.1.2", "IP:192.168.1.2", env_takes_odd_names() ? 0 : VERIFY_NAME);
     named("192.168.1.3", "IP:192.168.1.2", VERIFY_NAME);
     named("with space.test", "DNS:x.test", VERIFY_NAME);
+    // An underscore is no letter of a host name; names in home networks have one all the same
+    named("my_host.lan", "DNS:my_host.lan", env_takes_underscore() ? 0 : VERIFY_NAME);
+    // wolfSSL matches no wildcard for a name with an internationalised label anywhere in it (review A-2, M3)
+    named("www.xn--bcher-kva.leaf.test", "DNS:www.xn--bcher-kva.leaf.test", 0);
+    named("xn--bcher-kva.leaf.test", "DNS:*.leaf.test", env_takes_idn_wildcard() ? 0 : VERIFY_NAME);
+    named("www.xn--bcher-kva.leaf.test", "DNS:*.xn--bcher-kva.leaf.test", env_takes_idn_wildcard() ? 0 : VERIFY_NAME);
 }
 
 // A good chain (leaf, inter, root) with one more certificate that the way from the leaf to the root does not need.

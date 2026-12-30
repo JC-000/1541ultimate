@@ -286,3 +286,13 @@ int env_fuzz_certificate(const uint8_t *der, int len)
     (void)len;
     return 0;
 }
+
+int env_takes_underscore(void)
+{
+    return 0;
+}
+
+int env_takes_idn_wildcard(void)
+{
+    return 1;
+}

@@ -84,6 +84,11 @@ int env_fail_allocation(int n);
 // themselves. 0: they stayed inside it
 int env_fuzz_certificate(const uint8_t *der, int len);
 
+// Whether a '_' in a name is matched
+int env_takes_underscore(void);
+// Whether a wildcard covers names when the name asked has a label in punycode ("xn--")
+int env_takes_idn_wildcard(void);
+
 #ifdef __cplusplus
 }
 #endif
