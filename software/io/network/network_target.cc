@@ -26,8 +26,10 @@
 #endif
 
 // TLS in software computes its handshakes on the worker, and asks for more (tls_soft.mk)
-#ifndef NET_WORKER_STACK_BYTES
-#define NET_WORKER_STACK_BYTES (configMINIMAL_STACK_SIZE * sizeof(StackType_t))
+#ifdef NET_WORKER_STACK_BYTES
+#define NET_WORKER_STACK (NET_WORKER_STACK_BYTES / sizeof(StackType_t))
+#else
+#define NET_WORKER_STACK configMINIMAL_STACK_SIZE
 #endif
 
 NetworkTarget net(3);
@@ -205,7 +207,7 @@ bool NetworkTarget :: start_worker(void)
         if (!queue) {
             return false;
         }
-        if (xTaskCreate(NetworkTarget :: worker_task, "UCI Network", NET_WORKER_STACK_BYTES / sizeof(StackType_t), this,
+        if (xTaskCreate(NetworkTarget :: worker_task, "UCI Network", NET_WORKER_STACK, this,
                         PRIO_NETSERVICE, &worker) != pdPASS) {
             vQueueDelete(queue);
             queue = NULL;
