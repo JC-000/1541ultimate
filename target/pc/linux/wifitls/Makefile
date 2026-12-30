@@ -88,6 +88,11 @@ $(OUTPUT)/net/tls_backend_offload.o: $(PATH_SW)/io/wifi/tls_backend_offload.cc $
 # They see NetworkTarget's members, so a change of the class rebuilds them too.
 $(OUTPUT)/net/net_tls_test.o $(OUTPUT)/net/net_backend_test.o: $(NET_DIR)/network_target.h
 
+# It also stands in for the start-up of TLS in software (system/tls_startup.h)
+$(OUTPUT)/net/net_backend_test.o: $(TEST)/net_backend_test.cc $(NET_DIR)/tls_soft_gate.h $(PATH_SW)/system/tls_startup.h
+	@mkdir -p $(OUTPUT)/net
+	$(CXX) $(NET_OPTIONS) -DTLS_SOFT_MBEDTLS=1 -I$(PATH_SW)/system -c -o $@ $<
+
 $(RESULT)/netbackend: $(BE_OBJS)
 	@mkdir -p $(RESULT)
 	$(CXX) -o $@ $(BE_OBJS)

@@ -3,8 +3,9 @@
  *
  * Start-up of TLS in software on the RiscV CPU: locks, presence of the TRNG and of
  * the field engine, the library's initialisation and the engine's known answer
- * test. It runs once per library, at the first TLS open, and again at the next open
- * after a failure.
+ * test. It runs once per library, at the first TLS open, and again at
+ * the next one after a failure. A back end calls it through
+ * io/network/tls_soft_gate.h, which turns a refusal into the command's status.
  *
  * Every function here is called on the "UCI Network" worker task and on no other:
  * never on the UCI Server task, never at boot. The first call takes the time of the
@@ -31,7 +32,7 @@ typedef enum {
     TLS_SOFT_OK = 0,
     TLS_SOFT_NO_ENTROPY,    // at the open: 87,NO ENTROPY SOURCE
     TLS_SOFT_NOT_AVAILABLE, // at the open: 90,TLS NOT AVAILABLE (no engine, library not built)
-    TLS_SOFT_FAILED,        // at the open: 86,INTERNAL ERROR (locks, library or engine test failed)
+    TLS_SOFT_FAILED,        // 17,TLS MODULE NOT RESPONDING, as the module (locks, library or engine test failed)
     TLS_SOFT_ENTROPY_LOST,  // after the open: 13,TLS HANDSHAKE FAILED: NO ENTROPY
 } tls_soft_result_t;
 

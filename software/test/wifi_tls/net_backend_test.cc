@@ -7,6 +7,7 @@
 #include "net_world.h"
 #include "fake_backends.h"
 #include "network_config.h"
+#include "tls_soft_gate.h"
 #define class struct // execute() and close_sockets_after_reset() are private
 #include "network_target.h"
 #undef class
@@ -38,6 +39,7 @@ struct Fake {
     uint32_t generation;
     bool stats_busy;
     int last_slot; // of the last OPEN
+    bool soft;     // as a back end on this processor: the start-up is asked first
     int sum(void) const
     {
         int n = 0;
@@ -48,6 +50,16 @@ struct Fake {
     }
 };
 static Fake fake[2];
+
+// The start-up of TLS in software, as these fakes see it
+static tls_soft_result_t startup_result;
+static int startup_calls;
+tls_soft_result_t tls_soft_prepare(tls_soft_lib_t lib)
+{
+    (void)lib;
+    startup_calls++;
+    return startup_result;
+}
 int fake_default_id = TLS_BACKEND_ID_MODULE;
 
 template <int N> static bool f_available(void) { return fake[N].available; }
@@ -59,6 +71,12 @@ static int f_open(const wifi_tls_open_t *open, uint32_t ms, const wifi_tls_cance
 {
     fake[N].count[OP_OPEN]++;
     fake[N].last_slot = open->slot;
+    if (fake[N].soft) {
+        int refused = tls_soft_open_gate(TLS_SOFT_LIB_MBEDTLS, err, reason);
+        if (refused) {
+            return refused;
+        }
+    }
     return wifi_tls_open(open, ms, c, err, reason);
 }
 
@@ -105,6 +123,12 @@ static int f_set_ca(const uint8_t *der, uint16_t len, uint16_t tag, int *err, ui
                     const wifi_tls_cancel_t *c)
 {
     fake[N].count[OP_SET_CA]++;
+    if (fake[N].soft) {
+        int refused = tls_soft_ca_gate(TLS_SOFT_LIB_MBEDTLS, err, reject);
+        if (refused) {
+            return refused;
+        }
+    }
     return wifi_tls_set_ca(der, len, tag, err, reject, ms, c);
 }
 
@@ -370,6 +394,51 @@ static void test_state_of_the_old_one(void)
     close_cmd(h);
 }
 
+static int tcp_open(void)
+{
+    Res o = run({ 0x03, 0x07, 0x50, 0x00, 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm' });
+    return (o.status == "00,OK" && !o.data.empty()) ? o.data[0] : -1;
+}
+
+// M1: what a program sees when the start-up refuses, against the module's answers in the same cases
+static void test_startup_refusals(void)
+{
+    static const struct {
+        tls_soft_result_t result;
+        const char *name, *open, *ca;
+        bool tcp_kept;
+    } rows[] = {
+        { TLS_SOFT_NO_ENTROPY, "no entropy", "87,NO ENTROPY SOURCE", "17,TLS MODULE NOT RESPONDING", true },
+        { TLS_SOFT_NOT_AVAILABLE, "no engine", "90,TLS NOT AVAILABLE", "90,TLS NOT AVAILABLE", true },
+        { TLS_SOFT_FAILED, "failed", "17,TLS MODULE NOT RESPONDING", "17,TLS MODULE NOT RESPONDING", false },
+    };
+    printf("The start-up of a back end in software refuses\n");
+    for (const auto &row : rows) {
+        fresh();
+        want(FAKE_A_ID);
+        fake[0].soft = true;
+        startup_result = row.result;
+        Res r = open_tls();
+        check(r.status == row.open && r.data.empty(), "%s: $21 answers %s (got %s)", row.name, row.open,
+              r.status.c_str());
+        int t = tcp_open();
+        r = start_tls(t);
+        check(t >= 0 && r.status == row.open, "%s: $24 answers %s (got %s)", row.name, row.open, r.status.c_str());
+        // an empty WRITE: bytes on the plain socket would stay in the pretend server for the next TLS socket
+        check((run({ 0x03, 0x11, (uint8_t)t }).status == "00,OK") == row.tcp_kept, "%s: the TCP handle is %s", row.name,
+              row.tcp_kept ? "kept" : "gone");
+        if (row.tcp_kept) {
+            close_cmd(t);
+        }
+        r = upload_ca();
+        check(r.status == row.ca, "%s: $22 answers %s (got %s)", row.name, row.ca, r.status.c_str());
+        check(open_tls(1).status == "97,NO CUSTOM CA", "%s: and no CA is loaded", row.name);
+        startup_result = TLS_SOFT_OK;
+        r = open_tls();
+        check(handle(r) >= 0, "%s: the next open goes through (%s, %d)", row.name, r.status.c_str(), (int)r.data.size());
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -381,6 +450,7 @@ int main(void)
     test_routing(1);
     test_in_use();
     test_state_of_the_old_one();
+    test_startup_refusals();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
