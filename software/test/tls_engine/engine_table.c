@@ -1122,6 +1122,23 @@ static void rows_bundle(void)
     cfg.more[0] = crossed;
     bundle("an expired intermediate below the root of the table, wrong name", &cfg, VERIFY_NAME | VERIFY_EXPIRED);
 
+    // An expired root of the table is what is wrong only where it is the root of the chain's own path
+    cert_t *gone = cert_make("gone root", KEY_P384, NULL, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    cert_t *nobodys = cert_make("nobody's ca", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    roots(gone, anchor, NULL);
+    cfg = server_of(V13, cert_make("under nobody", KEY_P256, nobodys, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = cert_make("beside the path", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    bundle("an expired root that signed a certificate beside the path", &cfg, VERIFY_NOT_TRUSTED);
+    cert_t *mid = cert_make("mid inter", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_next_key_slot(11);
+    cert_t *mid_other = cert_make("mid inter", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, cert_make("not mid's", KEY_P256, mid_other, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = mid;
+    bundle("a path to an expired root with a signature that does not hold below it", &cfg, VERIFY_NOT_TRUSTED);
+    cfg = server_of(V13, cert_make("mid's", KEY_P256, mid, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = mid;
+    bundle("a path through an intermediate to an expired root", &cfg, VERIFY_EXPIRED);
+
     // CUSTOM's CA is nothing to BUNDLE
     roots(root256, NULL, NULL);
     set_ca(other_root, 7);

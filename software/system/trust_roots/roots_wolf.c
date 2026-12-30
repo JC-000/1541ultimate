@@ -62,21 +62,48 @@ const uint8_t *roots_wolf_issuer(const uint8_t *der, size_t len, size_t *name_le
     return p;
 }
 
-int roots_wolf_anchored(const root_table_t *table, const uint8_t *der, size_t len)
+// ROOTS_WOLF_* of one certificate of the table
+static int root_dates(const uint8_t *root, size_t len)
+{
+    int faults = wolf_ecc_cert_faults(root, (unsigned)len, NULL);
+    if (faults < 0) {
+        return 0; // not read: neither an anchor nor a reason
+    }
+    if (faults & WOLF_ECC_CERT_EXPIRED) {
+        return ROOTS_WOLF_EXPIRED;
+    }
+    return (faults & WOLF_ECC_CERT_FUTURE) ? ROOTS_WOLF_FUTURE : ROOTS_WOLF_IN_DATE;
+}
+
+// The dates of the roots with the issuer's name of der, of all of them or of those that signed it
+static int issuers_of(const root_table_t *table, const uint8_t *der, size_t len, int signers)
 {
     size_t name_len = 0;
     const uint8_t *name = roots_wolf_issuer(der, len, &name_len);
     unsigned first = 0, n = name ? root_table_find_subject(table, name, name_len, &first) : 0;
+    int found = 0;
 
     for (unsigned k = first; k < first + n; k++) {
         size_t root_len;
         const uint8_t *root = root_table_der(table, k, &root_len);
-        int faults = wolf_ecc_cert_faults(root, (unsigned)root_len, NULL);
-        if ((faults >= 0) && !(faults & (WOLF_ECC_CERT_EXPIRED | WOLF_ECC_CERT_FUTURE))) {
-            return 1;
+        int dates = root_dates(root, root_len);
+        if (signers && ((dates == ROOTS_WOLF_IN_DATE) ||
+                        !wolf_ecc_signed_by(der, (unsigned)len, root, (unsigned)root_len))) {
+            continue;
         }
+        found |= dates;
     }
-    return 0;
+    return found;
+}
+
+int roots_wolf_issuers(const root_table_t *table, const uint8_t *der, size_t len)
+{
+    return issuers_of(table, der, len, 0);
+}
+
+int roots_wolf_dated_signer(const root_table_t *table, const uint8_t *der, size_t len)
+{
+    return issuers_of(table, der, len, 1);
 }
 
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
@@ -96,12 +123,8 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
             if (ret == MEMORY_E) {
                 return ret;
             }
-            // A root out of its dates is not an anchor, and so cannot stand in the way of another path. Any other
-            // failure leaves the root out too: what needs it is refused
-            if (((ret == ASN_AFTER_DATE_E) || (ret == ASN_BEFORE_DATE_E)) &&
-                wolf_ecc_signed_by(certs[i].buffer, certs[i].length, der, (unsigned)len)) {
-                r->dates |= (ret == ASN_AFTER_DATE_E) ? ROOTS_WOLF_EXPIRED : ROOTS_WOLF_FUTURE;
-            }
+            // A root out of its dates is not an anchor (the library's load refuses it), and so cannot stand in the way
+            // of another path. Any other failure leaves the root out too: what needs it is refused
         }
     }
     return 0;

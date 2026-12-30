@@ -19,15 +19,19 @@ typedef struct {
     const root_table_t *table;
     // For the report on a refused chain
     uint8_t named; // a certificate names a root of the table as its issuer
-    uint8_t dates; // ROOTS_WOLF_*: of roots left out for their dates whose key signed one of the certificates
 } roots_wolf_t;
 
 // The choose() of wolf_ecc_anchors_t; arg is a roots_wolf_t. 0, or MEMORY_E
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count);
 
-// Whether the issuer of a certificate is a root of the table that is within its dates, by name: the way up from the
-// server's certificate ends there
-int roots_wolf_anchored(const root_table_t *table, const uint8_t *der, size_t len);
+// The roots of the table that carry the name of a certificate's issuer, by name alone: ROOTS_WOLF_* of those outside
+// their dates, and ROOTS_WOLF_IN_DATE when one is within them (the way up from the server's certificate ends there)
+#define ROOTS_WOLF_IN_DATE 4
+int roots_wolf_issuers(const root_table_t *table, const uint8_t *der, size_t len);
+
+// ROOTS_WOLF_EXPIRED and _FUTURE of the roots outside their dates whose key signed this certificate: for the report on
+// a refused chain, never a reason to accept one. Verifies signatures: not for use inside a handshake call
+int roots_wolf_dated_signer(const root_table_t *table, const uint8_t *der, size_t len);
 
 // The issuer Name of a DER certificate, its SEQUENCE header included, as root_table_find_subject() wants it; NULL
 // when the bytes are no certificate. Reads nothing outside der[0..len)

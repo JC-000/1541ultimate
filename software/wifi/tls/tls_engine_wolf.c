@@ -30,6 +30,7 @@
 #define TLS_OUT_BUF_SIZE 2048                  // ciphertext not yet collected by a step
 #define TLS_ALERT_ROOM   64                    // step room kept free of plaintext for an alert
 #define TLS_RECORD_ROOM  64                    // more than a record adds to its plaintext
+#define TLS_PATH_MAX     10                    // the server's certificate and the library's nine intermediates
 #define TLS_SH_MAX       2048                  // the server's first message, read for its version
 
 _Static_assert(TLS_OUT_BUF_SIZE > TLS_STEP_IN_MAX + TLS_RECORD_ROOM, "one step of plaintext must fit the output buffer");
@@ -64,6 +65,12 @@ typedef struct {
     uint8_t anchor_named;      // the way up from the server's certificate ends at the anchor's name
     uint8_t *top;              // with anchor_dates: a copy of the certificate that names it, its signature unchecked
     int top_len;
+    // BUNDLE: copies of the way from the server's certificate up to the first one that names a root outside its dates,
+    // their signatures unchecked
+    uint8_t *path[TLS_PATH_MAX];
+    int path_len[TLS_PATH_MAX];
+    int path_count;
+    uint8_t root_dates;        // ROOTS_WOLF_*: of such a root, once the signatures up to it have been found to hold
     uint8_t leaf_seen;
     // The server's first handshake message, until it has been read (sh_note)
     uint8_t *sh;
@@ -147,16 +154,59 @@ static uint32_t verify_bits_of(int faults)
     return bits;
 }
 
+// Copies the certificates of walked[] for tls_classify(). Without memory none: the chain is then only not trusted
+static void keep_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, const int *walked, int count)
+{
+    for (int i = 0; i < count; i++) {
+        const WOLFSSL_BUFFER_INFO *c = &certs[walked[i]];
+        s->path[i] = (uint8_t *)XMALLOC(c->length, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        if (!s->path[i]) {
+            return;
+        }
+        memcpy(s->path[i], c->buffer, c->length);
+        s->path_len[i] = (int)c->length;
+        s->path_count = i + 1;
+    }
+    if (s->path_count < count) {
+        s->path_count = 0;
+    }
+}
+
+// Whether a root outside its dates completes the way that was kept: every signature up to it holds. Checked after the
+// handshake call, not this deep in it (as for the CUSTOM CA)
+static int dated_root_of_path(const tls_session_t *s)
+{
+    int n = s->path_count;
+    for (int i = 0; i + 1 < n; i++) {
+        if (!wolf_ecc_signed_by(s->path[i], s->path_len[i], s->path[i + 1], s->path_len[i + 1])) {
+            return 0;
+        }
+    }
+    return n ? roots_wolf_dated_signer(s->roots.table, s->path[n - 1], s->path_len[n - 1]) : 0;
+}
+
 // Follows the issuer names from the server's certificate towards the anchor, through what the server sent: the dates
 // of the issuers on the way count, as in tls_engine.c, and anchor_named says whether the way ends at the anchor. The
 // anchor is the uploaded CA or, with BUNDLE, a root of the table: what the server sent beyond it is not on the way
 static void note_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     int at = 0;
+    int walked[TLS_PATH_MAX], kept = 0;
     for (int step = 0; step < count; step++) {
         const WOLFSSL_BUFFER_INFO *c = &certs[at];
-        if ((s->trust == TLS_TRUST_BUNDLE) && roots_wolf_anchored(s->roots.table, c->buffer, c->length)) {
-            return;
+        if (step < TLS_PATH_MAX) {
+            walked[step] = at;
+        }
+        if (s->trust == TLS_TRUST_BUNDLE) {
+            int roots = roots_wolf_issuers(s->roots.table, c->buffer, c->length);
+            // The dated root nearest to the server's certificate
+            if ((roots & (ROOTS_WOLF_EXPIRED | ROOTS_WOLF_FUTURE)) && !kept && (step < TLS_PATH_MAX)) {
+                keep_path(s, certs, walked, step + 1);
+                kept = 1;
+            }
+            if (roots & ROOTS_WOLF_IN_DATE) {
+                return;
+            }
         }
         if (wolf_ecc_names_issuer(c->buffer, c->length, s->anchor, s->anchor_len)) {
             s->anchor_named = 1;
@@ -247,11 +297,11 @@ static uint32_t verify_flags_of(const tls_session_t *s)
     if (s->trust == TLS_TRUST_BUNDLE) {
         if (!s->roots.named) {
             flags |= VERIFY_NOT_TRUSTED;
-        } else if (s->roots.dates && (flags & VERIFY_NOT_TRUSTED)) {
+        } else if (s->root_dates && (flags & VERIFY_NOT_TRUSTED)) {
             // No path was found, and a root that was left out for its dates had signed: that is what is wrong
             flags &= ~VERIFY_NOT_TRUSTED;
-            flags |= (s->roots.dates & ROOTS_WOLF_EXPIRED) ? VERIFY_EXPIRED : 0;
-            flags |= (s->roots.dates & ROOTS_WOLF_FUTURE) ? VERIFY_FUTURE : 0;
+            flags |= (s->root_dates & ROOTS_WOLF_EXPIRED) ? VERIFY_EXPIRED : 0;
+            flags |= (s->root_dates & ROOTS_WOLF_FUTURE) ? VERIFY_FUTURE : 0;
         }
     } else if (!s->anchor_named) {
         flags |= VERIFY_NOT_TRUSTED; // nothing the server sent even claims to come from the anchor
@@ -309,6 +359,9 @@ static void tls_free(tls_session_t *s)
     wolfSSL_CTX_free(s->ctx);
     XFREE(s->sh, NULL, DYNAMIC_TYPE_TMP_BUFFER);
     XFREE(s->top, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    for (int i = 0; i < TLS_PATH_MAX; i++) {
+        XFREE(s->path[i], NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
     wc_ForceZero(s, sizeof(*s));
     XFREE(s, NULL, DYNAMIC_TYPE_TMP_BUFFER);
 }
@@ -588,6 +641,7 @@ static void tls_classify(tls_session_t *s, int err, tls_step_result_t *r)
             !(s->top && wolf_ecc_signed_by(s->top, s->top_len, s->anchor, s->anchor_len))) {
             s->anchor_named = 0;
         }
+        s->root_dates = (uint8_t)dated_root_of_path(s);
         r->verify_flags = verify_flags_of(s);
     } else if (err == ASN_PARSE_E) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY; // a Certificate message refused before anything was verified
