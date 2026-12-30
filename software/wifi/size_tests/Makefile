@@ -19,7 +19,7 @@ DIR_raw_c3  := $(PATH_SW)/wifi/raw_c3/main
 DIR_u64ctrl := $(PATH_SW)/u64ctrl/main
 
 HOSTTEST := $(PATH_SW)/io/usb/tests
-CXXFLAGS := -std=c++14 -g -O0 -Wall -Wno-unused-parameter -D_FORTIFY_SOURCE=0 -I$(HOSTTEST) -Istub -I$(PATH_SW)/io/uart -I$(PATH_SW)/io/wifi -I$(PATH_SW)/wifi/common
+CXXFLAGS := -std=c++14 -g -O0 -Wall -Wno-unused-parameter -D_FORTIFY_SOURCE=0 -I$(HOSTTEST) -Istub -I$(PATH_SW)/io/uart -I$(PATH_SW)/io/wifi -I$(PATH_SW)/wifi/common -I$(PATH_SW)/wifi/tls
 
 # MUT_<name> := sed expressions on the cut-out function (MUTF_<name> = module code) or on the header (MUTH_<name>)
 MUTANTS := none no-check below-header setbaud-off-by-one setbaud-dropped connect-short send-length-unchecked send-head-unchecked time-dropped
