@@ -856,9 +856,6 @@ static void mark_path(const WOLFSSL_BUFFER_INFO *certs, int count, node_t *nodes
     }
 }
 
-// Cuts the certificate list that the library holds down to the path, in the
-// order sent. It is the library's own state, reached through its private header:
-// anything not as expected fails the handshake
 static int self_issued(const node_t *node)
 {
     return XMEMCMP(node->subject, node->issuer, KEYID_SIZE) == 0;
@@ -1117,6 +1114,9 @@ static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
     return count > WOLF_ECC_CHAIN_MAX_CERTS || bytes > WOLF_ECC_CHAIN_MAX_BYTES;
 }
 
+// Cuts the certificate list that the library holds down to the path, in the
+// order sent. It is the library's own state, reached through its private header:
+// anything not as expected fails the handshake
 static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const WOLFSSL_BUFFER_INFO *certs,
                           int count)
 {

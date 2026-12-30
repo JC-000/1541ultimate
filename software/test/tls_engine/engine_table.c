@@ -2668,6 +2668,17 @@ static void rows_unneeded(void)
     EXTRA("the server's certificate again", leaf);
     EXTRA("last year's server certificate",
           cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
+    // Issues of the needed intermediate that could not stand on the path: left out, not picked in its place
+    // (Mbed TLS takes the first of the name, and refuses)
+    if (env_takes_any_extra()) {
+        cert_next_eku("codeSigning");
+        EXTRA("the needed intermediate issued for code signing",
+              cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+        EXTRA("the needed intermediate signed with SHA-1",
+              cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA1"));
+        EXTRA("an issue of the needed intermediate with an RSA-1024 key",
+              cert_make("needed inter", KEY_RSA1024, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
     cert_t *private_ca = cert_make("x private", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     EXTRA("a server certificate of a private CA",
           cert_make("x private leaf", KEY_P256, private_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
@@ -2874,28 +2885,16 @@ static void rows_size(void)
     cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     hostile("five CAs of an expired root's name", &cfg, old_root);
 
-    // RSA-3072, 480 ms each: nine fit into the 4,500 ms of a handshake, a tenth does not
+    // Five signatures with RSA-4096 keys (4,250 ms) and the server's own with an RSA-3072 key (480 ms) are more than
+    // the 4,500 ms of a handshake
     if (env_caps_chain()) {
-        cert_next_key_slot(3);
-        cert_t *mid_root = cert_make("many mid", KEY_RSA3072, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
-        server_cfg_t mid = { 0 };
-        for (int i = 0; i < 5; i++) {
-            cert_next_key_slot(11 + i);
-            mid.more[i] = cert_make("many mid", KEY_RSA3072, mid_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
-        }
-        cert_next_key_slot(4);
-        cert_t *nobody = cert_make("many mid", KEY_RSA3072, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
-        mid.leaf = cert_make("forged mid leaf", KEY_P256, nobody, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
-        for (int v = V12; v <= V13; v++) {
-            ROW("the time budget of a handshake, 0x%04x", v);
-            server_cfg_t one = mid;
-            one.version_min = one.version_max = v;
-            env_count_verifications();
-            conn_t *c = custom(&one, mid_root, PEER_NORMAL, 0);
-            int n = env_verifications();
-            expect_failed(c, TLS_FAIL_CERT_VERIFY);
-            CHECK((n < 0) || (n <= 9), "%d verifications of RSA-3072", n);
-        }
+        cert_next_key_slot(12);
+        cert_t *mid_root = cert_make("budget root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t mid;
+        ladder(&mid, mid_root, 4, KEY_RSA4096, 0);
+        cert_next_key_slot(13);
+        mid.leaf = cert_make("budget leaf", KEY_RSA3072, mid.more[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
     }
 
     // RSA-4096, 850 ms each on the device: five verifications fit into 4,500 ms, a sixth does not
