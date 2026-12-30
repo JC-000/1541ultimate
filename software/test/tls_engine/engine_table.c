@@ -3160,6 +3160,13 @@ static void rows_root_path_length(void)
         MAKE(5, "flat leaf", 36, c[2], (const char *)NULL, "leaf.test");
         snprintf(what, sizeof(what), "a root of path length 0, one intermediate, %s", how);
         refused_both(what, SENT(c[5], c[2]), c[0]);
+        // RFC 5280 would take this one (a self-issued certificate is not counted): wolfSSL and Mbed TLS refuse it
+        MAKE(1, "flat root", 33, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(5, "flat leaf", 36, c[1], (const char *)NULL, "leaf.test");
+        if (ids) {
+            snprintf(what, sizeof(what), "a root of path length 0, only its renewed key below, %s", how);
+            refused_both(what, SENT(c[5], c[1]), c[0]);
+        }
 #undef MAKE
     }
 }

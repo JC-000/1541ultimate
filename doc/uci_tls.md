@@ -296,9 +296,19 @@ The wolfSSL build:
 - Only the certificates on the way from the server's certificate to its issuers are judged; others it sends (an expired
   one beside the good one, a duplicate) are left out. A certificate the library cannot decode at all (an Ed25519 key,
   say) refuses the list all the same (`93 ... 0xFFFFFFFF`).
-- A list of more than 6 certificates or 12,288 bytes is refused (`93 ... 0x00000100`) before any signature in it is
-  checked, under every trust mode. A handshake checks at most 16 signatures and 5,000 ms of them by estimate (five
-  with RSA-4096 keys); one more refuses the chain (`93 ... 0x00000008`).
+- A list of more than 6 certificates or 12,288 bytes is refused (`93 ... 0x00000100`) under every trust mode, from
+  the lengths in the message, before any certificate in it is decoded. A handshake checks at most 16 signatures and
+  4,500 ms of them by estimate (five with RSA-4096 keys); one more refuses the chain (`93 ... 0x00000008`). The
+  estimates are not yet measured on the device.
+- An RSA key of a server, an intermediate or a root has 2048 to 4096 bits and an odd public exponent from 3 to 65537;
+  any other is not used.
+- A certificate of a CA's own name (a renewed key) does not count against a path length limit, and the limit holds
+  below it, a trusted root's own included. A CA of path length 0 with a renewed key of its own below it is refused,
+  although RFC 5280 allows it.
+- A root that has no subject key identifier is not found by a certificate that names its issuer's key by the usual
+  SHA-1 identifier: the library derives a SHA-256 one (TWCA Global Root CA in the built-in table, and an uploaded CA
+  of this kind).
+- A server that splits the header of a handshake message across two records can fail the handshake (13).
 - Name constraints and an intermediate's extended key usage are enforced.
 - Server names: an IP address literal, a label ending in `-` or a last label of digits matches no certificate (94,
   nothing is sent). A wildcard does not cover a name that has a label in punycode (`xn--`) anywhere in it: such a
