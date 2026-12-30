@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds tls_engine.c with the port layer (software/system/tls_port) against Mbed TLS 4.1.2, the configuration of
 # software/system/mbedtls and the field engine driver, checks that no object of that path calls the C library's clock,
-# and runs engine_table.c against an OpenSSL server in the same process.
+# and runs engine_table.c against an OpenSSL server in the same process, then root_table_test.c.
 #   run_port.sh <mbedtls-4.1.2 directory> <output directory>
 # Needs cc, c++, OpenSSL 3 (OPENSSL_DIR), python3 with jinja2 and jsonschema.
 # JOBS: compilers. GUARD: a command the test binary runs under. LIB_REUSE=1: keep a library already built there.
@@ -22,7 +22,7 @@ ENGINE_SRC=${ENGINE_SRC:-$SOFTWARE/wifi/tls/tls_engine.c}
 SAN=${SAN--fsanitize=address,undefined -fno-sanitize-recover=undefined}
 
 T=$OUT/tfpsa
-INCLUDES="-I$SYSTEM -I$SYSTEM/mbedtls -I$SYSTEM/tests -I$MBED/include -I$MBED/library -I$T/include
+INCLUDES="-I$SYSTEM -I$SYSTEM/trust_roots -I$SYSTEM/mbedtls -I$SYSTEM/tests -I$MBED/include -I$MBED/library -I$T/include
     -I$T/drivers/builtin/include -I$T/drivers/builtin/src -I$T/core -I$T/dispatch -I$T/extras
     -I$T/platform -I$T/utilities"
 FLAGS="$EXTRA -O2 -g -DRUNS_ON_PC -DECC_PSA_DRIVER_TESTING -DMBEDTLS_CONFIG_FILE=\"u1541_mbedtls_config.h\"
@@ -43,8 +43,11 @@ if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libmbed.a" ]; then
     ar rcs "$OUT/libmbed.a" "$OUT"/obj/*.o 2>/dev/null
 fi
 
-rm -rf "$OUT/path" "$OUT/env"
-mkdir -p "$OUT/path" "$OUT/env"
+# The committed trust root table is what cacert.pem gives, and the generator refuses what it should
+make -s -C "$SYSTEM/trust_roots" check
+
+rm -rf "$OUT/path" "$OUT/env" "$OUT/product"
+mkdir -p "$OUT/path" "$OUT/env" "$OUT/product"
 W="-Wall -Wextra -Werror"
 P="$CC -std=gnu11 $FLAGS $SAN $INCLUDES"
 # The library path: what the firmware would link
@@ -53,6 +56,11 @@ for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.
 done
 $P $PORT $W -Wno-unused-parameter -Wno-sign-compare -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"
 $P $PORT $W -c "$SYSTEM/tls_port/tls_port.c" -o "$OUT/path/tls_port.o"
+for source in root_table.c root_bundle.c roots_mbedtls.c; do
+    $P $W -c "$SYSTEM/trust_roots/$source" -o "$OUT/path/${source%.c}.o"
+done
+# What BUNDLE reads in the firmware: checked with the rest, not linked here (env_mbedtls.c gives the rows' own roots)
+$P $PORT $W -c "$SYSTEM/tls_port/tls_port_roots.c" -o "$OUT/product/tls_port_roots.o"
 $CXX $FLAGS $SAN $INCLUDES -I"$SOFTWARE/network" $W -c "$SYSTEM/mbedtls/platform_time.cc" -o "$OUT/path/platform_time.o"
 
 # The check must see a call: a probe that makes one has to fail it
@@ -61,7 +69,7 @@ if "$SYSTEM/tls_port/check_no_time.sh" "$OUT/env/probe.o" >/dev/null; then
     echo "check_no_time does not see a call of time()"
     exit 1
 fi
-"$SYSTEM/tls_port/check_no_time.sh" "$OUT/libmbed.a" "$OUT"/path/*.o
+"$SYSTEM/tls_port/check_no_time.sh" "$OUT/libmbed.a" "$OUT"/path/*.o "$OUT"/product/*.o
 
 # A library without certificate dates must not compile with the engine, whatever an sdkconfig says
 mkdir -p "$OUT/env/no_date"
@@ -84,3 +92,9 @@ $CC -std=gnu11 -O1 -g $SAN $PORT -I"$HERE" $W -c "$HERE/engine_table.c" -o "$OUT
 rm "$OUT/env/probe.o"
 $CXX $SAN "$OUT"/env/*.o "$OUT"/path/*.o "$OUT/libmbed.a" -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/engine_table"
 $GUARD "$OUT/engine_table"
+
+# The shipped table against the library, with the engine table's platform (the model engine, the stubbed TRNG)
+$P $PORT -I"$HERE" $W -c "$HERE/root_table_test.c" -o "$OUT/product/root_table_test.o"
+$CXX $SAN "$OUT/product/root_table_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/env_clock.o" "$OUT/env/field_engine_model.o" \
+    "$OUT"/path/*.o "$OUT/libmbed.a" -lpthread -o "$OUT/root_table_test"
+$GUARD "$OUT/root_table_test"

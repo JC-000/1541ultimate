@@ -32,6 +32,7 @@
 // (software/system/tls_port) there is nothing to set: the one clock is the SNTP client's.
 #ifdef TLS_ENGINE_PORT
 #include "tls_port.h"
+#include "roots_mbedtls.h"
 #define tls_clock_now()         tls_port_now()
 #define tls_clock_set(seconds)  (-1)
 #else
@@ -356,6 +357,13 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
             ret = esp_crt_bundle_attach(&s->conf);
         }
 #endif
+#ifdef TLS_ENGINE_PORT
+        // No ESP-IDF bundle: the roots are looked up in the port's table, per certificate, and the library does the
+        // rest of the verification, the dates of the root included
+        if (p->trust == TLS_TRUST_BUNDLE) {
+            mbedtls_ssl_conf_ca_cb(&s->conf, roots_mbedtls_ca_cb, (void *)tls_port_roots());
+        }
+#endif
     }
     if (ret == 0) {
         ret = mbedtls_ssl_setup(&s->ssl, &s->conf);
@@ -408,7 +416,7 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
         *reason = TLS_OPEN_REASON_NO_CUSTOM_CA;
         return ESP_ERR_INVALID_STATE;
     }
-#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE && !defined(TLS_ENGINE_PORT)
     if (p->trust == TLS_TRUST_BUNDLE) {
         return ESP_ERR_NOT_SUPPORTED;
     }

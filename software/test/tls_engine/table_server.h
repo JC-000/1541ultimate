@@ -17,12 +17,14 @@ typedef struct cert cert_t;
 // with PSS instead of PKCS#1 v1.5
 cert_t *cert_make(const char *cn, key_type_t key, const cert_t *issuer, const char *san, int is_ca, long from_s,
                   long to_s, const char *md);
+void cert_next_serial(long serial); // the next cert_make() takes this serial number, 0 included
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 
 typedef struct {
     int version_min, version_max; // 0x0303, 0x0304
     const cert_t *leaf, *inter;   // inter may be NULL
+    const cert_t *more[2];        // sent after inter, in this order; each may be NULL
     const char *ciphers12;        // OpenSSL names; NULL: the default
     const char *suites13;
     const char *groups;           // NULL: the default
