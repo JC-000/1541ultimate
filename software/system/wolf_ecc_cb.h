@@ -103,9 +103,10 @@ int wolf_ecc_load_root(WOLFSSL_CTX *ctx, const unsigned char *der, long size);
 //
 // It also makes the key shares of the first ClientHello, X25519MLKEM768 and then
 // X25519 (WOLF_GLUE_NO_PQ: X25519 alone), so this is where the first engine
-// operations of a connection run. Do not call wolfSSL_UseKeyShare() or
-// wolfSSL_NoKeyShares() on the object: a second call for the hybrid makes its
-// keys again and leaks the first ones unwiped.
+// operations of a connection run. The application does not choose key shares:
+// wolfSSL_UseKeyShare() and wolfSSL_NoKeyShares() are poisoned below, so that no
+// key is made outside this call and its scrub. (A second call for a group that
+// has its share makes nothing: residue_test, mlkem_key_wiped().)
 // The task needs 5.5 KB of stack below this call, as for the ones below.
 //
 // Returns 0 with the object in *ssl, or an error with NULL there:
