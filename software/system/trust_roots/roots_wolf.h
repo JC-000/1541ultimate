@@ -4,9 +4,10 @@
  * anchor. It decides nothing about the chain: the library verifies it against what was added, and a root that was not
  * picked can only make it refuse.
  *
- * Where several roots share a name the library would ask one of them only when the certificate carries no key
- * identifier. So of those only the ones that signed a certificate of the server's are added. This checks signatures
- * inside the handshake call; no two roots of the shipped table share a name.
+ * Where several CAs share a name the library would ask one of them only when the certificate carries no key
+ * identifier. So where the name of a root is also that of another root, or of a certificate with another key that the
+ * server sent, the root is added only if it signed. Only then are signatures checked inside the handshake call: no two
+ * roots of the shipped table share a name, and a cross-signed root has the root's own key.
  */
 #ifndef ROOTS_WOLF_H
 #define ROOTS_WOLF_H

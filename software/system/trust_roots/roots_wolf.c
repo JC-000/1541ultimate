@@ -1,5 +1,6 @@
 /* roots_wolf.c: see roots_wolf.h. */
 #include "roots_wolf.h"
+#include <string.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 
 // One DER element at p, before end: its tag, its content and the content's length. Returns the byte after it, or NULL
@@ -106,6 +107,39 @@ int roots_wolf_dated_signer(const root_table_t *table, const uint8_t *der, size_
     return issuers_of(table, der, len, 1);
 }
 
+// Whether the server sent a certificate that carries the name this one gives as its issuer, with a key other than the
+// root's (spki): a second CA of the root's name
+static int has_namesake(const WOLFSSL_BUFFER_INFO *certs, int count, int of, const uint8_t spki[32])
+{
+    for (int j = 0; j < count; j++) {
+        uint8_t other[32];
+        if (wolf_ecc_names_issuer(certs[of].buffer, certs[of].length, certs[j].buffer, certs[j].length) &&
+            (wolf_ecc_spki_sha256(certs[j].buffer, certs[j].length, other) == 0) &&
+            memcmp(other, spki, sizeof(other))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Whether this root is to be an anchor for the certificate that names it. Where its name is its own, yes. Where other
+// CAs carry the name too (shared: other roots; or one the server sent) only when it signed, its own copy not counted
+static int wanted(const WOLFSSL_BUFFER_INFO *certs, int count, int of, int shared, const uint8_t *root, size_t len)
+{
+    uint8_t spki[32], own[32];
+    if (wolf_ecc_spki_sha256(root, (unsigned)len, spki) != 0) {
+        return !shared; // not read: the load says what it is
+    }
+    if (!shared && !has_namesake(certs, count, of, spki)) {
+        return 1;
+    }
+    if (wolf_ecc_names_issuer(certs[of].buffer, certs[of].length, certs[of].buffer, certs[of].length) &&
+        (wolf_ecc_spki_sha256(certs[of].buffer, certs[of].length, own) == 0) && !memcmp(own, spki, sizeof(own))) {
+        return 0;
+    }
+    return wolf_ecc_signed_by(certs[of].buffer, certs[of].length, root, (unsigned)len);
+}
+
 int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     roots_wolf_t *r = (roots_wolf_t *)arg;
@@ -115,14 +149,14 @@ int roots_wolf_choose(void *arg, const WOLFSSL_BUFFER_INFO *certs, int count)
         const uint8_t *name = roots_wolf_issuer(certs[i].buffer, certs[i].length, &name_len);
         unsigned first = 0, n = name ? root_table_find_subject(r->table, name, name_len, &first) : 0;
         r->named = r->named || n;
-        // Every root of that name, of several only one that signed. One that is loaded already, for another
+        // Every root of that name; where the name has more than one bearer, only one that signed (wanted()). One that is loaded already, for another
         // certificate, is not added twice. A root out of its dates is not an anchor (the library's load refuses it),
         // and so cannot stand in the way of another path. Any other failure leaves the root out too: what needs it is
         // refused
         for (unsigned k = first; k < first + n; k++) {
             size_t len;
             const uint8_t *der = root_table_der(r->table, k, &len);
-            if ((n > 1) && !wolf_ecc_signed_by(certs[i].buffer, certs[i].length, der, (unsigned)len)) {
+            if (!wanted(certs, count, i, n > 1, der, len)) {
                 continue;
             }
             int ret = wolf_ecc_add_anchor(der, (long)len);
