@@ -276,8 +276,9 @@ client matches on those.
 
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
-Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`; no product has it yet), where it
-differs from the module's:
+Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`, back end
+`software/io/wifi/tls_local.cc`; only a C64 Ultimate built with `TLS_SOFT=mbedtls` has it), where it differs from the
+module's:
 
 - BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
   A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
@@ -287,7 +288,12 @@ differs from the module's:
   curve to the groups offered.
 - The library's generator is reseeded once before each handshake, and every random draw first reads the TRNG, so a
   TRNG that stops is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A
-  connection that is already up draws nothing.
+  connection that is already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG
+  that stops after that is not noticed by it.
+- `$23 $FF` bytes 6-8 are 0: there is no module application behind this back end. Bytes 12..13 are the longest single
+  call of the engine since boot, ms.
+- One engine call verifies a whole certificate chain and cannot be cut short. An abort or a C64 reset takes effect
+  when it returns, and a handshake whose call ends past the 15 s limit answers 15.
 - A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
   4.1.1.
 - In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and
