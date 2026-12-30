@@ -713,8 +713,9 @@ static void server_suites(void)
 #undef AES256
 }
 
-// A trust anchor without an authority key id has its own signature checked as it
-// is loaded, by a call that carries no device id
+// A trust anchor without an authority key id is taken at its word: its own
+// signature is not checked (WOLFSSL_CA_NO_SELF_SIG_VERIFY), so loading it does no
+// work on the device
 static void self_signature(void)
 {
     hs_t h = { "root without authority key id", "noakid-root", "noakid-chain", "noakid-leaf", "any",
@@ -723,7 +724,7 @@ static void self_signature(void)
     printf("  %-34s %s: at load verify %u, routed %u\n", h.name, r.ok ? "ok" : "FAILED", r.load.verify[0],
            r.load.routed);
     CHECK(r.ok, "%s: error %d", h.name, r.error);
-    CHECK(r.load.verify[0] == 1 && r.load.routed == 1, "%s: self signature not checked on the device", h.name);
+    CHECK(r.load.verify[0] == 0 && r.load.routed == 0, "%s: self signature checked", h.name);
     CHECK(r.hs.routed == 0 && r.hs.verify[0] == 3, "%s: handshake", h.name);
 }
 

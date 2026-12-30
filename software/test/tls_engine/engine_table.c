@@ -1069,6 +1069,9 @@ static void rows_bundle(void)
     cfg.leaf = cert_make("leaf two below", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cfg.inter = old_inter;
     bundle("the same below an intermediate", &cfg, 0);
+    cfg = server_of(V13, cert_make("wrongname, cross", KEY_P256, old_root, "other.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = old_cross;
+    bundle("an expired root of the table, a valid cross-signed path and the wrong name", &cfg, VERIFY_NAME);
     roots(early_root, by, NULL);
     cfg = server_of(V13, under_early);
     cfg.more[0] = early_cross;
