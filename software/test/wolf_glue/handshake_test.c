@@ -1786,7 +1786,10 @@ static void tls12_refused(void)
                .key = "p256-leaf", .server12 = "clientcert" };
     result_t r = handshake(&c);
     printf("  %-34s %s: error %d\n", c.name, r.ok ? "ACCEPTED" : "refused", r.error);
-    CHECK(!r.ok && r.error == FATAL_ERROR && r.server_hellos == 1, "%s: ok %d, error %d", c.name, r.ok, r.error);
+    // The server closes while the client is still sending its flight, so the
+    // client sees either the alert or the closed socket
+    CHECK(!r.ok && (r.error == FATAL_ERROR || r.error == SOCKET_ERROR_E) && r.server_hellos == 1,
+          "%s: ok %d, error %d", c.name, r.ok, r.error);
 
     hs_t i = { .name = "no renegotiation_info", .root = "p256-root", .chain = "p256-chain", .key = "p256-leaf",
                .server12 = "groups=X25519", .tamper = TAMPER_RENEG_INFO };
@@ -1846,9 +1849,13 @@ static void tls12_renegotiation(void)
         CHECK(r.ok == cases[i].ok, "%s: ok %d, error %d", h.name, r.ok, r.error);
         CHECK(r.alerts_sent == cases[i].alerts && r.hs_sent == 0, "%s: %d alerts, %d handshake records", h.name,
               r.alerts_sent, r.hs_sent);
-        CHECK(r.server_alert_level == 1 && r.server_alert == no_renegotiation, "%s: alert %d/%d", h.name,
-              r.server_alert_level, r.server_alert);
-        CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
+        // What the server saw, where the connection stays: a client that has
+        // closed it may be gone before the server gets to read
+        if (cases[i].ok) {
+            CHECK(r.server_alert_level == 1 && r.server_alert == no_renegotiation, "%s: alert %d/%d", h.name,
+                  r.server_alert_level, r.server_alert);
+            CHECK(r.server_hellos == 1, "%s: %d ClientHellos at the server", h.name, r.server_hellos);
+        }
         CHECK(done_by_device(&r.hs) == SHARES + 5, "%s: %u device operations", h.name, done_by_device(&r.hs));
         if (cases[i].ok) {
             CHECK(!after.closed && after.written == 4, "%s: not up afterwards (%d)", h.name, after.written);
