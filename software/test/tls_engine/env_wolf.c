@@ -77,9 +77,10 @@ int env_takes_top_level_wildcard(void)
     return 0;
 }
 
-int env_has_pin(void)
+// The glue refuses every RSA operation with a key under 2048 bits, the CertificateVerify check included
+int env_takes_short_rsa_pin(void)
 {
-    return 0; // WP7
+    return 0;
 }
 
 int env_has_bundle(void)
@@ -94,12 +95,6 @@ void env_set_roots(const uint8_t *const der[], const int len[], int count)
     (void)count;
     printf("env: no bundle here\n");
     exit(2);
-}
-
-int env_draws_after_open(void)
-{
-    // The connection object seeds its generator when it is made, in OPEN, and never asks again
-    return 0;
 }
 
 // 0x0603 is in wolfSSL's list without secp521r1

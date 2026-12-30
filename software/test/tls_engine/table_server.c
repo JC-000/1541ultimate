@@ -40,6 +40,7 @@ static EVP_PKEY *key_of(key_type_t type, int slot)
         case KEY_P256: k = EVP_EC_gen("P-256"); break;
         case KEY_P384: k = EVP_EC_gen("P-384"); break;
         case KEY_P521: k = EVP_EC_gen("P-521"); break;
+        case KEY_BP256: k = EVP_EC_gen("brainpoolP256r1"); break;
         case KEY_RSA1024: k = EVP_RSA_gen(1024); break;
         case KEY_RSA2048: k = EVP_RSA_gen(2048); break;
         case KEY_RSA3072: k = EVP_RSA_gen(3072); break;
@@ -208,6 +209,11 @@ server_t *server_new(const server_cfg_t *cfg)
         if (cfg->more[i]) {
             MUST(SSL_CTX_add1_chain_cert(s->ctx, cfg->more[i]->x) == 1);
         }
+    }
+    if (cfg->shown_key) {
+        // The context has taken certificate and key as a pair; now the certificate changes under it
+        MUST(X509_set_pubkey(cfg->leaf->x, cfg->shown_key->key));
+        MUST(X509_sign(cfg->leaf->x, cfg->leaf->key, EVP_sha256()));
     }
     SSL_CTX_set_tlsext_servername_callback(s->ctx, sni_seen);
     SSL_CTX_set_tlsext_servername_arg(s->ctx, s);

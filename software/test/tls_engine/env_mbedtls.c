@@ -160,14 +160,9 @@ int env_takes_top_level_wildcard(void)
     return 1;
 }
 
-int env_has_pin(void)
+int env_takes_short_rsa_pin(void)
 {
-    return 1;
-}
-
-int env_draws_after_open(void)
-{
-    return 1; // PSA draws every random byte when it is needed, the ClientHello's in the first step
+    return 1; // PIN clears every verify flag, the weak key one too
 }
 
 int env_has_bundle(void)

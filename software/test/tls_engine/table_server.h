@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA3072, KEY_RSA4096, KEY_TYPES } key_type_t;
+typedef enum { KEY_P256, KEY_P384, KEY_P521, KEY_RSA1024, KEY_RSA2048, KEY_RSA3072, KEY_RSA4096, KEY_BP256, KEY_TYPES } key_type_t;
 
 typedef struct cert cert_t;
 
@@ -26,6 +26,9 @@ void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
 typedef struct {
     int version_min, version_max; // 0x0303, 0x0304
     const cert_t *leaf, *inter;   // inter may be NULL
+    // An impostor: the certificate sent shows this certificate's key, the handshake is signed with the leaf's own.
+    // The leaf is rewritten, so it is made for this one server
+    const cert_t *shown_key;
     const cert_t *more[2];        // sent after inter, in this order; each may be NULL
     const char *ciphers12;        // OpenSSL names; NULL: the default
     const char *suites13;

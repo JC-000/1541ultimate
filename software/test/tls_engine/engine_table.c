@@ -59,7 +59,8 @@ static void make_pki(void)
 
 // ---- one connection ----
 
-enum { PEER_NORMAL, PEER_DOWNGRADE, PEER_VERSION_0302, PEER_VERSION_0304, PEER_CLOSE_NOTIFY, PEER_ALERT };
+enum { PEER_NORMAL, PEER_DOWNGRADE, PEER_VERSION_0302, PEER_VERSION_0304, PEER_CLOSE_NOTIFY, PEER_ALERT,
+       PEER_EMPTY_CERT, PEER_NO_CERT };
 
 typedef struct {
     uint8_t slot;
@@ -126,6 +127,39 @@ static void note_records(conn_t *c, const uint8_t *out, int len, int first)
     }
 }
 
+// Rewrites the server's TLS 1.2 flight, which is in the clear, as one record with its Certificate message emptied
+// (PEER_EMPTY_CERT) or left out (PEER_NO_CERT)
+static int without_certificate(uint8_t *flight, int len, int leave_out)
+{
+    static uint8_t hs[1 << 16];
+    int n = 0, out = 0, found = 0;
+    for (int p = 0; p + 5 <= len; p += 5 + ((flight[p + 3] << 8) | flight[p + 4])) {
+        CHECK(flight[p] == 22, "not a handshake record: %u", flight[p]);
+        memcpy(hs + n, flight + p + 5, (size_t)((flight[p + 3] << 8) | flight[p + 4]));
+        n += (flight[p + 3] << 8) | flight[p + 4];
+    }
+    uint8_t *body = flight + 5;
+    for (int p = 0; p + 4 <= n;) {
+        int m = 4 + ((hs[p + 1] << 16) | (hs[p + 2] << 8) | hs[p + 3]);
+        if (hs[p] == 11) {
+            found++;
+            static const uint8_t empty[] = { 11, 0, 0, 3, 0, 0, 0 };
+            if (!leave_out) {
+                memcpy(body + out, empty, sizeof(empty));
+                out += sizeof(empty);
+            }
+        } else {
+            memcpy(body + out, hs + p, (size_t)m);
+            out += m;
+        }
+        p += m;
+    }
+    CHECK(found == 1 && out < 16384, "%d Certificate messages, %d bytes", found, out);
+    flight[3] = (uint8_t)(out >> 8);
+    flight[4] = (uint8_t)out;
+    return 5 + out;
+}
+
 static void from_server(conn_t *c)
 {
     static const uint8_t close_notify[] = { 21, 3, 3, 0, 2, 1, 0 }, alert[] = { 21, 3, 3, 0, 2, 2, 40 };
@@ -140,6 +174,8 @@ static void from_server(conn_t *c)
         c->hrr = (n >= 43) && (to[0] == 22) && (to[5] == 2) && !memcmp(to + 11, retry, 32);
         if ((c->peer == PEER_VERSION_0302) || (c->peer == PEER_VERSION_0304)) {
             to[10] = (c->peer == PEER_VERSION_0302) ? 2 : 4; // legacy_version of the ServerHello
+        } else if ((c->peer == PEER_EMPTY_CERT) || (c->peer == PEER_NO_CERT)) {
+            n = without_certificate(to, n, c->peer == PEER_NO_CERT);
         } else if ((c->peer == PEER_CLOSE_NOTIFY) || (c->peer == PEER_ALERT)) {
             n = sizeof(alert);
             memcpy(to, (c->peer == PEER_ALERT) ? alert : close_notify, n);
@@ -368,15 +404,6 @@ static void expect_failed(conn_t *c, int reason)
 
 // ---- rows ----
 
-// PIN where there is none: the documented "not supported", and no session
-static void pin_refused(const open_t *o)
-{
-    uint8_t reason = 0xAA;
-    int ret = open_raw(0, 1, o, &reason);
-    CHECK(ret == ESP_ERR_NOT_SUPPORTED && reason == TLS_OPEN_REASON_NONE && !tls_sessions_open(), "ret %d reason %u",
-          ret, reason);
-}
-
 static void rows_api(void)
 {
     static char long_name[TLS_SNI_MAX_LEN + 2]; // one more than the longest
@@ -445,17 +472,11 @@ static void rows_api(void)
     cert_spki_sha256(leaf_expired, pin);
     server_cfg_t cfg = server_of(V13, leaf_expired);
     open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
-    conn_t *c;
-    if (env_has_pin()) {
-        c = start(&cfg, &o, PEER_NORMAL);
-        pump(c);
-        expect_up(c, V13, 0, 0, 0, leaf_expired);
-        CHECK(stats_of(c, NULL).time_source == TLS_TIME_NONE && stats_of(c, NULL).esp_time == 0,
-              "a time from nowhere");
-        drop(c);
-    } else {
-        pin_refused(&o);
-    }
+    conn_t *c = start(&cfg, &o, PEER_NORMAL);
+    pump(c);
+    expect_up(c, V13, 0, 0, 0, leaf_expired);
+    CHECK(stats_of(c, NULL).time_source == TLS_TIME_NONE && stats_of(c, NULL).esp_time == 0, "a time from nowhere");
+    drop(c);
     env_set_clock(now);
 
     ROW("clock set, global stats");
@@ -512,6 +533,12 @@ static void rows_ca(void)
     CHECK(tls_set_ca(der, n, 7, &reject) == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "reject %u", reject);
     ROW("SET_CA refused: a secp521r1 key");
     n = cert_der(p521, der, sizeof(der));
+    ret = tls_set_ca(der, n, 7, &reject);
+    CHECK(ret != ESP_OK, "accepted");
+    CHECK(open_raw(0, 1, &cu, &reason) == ESP_ERR_INVALID_STATE && reason == TLS_OPEN_REASON_NO_CUSTOM_CA, "held");
+    cert_t *bp = cert_make("brainpool", KEY_BP256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    ROW("SET_CA refused: a brainpoolP256r1 key");
+    n = cert_der(bp, der, sizeof(der));
     ret = tls_set_ca(der, n, 7, &reject);
     CHECK(ret != ESP_OK, "accepted");
     CHECK(open_raw(0, 1, &cu, &reason) == ESP_ERR_INVALID_STATE && reason == TLS_OPEN_REASON_NO_CUSTOM_CA, "held");
@@ -996,6 +1023,12 @@ static void rows_bundle(void)
     bundle("in the table, the wrong name", &cfg, VERIFY_NAME);
     cfg = server_of(V13, leaf_expired);
     bundle("an expired leaf", &cfg, VERIFY_EXPIRED);
+    roots(other_root, NULL, NULL);
+    bundle("an expired leaf, its root not in the table", &cfg, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED);
+    roots(root256, NULL, NULL);
+    cert_t *old_name = cert_make("expired name", KEY_P256, root256, "other.test", 0, -10 * DAY, -DAY, "SHA256");
+    cfg = server_of(V13, old_name);
+    bundle("an expired leaf with the wrong name", &cfg, VERIFY_EXPIRED | VERIFY_NAME);
     roots(NULL, NULL, NULL);
     cfg = server_of(V13, leaf256);
     bundle("an empty table", &cfg, VERIFY_NOT_TRUSTED);
@@ -1088,44 +1121,201 @@ static void rows_bundle(void)
     bundle("a leaf signed with SHA-1", &cfg, VERIFY_BAD_MD);
 }
 
+// PIN: the leaf's key is the identity. Chain, dates and name are not looked at; key usage and extended key usage are,
+// and so is the handshake signature
+static conn_t *pinned(const server_cfg_t *cfg, const cert_t *pin_of, int peer)
+{
+    static uint8_t pin[TLS_PIN_LEN];
+    cert_spki_sha256(pin_of, pin);
+    open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
+    conn_t *c = start(cfg, &o, peer);
+    pump(c);
+    return c;
+}
+
 static void rows_pin(void)
 {
-    uint8_t pin[32];
-    cert_spki_sha256(leaf_wrong_name, pin);
-    for (int v = V12; v <= V13; v++) {
-        ROW("PIN: the right key, wrong name, unknown root, 0x%04x", v);
-        server_cfg_t cfg = server_of(v, leaf_wrong_name);
-        open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
-        conn_t *c;
-        if (!env_has_pin()) {
-            pin_refused(&o);
-            ROW("PIN: another key, 0x%04x", v);
-            pin_refused(&o);
-            continue;
-        }
-        c = start(&cfg, &o, PEER_NORMAL);
-        pump(c);
-        expect_up(c, v, 0, env_group(v), v == V12, leaf_wrong_name);
-        drop(c);
+    // The same key as leaf256 (P-256, the same slot of the key store) under other faults
+    cert_t *self = cert_make("self signed", KEY_P256, NULL, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_inter = cert_make("inter expired", KEY_P256, root256, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *under_old = cert_make("under expired inter", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *not_ca = cert_make("inter not a ca", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_not_ca = cert_make("under it", KEY_P256, not_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *namesake = cert_make("root256", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *forged = cert_make("forged", KEY_P256, namesake, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    cert_next_eku("clientAuth");
+    cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("serverAuth");
+    cert_t *server_use = cert_make("server use", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_usage("critical,cRLSign");
+    cert_t *wrong_usage = cert_make("usage", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *weak = cert_make("weak", KEY_RSA1024, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
 
-        ROW("PIN: another key, 0x%04x", v);
-        cfg = server_of(v, leaf384);
-        c = start(&cfg, &o, PEER_NORMAL);
-        pump(c);
-        expect_failed(c, TLS_FAIL_PIN_MISMATCH);
+    struct { const char *name; const cert_t *leaf, *inter; long clock; } up[] = {
+        { "wrong name, unknown root", leaf_wrong_name, NULL, 0 },
+        { "an expired certificate", leaf_expired, NULL, 0 },
+        { "a certificate not yet valid", leaf_future, NULL, 0 },
+        { "a good certificate, the clock two years on", leaf256, inter256, 730 },
+        { "a self-signed certificate", self, NULL, 0 },
+        { "no intermediate sent", leaf256, NULL, 0 },
+        { "an expired intermediate", under_old, old_inter, 0 },
+        { "an issuer that is not a CA", under_not_ca, not_ca, 0 },
+        { "a forged signature under a CA's name, expired", forged, NULL, 0 },
+        { "a certificate signed with SHA-1", sha1, NULL, 0 },
+        { "a certificate for server authentication", server_use, NULL, 0 },
+        { "an RSA leaf", leaf_rsa, NULL, 0 },
+        { "a P-384 leaf", leaf384, NULL, 0 },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
+            ROW("PIN: the right key, %s, 0x%04x", up[i].name, v);
+            env_set_clock(now + (uint32_t)(up[i].clock * DAY));
+            server_cfg_t cfg = server_of(v, up[i].leaf);
+            cfg.inter = up[i].inter;
+            conn_t *c = pinned(&cfg, up[i].leaf, PEER_NORMAL);
+            expect_up(c, v, 0, env_group(v), v == V12, up[i].leaf);
+            CHECK(stats_of(c, NULL).time_source == TLS_TIME_SNTP, "time source %u", stats_of(c, NULL).time_source);
+            exchange(c);
+            env_set_clock(now);
+        }
+
+        // The pin is of another key than the leaf's
+        cert_t *other = cert_make("other leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        struct { const char *name; const cert_t *leaf, *inter, *pin_of; uint32_t bits; } no[] = {
+            { "another key", leaf384, NULL, leaf_wrong_name, VERIFY_NOT_TRUSTED },
+            { "another key, good chain and name", leaf256, inter256, other, VERIFY_NOT_TRUSTED },
+            { "the key of the intermediate sent", leaf256, inter256, inter256, VERIFY_NOT_TRUSTED },
+            { "another key and an expired certificate", leaf_expired, NULL, leaf_rsa, VERIFY_NOT_TRUSTED },
+            { "another key and a certificate for client authentication", client_only, NULL, other,
+              VERIFY_NOT_TRUSTED | VERIFY_EXT_KEY_USAGE },
+        };
+        for (unsigned i = 0; i < sizeof(no) / sizeof(no[0]); i++) {
+            ROW("PIN: %s, 0x%04x", no[i].name, v);
+            server_cfg_t cfg = server_of(v, no[i].leaf);
+            cfg.inter = no[i].inter;
+            conn_t *c = pinned(&cfg, no[i].pin_of, PEER_NORMAL);
+            expect_failed(c, TLS_FAIL_PIN_MISMATCH);
+            CHECK(c->r.verify_flags == no[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, no[i].bits);
+        }
+
+        ROW("PIN: the right key, a certificate for client authentication only, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, client_only);
+        conn_t *c = pinned(&cfg, client_only, PEER_NORMAL);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_EXT_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
+
+        ROW("PIN: the right key, a key usage without signatures, 0x%04x", v);
+        cfg = server_of(v, wrong_usage);
+        c = pinned(&cfg, wrong_usage, PEER_NORMAL);
+        if (v == V12) { // the OpenSSL server has no suite for such a key, and says so itself
+            expect_failed(c, TLS_FAIL_NONE);
+            CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
+        }
+
+        ROW("PIN: the right key, RSA of 1024 bits, 0x%04x", v);
+        cfg = server_of(v, weak);
+        c = pinned(&cfg, weak, PEER_NORMAL);
+        if (env_takes_short_rsa_pin()) {
+            expect_up(c, v, 0, env_group(v), v == V12, weak);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_BAD_KEY, "verify 0x%x", c->r.verify_flags);
+        }
+
+        // A server that shows the pinned certificate and does not have its key
+        for (int custom_too = 0; custom_too < 2; custom_too++) {
+            ROW("%s: the certificate shown, the handshake signed with another key, 0x%04x",
+                custom_too ? "CUSTOM" : "PIN", v);
+            cert_t *victim = cert_make("other victim", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+            cert_t *impostor = cert_make("impostor", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+            cfg = server_of(v, impostor);
+            cfg.shown_key = victim;
+            // The rewritten certificate is signed with the leaf's own key, which is the root's (one key per type in
+            // the key store): the chain is good, so only the handshake signature can refuse it
+            c = custom_too ? custom(&cfg, root256, PEER_NORMAL, 0) : pinned(&cfg, victim, PEER_NORMAL);
+            expect_failed(c, TLS_FAIL_NONE);
+            CHECK(c->r.verify_flags == 0, "verify 0x%x", c->r.verify_flags);
+        }
     }
+
+    ROW("PIN: a server with an empty Certificate message");
+    server_cfg_t cfg = server_of(V12, leaf256);
+    conn_t *c = pinned(&cfg, leaf256, PEER_EMPTY_CERT);
+    CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+          c->r.verify_flags == 0, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret, c->r.fail_reason,
+          c->r.verify_flags);
+    CHECK(tls_sessions_open() == 0, "session still there");
+    ROW("PIN: a server with no Certificate message");
+    c = pinned(&cfg, leaf256, PEER_NO_CERT);
+    CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+          c->r.verify_flags == 0, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret, c->r.fail_reason,
+          c->r.verify_flags);
+    CHECK(tls_sessions_open() == 0, "session still there");
+
     ROW("PIN without a name");
-    server_cfg_t cfg = server_of(V13, leaf_wrong_name);
+    cfg = server_of(V13, leaf_wrong_name);
+    static uint8_t pin[TLS_PIN_LEN];
+    cert_spki_sha256(leaf_wrong_name, pin);
     open_t o = { .trust = TLS_TRUST_PIN, .pin = pin };
-    if (!env_has_pin()) {
-        pin_refused(&o);
-        return;
-    }
-    conn_t *c = start(&cfg, &o, PEER_NORMAL);
+    c = start(&cfg, &o, PEER_NORMAL);
     pump(c);
     CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d", c->r.state, c->ret);
     CHECK(!strcmp(server_sni(c->srv), ""), "SNI sent");
     drop(c);
+
+    ROW("PIN leaves nothing behind for CUSTOM: the same server, another root");
+    cfg = server_of(V13, leaf_other);
+    c = custom(&cfg, root256, PEER_NORMAL, 0);
+    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+}
+
+// Two things wrong at once, or a fault that is not the leaf's: the bits decide the status the program sees
+static void rows_multi_fault(void)
+{
+    cert_t *old_inter = cert_make("inter expired", KEY_P256, root256, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *early_inter = cert_make("inter future", KEY_P256, root256, NULL, 1, 365 * DAY, 730 * DAY, "SHA256");
+    cert_t *good = cert_make("under old inter", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *bad_name = cert_make("under old inter", KEY_P256, old_inter, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *early = cert_make("under early inter", KEY_P256, early_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *other_name = cert_make("untrusted", KEY_P256, other_root, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *other_old = cert_make("untrusted", KEY_P256, other_root, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *other_old_name = cert_make("untrusted", KEY_P256, other_root, "other.test", 0, -10 * DAY, -DAY,
+                                       "SHA256");
+    cert_t *old_name = cert_make("expired name", KEY_P256, root256, "other.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *old_ca = cert_make("old ca", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *twin_ca = cert_make("old ca", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *under_twin = cert_make("under twin", KEY_P256, twin_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_ca_name = cert_make("old ca leaf", KEY_P256, old_ca, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_ca_old = cert_make("old ca leaf", KEY_P256, old_ca, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    struct { const char *name; const cert_t *ca, *leaf, *inter; uint32_t bits; } t[] = {
+        { "untrusted and the wrong name", root256, other_name, NULL, VERIFY_NOT_TRUSTED | VERIFY_NAME },
+        { "untrusted and expired", root256, other_old, NULL, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "expired and the wrong name", root256, old_name, NULL, VERIFY_EXPIRED | VERIFY_NAME },
+        { "untrusted, expired and the wrong name", root256, other_old_name, NULL,
+          VERIFY_NOT_TRUSTED | VERIFY_EXPIRED | VERIFY_NAME },
+        { "an expired intermediate", root256, good, old_inter, VERIFY_EXPIRED },
+        { "an intermediate not yet valid", root256, early, early_inter, VERIFY_FUTURE },
+        { "an expired intermediate and the wrong name", root256, bad_name, old_inter, VERIFY_EXPIRED | VERIFY_NAME },
+        { "an expired intermediate and untrusted", other_root, good, old_inter, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "an expired CA with a namesake that signed the leaf", old_ca, under_twin, NULL, VERIFY_NOT_TRUSTED },
+        { "an expired CA and the wrong name", old_ca, old_ca_name, NULL, VERIFY_EXPIRED | VERIFY_NAME },
+        { "an expired CA and an expired leaf", old_ca, old_ca_old, NULL, VERIFY_EXPIRED },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("CUSTOM: %s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            cfg.inter = t[i].inter;
+            conn_t *c = custom(&cfg, t[i].ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+    }
 }
 
 static void rows_versions_alerts(void)
@@ -1183,33 +1373,60 @@ static void rows_versions_alerts(void)
 
 static void rows_entropy_mid_handshake(void)
 {
-    for (int after = 0; after < 2; after++) {
-        for (int v = V12; v <= V13; v++) {
-            ROW("entropy source dies %s, 0x%04x", after ? "after the ClientHello" : "before the first step", v);
-            set_ca(root256, 7);
-            open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
-            server_cfg_t cfg = server_of(v, leaf256);
-            conn_t *c = start(&cfg, &o, PEER_NORMAL);
-            if (after) {
-                step(c, NULL, 0, 0);
-                CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+    uint8_t pin[32];
+    cert_spki_sha256(leaf256, pin);
+    for (int pinned = 0; pinned < 2; pinned++) {
+        for (int after = 0; after < 2; after++) {
+            for (int v = V12; v <= V13; v++) {
+                ROW("entropy source dies %s, 0x%04x%s", after ? "after the ClientHello" : "before the first step", v,
+                    pinned ? ", PIN" : "");
+                set_ca(root256, 7);
+                open_t o = { .trust = pinned ? TLS_TRUST_PIN : TLS_TRUST_CUSTOM, .ca_tag = 7, .pin = pin,
+                             .sni = "leaf.test" };
+                server_cfg_t cfg = server_of(v, leaf256);
+                conn_t *c = start(&cfg, &o, PEER_NORMAL);
+                if (after) {
+                    step(c, NULL, 0, 0);
+                    CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+                }
+                env_entropy(0);
+                pump(c);
+                env_entropy(1);
+                // TLS 1.3 may need nothing random after its ClientHello, and then finishes
+                if (after && v == V13 && c->r.state == TLS_STATE_ESTABLISHED) {
+                    drop(c);
+                    continue;
+                }
+                expect_failed(c, TLS_FAIL_NO_ENTROPY);
             }
-            env_entropy(0);
-            pump(c);
-            env_entropy(1);
-            // An implementation that has all the randomness it needs when OPEN returns finishes. Else: TLS 1.3 may
-            // need nothing random after its ClientHello, and then finishes too
-            if (!env_draws_after_open()) {
-                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u reason %u", c->r.state, c->r.fail_reason);
-                drop(c);
-                continue;
-            }
-            if (after && v == V13 && c->r.state == TLS_STATE_ESTABLISHED) {
-                drop(c);
-                continue;
-            }
-            expect_failed(c, TLS_FAIL_NO_ENTROPY);
         }
+    }
+    // A server that asks for another group: the second key share is a draw after OPEN
+    static const char *groups[] = { "P-256", "P-384" };
+    for (int i = 0; i < 2; i++) {
+        ROW("entropy source dies before the second key share, %s", groups[i]);
+        set_ca(root256, 7);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
+        server_cfg_t cfg = server_of(V13, leaf256);
+        cfg.groups = groups[i];
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        step(c, NULL, 0, 0);
+        CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+        env_entropy(0);
+        pump(c);
+        env_entropy(1);
+        CHECK(c->hrr, "no HelloRetryRequest from the server");
+        CHECK(c->hello2_len == 0, "a second ClientHello without a source");
+        expect_failed(c, TLS_FAIL_NO_ENTROPY);
+    }
+    for (int v = V12; v <= V13; v++) {
+        ROW("entropy source dies on an established session, which draws nothing, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
+        env_entropy(0);
+        exchange(c);
+        env_entropy(1);
     }
     ROW("and the next session works again");
     server_cfg_t cfg = server_of(V13, leaf256);
@@ -1629,6 +1846,7 @@ int main(void)
     GROUP(rows_weak_and_forged);
     GROUP(rows_client_certificate);
     GROUP(rows_pin);
+    GROUP(rows_multi_fault);
     GROUP(rows_bundle);
     GROUP(rows_versions_alerts);
     GROUP(rows_entropy_mid_handshake);

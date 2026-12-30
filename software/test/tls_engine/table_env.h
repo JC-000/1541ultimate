@@ -25,10 +25,8 @@ typedef struct {
 const env_hello_t *env_hello(int only13);
 // The group a server with its default groups ends up with, in this version
 uint16_t env_group(int version);
-// Whether trust mode PIN is there; else OPEN answers ESP_ERR_NOT_SUPPORTED
-int env_has_pin(void);
-// Whether a handshake asks the entropy source for more once OPEN is through, so that a source that dies then ends it
-int env_draws_after_open(void);
+// Whether PIN takes a pinned RSA key of 1024 bits (the signature made with it is all that stands for the server)
+int env_takes_short_rsa_pin(void);
 // Whether an intermediate that has the public key of the trusted CA is taken for a certificate of its own
 int env_takes_same_key_intermediate(void);
 // Whether a wildcard directly under a top level name ("*.test") covers names there
