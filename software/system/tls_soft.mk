@@ -85,8 +85,9 @@ TLS_FLAGS_psa_crypto_random = -Dmbedtls_ctr_drbg_random=u1541_ctr_drbg_random
 # What one handshake may verify (tls_verify_guard.h)
 TLS_FLAGS_pk = -Dpsa_verify_hash=u1541_psa_verify_hash
 TLS_FLAGS_pk_wrap = -Dpsa_verify_hash=u1541_psa_verify_hash
-TLS_FLAGS_ssl_tls = -Dmbedtls_x509_crt_verify_with_ca_cb=u1541_x509_crt_verify_with_ca_cb \
-    -Dmbedtls_x509_crt_verify_restartable=u1541_x509_crt_verify_restartable
+# How long the server's certificate list may be, before it is parsed
+TLS_FLAGS_ssl_tls = -Dmbedtls_ssl_read_record=u1541_ssl_read_record
+TLS_FLAGS_ssl_tls13_generic = -Dmbedtls_ssl_read_record=u1541_ssl_read_record
 
 # $(1) source, $(2) extra flags
 define tls_object
@@ -107,8 +108,8 @@ $(TLS_LIB): $(TLS_OBJS) $(PATH_SW)/system/tls_soft.mk
 	    { echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
 	@for f in pk pk_wrap; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_psa_verify_hash" || \
 	    { echo "verifications go round tls_verify_guard.c ($$f.o)"; exit 1; }; done
-	@$(CROSS)nm $(TLS_OUT)/ssl_tls.o | grep -q "U u1541_x509_crt_verify_with_ca_cb" || \
-	    { echo "the server's list is not measured (ssl_tls.o)"; exit 1; }
+	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_ssl_read_record" || \
+	    { echo "the server's list is not measured ($$f.o)"; exit 1; }; done
 	@echo Creating Archive $@
 	@printf '%s\n' 'CREATE $@' $(foreach o,$(TLS_OBJS),'ADDMOD $(o)') SAVE END | $(CROSS)ar -M
 

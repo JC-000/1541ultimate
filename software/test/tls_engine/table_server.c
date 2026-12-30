@@ -147,6 +147,38 @@ cert_t *cert_make(const char *cn, key_type_t type, const cert_t *issuer, const c
     return c;
 }
 
+// CN=a, a compressed P-521 key, a signature of one byte: under 200 bytes
+static cert_t *small_cert(int version)
+{
+    cert_t *c = calloc(1, sizeof(*c));
+    MUST(c && (c->key = EVP_EC_gen("P-521")));
+    MUST(EVP_PKEY_set_utf8_string_param(c->key, "point-format", "compressed") == 1);
+    EVP_PKEY *signer = EVP_EC_gen("P-256");
+    MUST(signer && (c->x = X509_new()));
+    X509_set_version(c->x, version);
+    ASN1_INTEGER_set(X509_get_serialNumber(c->x), 1);
+    X509_gmtime_adj(X509_getm_notBefore(c->x), -DAY);
+    X509_gmtime_adj(X509_getm_notAfter(c->x), DAY);
+    X509_NAME *name = X509_get_subject_name(c->x);
+    MUST(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *)"a", -1, -1, 0));
+    MUST(X509_set_issuer_name(c->x, name) && X509_set_pubkey(c->x, c->key) && X509_sign(c->x, signer, EVP_sha256()));
+    const ASN1_BIT_STRING *signature;
+    X509_get0_signature(&signature, NULL, c->x);
+    MUST(ASN1_BIT_STRING_set((ASN1_BIT_STRING *)signature, (unsigned char *)"\x55", 1));
+    EVP_PKEY_free(signer);
+    return c;
+}
+
+cert_t *cert_compressed_p521(void)
+{
+    return small_cert(0);
+}
+
+cert_t *cert_unparseable(void)
+{
+    return small_cert(4);
+}
+
 int cert_der(const cert_t *c, uint8_t *out, int max)
 {
     int n = i2d_X509(c->x, NULL);

@@ -18,7 +18,9 @@ The second script then:
    front of an anchor line that must stand exactly once inside the named wrapper
    function. It also makes one library fix, in `drivers/builtin/src/entropy.c`
    (see "ENTROPY" in `apply.py`): an allocation that failed in a reseed left the
-   next one writing through a null pointer. To be reported upstream.
+   next one writing through a null pointer. To be reported upstream. And it lets the configuration switch off the
+   parsing of compressed EC points (`U1541_NO_COMPRESSED_POINTS`), which the library otherwise turns on whenever
+   `ECP_C` is on.
 3. The library's generator writes `core/psa_crypto_driver_wrappers.h` and
    `psa_crypto_driver_wrappers_no_static.c` (python3 with jinja2 and jsonschema).
 4. `check_wrappers.py` checks that each of the five entry points is called once,

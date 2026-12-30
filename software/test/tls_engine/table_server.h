@@ -28,6 +28,10 @@ typedef struct {
 void cert_next_shape(const cert_shape_t *shape);
 int cert_der(const cert_t *c, uint8_t *out, int max);
 void cert_spki_sha256(const cert_t *c, uint8_t out[32]);
+// A small certificate with a compressed P-521 key and a signature of one byte: what costs a square root to parse
+cert_t *cert_compressed_p521(void);
+// A certificate the client's library refuses to parse (its version is 5)
+cert_t *cert_unparseable(void);
 
 typedef struct {
     int version_min, version_max; // 0x0303, 0x0304

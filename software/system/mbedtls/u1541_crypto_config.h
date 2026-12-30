@@ -66,10 +66,11 @@
  * MD is the hash layer PK/X.509 use; ASN1 write converts ECDSA signature formats. */
 #define MBEDTLS_PK_C
 #define MBEDTLS_PK_PARSE_C
-/* Compressed points in certificates need the software curve arithmetic */
-#if !defined(U1541_ECC_NO_SOFTWARE_FALLBACK)
-#define MBEDTLS_PK_PARSE_EC_COMPRESSED
-#endif
+/* No MBEDTLS_PK_PARSE_EC_COMPRESSED: a certificate with a compressed point costs a square root in software to
+ * parse, and a server chooses what its list holds (tls_verify_guard.h). None of the roots of the table has one
+ * (test/tls_engine/root_table_test.c parses them all). The library would turn it on by itself (ECP_C); the copy made by
+ * tfpsa_patch takes this: */
+#define U1541_NO_COMPRESSED_POINTS
 #define MBEDTLS_MD_C
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C

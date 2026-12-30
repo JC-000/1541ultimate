@@ -46,6 +46,14 @@ ENTROPY_FIXES = [
      '    ctx->accumulator_started = 1;\n'),
 ]
 
+# A library setting, not part of the driver: compressed points in certificates are parsed whenever ECP_C is on,
+# whatever the configuration says. Each costs a square root in software, and a server chooses what its list holds, so
+# u1541_crypto_config.h switches that off with U1541_NO_COMPRESSED_POINTS.
+ADJUST = 'include/tf-psa-crypto/private/crypto_adjust_config_support.h'
+ADJUST_FIX = ('#if defined(MBEDTLS_PK_PARSE_C) && defined(MBEDTLS_ECP_C)\n#define MBEDTLS_PK_PARSE_EC_COMPRESSED\n',
+              '#if defined(MBEDTLS_PK_PARSE_C) && defined(MBEDTLS_ECP_C) && !defined(U1541_NO_COMPRESSED_POINTS)\n'
+              '#define MBEDTLS_PK_PARSE_EC_COMPRESSED\n')
+
 
 class Refused(Exception):
     pass
@@ -121,7 +129,12 @@ def register(root):
             raise Refused('%s: not the code expected' % ENTROPY)
         entropy = entropy.replace(old, new)
 
-    for name, content in [(TEMPLATE, ''.join(template)), (ENTROPY, entropy),
+    adjust = read(os.path.join(root, ADJUST))
+    if adjust.count(ADJUST_FIX[0]) != 1:
+        raise Refused('%s: not the code expected' % ADJUST)
+    adjust = adjust.replace(*ADJUST_FIX)
+
+    for name, content in [(TEMPLATE, ''.join(template)), (ENTROPY, entropy), (ADJUST, adjust),
                           (JSONS + 'driverlist.json', listing),
                           (JSONS + DRIVER_JSON, read(os.path.join(HERE, DRIVER_JSON)))]:
         with open(os.path.join(root, name), 'w', encoding='utf-8', newline='') as f:

@@ -28,3 +28,5 @@ e4f587954c245789f2659c6f87a50cff2ec00c30f6d3481e6fe4e9db37282fc7  library/x509_c
 12333367a022ecdfef1d56b29cebdea91372121e3c0494e87b7efcdbde8fed52  library/ssl_tls12_client.c
 # A fix of ours goes into it (apply.py, "ENTROPY")
 d5c9118b971fee3ee4bca3f1c9ec11f7a334899c8572d9959f4d08fe6d4c557a  tf-psa-crypto/drivers/builtin/src/entropy.c
+# A setting of ours goes into it (apply.py, "ADJUST")
+e5ac397ae21eaf82360563bf5855cc9215b8bdbb93e90003d661d1a93d6a644f  tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_support.h

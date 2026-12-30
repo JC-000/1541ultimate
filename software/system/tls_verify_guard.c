@@ -4,10 +4,16 @@
  * Never computed, budget or not: secp521r1 (11 s a verification or so in software; such a certificate still parses, so
  * one that no path needs does no harm), any other curve than secp256r1 and secp384r1, RSA with a long public exponent.
  */
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS // the message in the SSL context (u1541_ssl_read_record)
 #include <stddef.h>
+#include <stdio.h>
 #include "psa/crypto.h"
-#include "mbedtls/x509_crt.h"
+#include "mbedtls/ssl.h"
 #include "tls_verify_guard.h"
+
+#if defined(MBEDTLS_PK_PARSE_EC_COMPRESSED)
+#error "compressed points are parsed: a TF-PSA-Crypto made without tfpsa_patch (U1541_NO_COMPRESSED_POINTS)"
+#endif
 
 static tls_verify_budget_t *budget;
 
@@ -105,6 +111,7 @@ psa_status_t u1541_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg
         if (budget) {
             budget->refused++;
         }
+        printf("TLS: a signature was not verified (the key, or this handshake's limit)\n");
         return PSA_ERROR_NOT_SUPPORTED;
     }
     if (budget) {
@@ -114,47 +121,79 @@ psa_status_t u1541_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg
     return psa_verify_hash(key, alg, hash, hash_length, signature, signature_length);
 }
 
-static int list_too_long(const mbedtls_x509_crt *crt)
+static size_t u24(const uint8_t *p)
+{
+    return ((size_t)p[0] << 16) | ((size_t)p[1] << 8) | p[2];
+}
+
+// Walks the entries as the library's two parsers do (ssl_tls.c ssl_parse_certificate_chain, ssl_tls13_generic.c
+// mbedtls_ssl_tls13_parse_certificate) and stops where they stop: an entry that does not fit is one they never parse.
+// Message framing that is wrong in any other way is left for them to refuse.
+int tls_cert_list_too_long(const uint8_t *p, size_t len, int tls13)
 {
     size_t bytes = 0;
     int n = 0;
-    for (; crt && crt->raw.p; crt = crt->next) {
-        bytes += crt->raw.len;
+    if (tls13) { // certificate_request_context<0..255>
+        if (len < 1 || len - 1 < p[0]) {
+            return 0;
+        }
+        len -= 1 + (size_t)p[0];
+        p += 1 + (size_t)p[0];
+    }
+    if (len < 3) {
+        return 0;
+    }
+    size_t list = u24(p);
+    p += 3;
+    len -= 3;
+    if (tls13 && list < len) {
+        len = list;
+    }
+    while (len >= 3) {
+        size_t cert = u24(p);
+        p += 3;
+        len -= 3;
+        if (cert > len) {
+            break;
+        }
+        bytes += cert;
         if (++n > TLS_CHAIN_MAX_CERTS || bytes > TLS_CHAIN_MAX_BYTES) {
             return 1;
+        }
+        p += cert;
+        len -= cert;
+        if (tls13) { // extensions<0..2^16-1>
+            if (len < 2) {
+                break;
+            }
+            size_t extensions = ((size_t)p[0] << 8) | p[1];
+            if (extensions > len - 2) {
+                break;
+            }
+            p += 2 + extensions;
+            len -= 2 + extensions;
         }
     }
     return 0;
 }
 
-int u1541_x509_crt_verify_with_ca_cb(mbedtls_x509_crt *crt, mbedtls_x509_crt_ca_cb_t f_ca_cb, void *p_ca_cb,
-                                     const mbedtls_x509_crt_profile *profile, const char *cn, uint32_t *flags,
-                                     int (*f_vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *), void *p_vrfy);
+int mbedtls_ssl_read_record(mbedtls_ssl_context *ssl, unsigned update_hs_digest); // library/ssl_misc.h
+int u1541_ssl_read_record(mbedtls_ssl_context *ssl, unsigned update_hs_digest);
 
-int u1541_x509_crt_verify_with_ca_cb(mbedtls_x509_crt *crt, mbedtls_x509_crt_ca_cb_t f_ca_cb, void *p_ca_cb,
-                                     const mbedtls_x509_crt_profile *profile, const char *cn, uint32_t *flags,
-                                     int (*f_vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *), void *p_vrfy)
+// The library has read a whole handshake message, decrypted and reassembled, and has not looked at it yet
+int u1541_ssl_read_record(mbedtls_ssl_context *ssl, unsigned update_hs_digest)
 {
-    if (list_too_long(crt)) {
-        *flags = MBEDTLS_X509_BADCERT_OTHER;
-        return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+    int ret = mbedtls_ssl_read_record(ssl, update_hs_digest);
+    if (ret != 0 || ssl->MBEDTLS_PRIVATE(in_msgtype) != MBEDTLS_SSL_MSG_HANDSHAKE ||
+        ssl->MBEDTLS_PRIVATE(in_hslen) < 4 || ssl->MBEDTLS_PRIVATE(in_msg)[0] != MBEDTLS_SSL_HS_CERTIFICATE ||
+        !tls_cert_list_too_long(ssl->MBEDTLS_PRIVATE(in_msg) + 4, ssl->MBEDTLS_PRIVATE(in_hslen) - 4,
+                                ssl->MBEDTLS_PRIVATE(tls_version) == MBEDTLS_SSL_VERSION_TLS1_3)) {
+        return ret;
     }
-    return mbedtls_x509_crt_verify_with_ca_cb(crt, f_ca_cb, p_ca_cb, profile, cn, flags, f_vrfy, p_vrfy);
-}
-
-int u1541_x509_crt_verify_restartable(mbedtls_x509_crt *crt, mbedtls_x509_crt *trust_ca, mbedtls_x509_crl *ca_crl,
-                                      const mbedtls_x509_crt_profile *profile, const char *cn, uint32_t *flags,
-                                      int (*f_vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *), void *p_vrfy,
-                                      mbedtls_x509_crt_restart_ctx *rs_ctx);
-
-int u1541_x509_crt_verify_restartable(mbedtls_x509_crt *crt, mbedtls_x509_crt *trust_ca, mbedtls_x509_crl *ca_crl,
-                                      const mbedtls_x509_crt_profile *profile, const char *cn, uint32_t *flags,
-                                      int (*f_vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *), void *p_vrfy,
-                                      mbedtls_x509_crt_restart_ctx *rs_ctx)
-{
-    if (list_too_long(crt)) {
-        *flags = MBEDTLS_X509_BADCERT_OTHER;
-        return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+    printf("TLS: the server's certificate list is too long\n");
+    if (ssl->MBEDTLS_PRIVATE(session_negotiate)) { // what mbedtls_ssl_get_verify_result() answers
+        ssl->MBEDTLS_PRIVATE(session_negotiate)->MBEDTLS_PRIVATE(verify_result) = MBEDTLS_X509_BADCERT_OTHER;
     }
-    return mbedtls_x509_crt_verify_restartable(crt, trust_ca, ca_crl, profile, cn, flags, f_vrfy, p_vrfy, rs_ctx);
+    mbedtls_ssl_send_alert_message(ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_BAD_CERT);
+    return MBEDTLS_ERR_SSL_BAD_CERTIFICATE;
 }

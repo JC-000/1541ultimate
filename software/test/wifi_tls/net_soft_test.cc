@@ -1429,9 +1429,118 @@ static void test_verify_bounds(void)
     cert_t *fat = cert_make("fat", KEY_P256, ca, NULL, 1, -DAY, 30 * DAY, "SHA256");
     refused("a list of over 12 KiB", hostile(leaf, std::vector<const cert_t *>(4, fat), ca, 0x0304), LIST_TOO_LONG, 0);
 
+    // the limits come before the first certificate is parsed (review D2, N1): a list over them whose first extra
+    // certificate does not parse is "too long", not "bad certificate"
+    cert_t *broken = cert_unparseable(), *point = cert_compressed_p521();
+    for (int version = 0x0303; version <= 0x0304; version++) {
+        std::vector<const cert_t *> seven(6, pad);
+        seven[0] = broken;
+        refused("7 certificates, the second unparseable", hostile(leaf, seven, ca, version), LIST_TOO_LONG, 0);
+        refused("over 12 KiB, the second unparseable", hostile(leaf, { broken, fat, fat, fat, fat }, ca, version),
+                LIST_TOO_LONG, 0);
+        refused("80 compressed P-521 certificates", hostile(leaf, std::vector<const cert_t *>(80, point), ca, version),
+                LIST_TOO_LONG, 0);
+        // a compressed point is not decompressed: MBEDTLS_PK_PARSE_EC_COMPRESSED is off
+        Hostile h = hostile(leaf, { point }, ca, version);
+        check(h.r.status != "00,OK" && h.computed == 0, "a certificate with a compressed point, %04x: refused (%s)",
+              version, h.r.status.c_str());
+        nothing_left("compressed point");
+    }
+
     Hostile honest = hostile(leaf4096, { inter4096 }, ca_rsa4096, 0x0304);
     check(honest.r.status == "00,OK" && honest.computed == 3, "the honest RSA-4096 path: 3 verifications (%d, %s)",
           honest.computed, honest.r.status.c_str());
+}
+
+// The walk over a Certificate message that decides before anything is parsed (tls_verify_guard.h). Each buffer is
+// exactly as long as the message, so that a read past it is a sanitizer finding.
+static int list_over(const bytes &m, int tls13)
+{
+    uint8_t *exact = (uint8_t *)malloc(m.size() ? m.size() : 1);
+    if (!m.empty()) {
+        memcpy(exact, m.data(), m.size());
+    }
+    int over = tls_cert_list_too_long(exact, m.size(), tls13);
+    free(exact);
+    return over;
+}
+
+static void put_length(bytes &b, size_t n, int width)
+{
+    while (width--) {
+        b.push_back((uint8_t)(n >> (8 * width)));
+    }
+}
+
+static bytes cert_message(const std::vector<size_t> &sizes, int tls13, size_t extensions, int context = 0)
+{
+    bytes list, m;
+    for (size_t n : sizes) {
+        put_length(list, n, 3);
+        list.insert(list.end(), n, 0x30);
+        if (tls13) {
+            put_length(list, extensions, 2);
+            list.insert(list.end(), extensions, 0);
+        }
+    }
+    if (tls13) {
+        m.push_back((uint8_t)context);
+        m.insert(m.end(), context, 0);
+    }
+    put_length(m, list.size(), 3);
+    m.insert(m.end(), list.begin(), list.end());
+    return m;
+}
+
+static void test_cert_list(void)
+{
+    uint32_t x = 0x1541;
+    auto next = [&x](uint32_t n) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return n ? x % n : x;
+    };
+    int wrong = 0, over = 0;
+    for (int i = 0; i < 20000; i++) {
+        int tls13 = next(2);
+        std::vector<size_t> sizes(next(12));
+        size_t total = 0;
+        for (auto &n : sizes) {
+            n = next(4) ? next(300) : next(4000);
+            total += n;
+        }
+        bytes m = cert_message(sizes, tls13, next(3) ? 0 : next(40), next(8) ? 0 : next(5));
+        int want = sizes.size() > TLS_CHAIN_MAX_CERTS || total > TLS_CHAIN_MAX_BYTES;
+        wrong += list_over(m, tls13) != want;
+        over += want;
+        // cut short, and with bytes changed: any answer, and nothing read past the end
+        bytes cut(m.begin(), m.begin() + next((uint32_t)m.size() + 1));
+        list_over(cut, tls13);
+        for (int k = next(6); k >= 0 && !m.empty(); k--) {
+            m[next((uint32_t)m.size())] = next(3) ? (uint8_t)next(256) : 0xFF;
+        }
+        list_over(m, tls13);
+        bytes noise(next(64));
+        for (auto &b : noise) {
+            b = next(3) ? (uint8_t)next(4) : (uint8_t)next(256);
+        }
+        list_over(noise, tls13);
+    }
+    check(wrong == 0 && over > 5000 && over < 15000, "20,000 lists: counted as built (%d wrong, %d over)", wrong, over);
+    for (int tls13 = 0; tls13 <= 1; tls13++) {
+        std::vector<size_t> six(TLS_CHAIN_MAX_CERTS, 2048);
+        check(!list_over(cert_message(six, tls13, 0), tls13), "6 certificates of 12 KiB: within (%d)", tls13);
+        six[0]++;
+        check(list_over(cert_message(six, tls13, 0), tls13), "one byte more: over (%d)", tls13);
+        check(!list_over(cert_message(std::vector<size_t>(6, 0), tls13, 0), tls13), "6 empty entries (%d)", tls13);
+        check(list_over(cert_message(std::vector<size_t>(7, 0), tls13, 0), tls13), "7 empty entries (%d)", tls13);
+    }
+    // TLS 1.3: what stands behind the list's own length is not part of it
+    bytes m = cert_message(std::vector<size_t>(6, 200), 1, 0);
+    bytes behind = cert_message({ 200 }, 1, 0);
+    m.insert(m.end(), behind.begin() + 4, behind.end());
+    check(!list_over(m, 1), "bytes behind the TLS 1.3 list are not counted");
 }
 
 // Whatever the engine computes, it does at the priority of the menu, so that the menu goes on (review D, M1); the UCI
@@ -1487,6 +1596,7 @@ int main(void)
     test_entropy_counts();
     test_verify_bounds();
     test_budget();
+    test_cert_list();
     test_signature_algorithms();
     test_priority();
     test_backend_calls();
