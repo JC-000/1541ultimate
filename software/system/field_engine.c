@@ -10,9 +10,12 @@
 // one stalls until the engine is idle and is correct.
 #define SYNC_MAX_POLLS 16
 
-// No other user yet; the integration step puts a mutex here
+// Empty where there is one user; a firmware with TLS in software links the mutex
+// of tls_platform.c instead
+#ifndef FIELD_ENGINE_EXTERNAL_LOCK
 void field_engine_lock(void) { }
 void field_engine_unlock(void) { }
+#endif
 
 field_engine_result_t field_engine_init(field_engine_t *fe, int available)
 {
