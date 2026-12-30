@@ -26,8 +26,10 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.43"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.44"
 #define IDENT_MAJOR   1
+// 1.44: the TLS client accepts a TLS 1.2 server without the extended master secret and says so in the ems
+//       bit; up to 1.43 such a server was refused as NO EMS.
 // 1.43: master's changes (1.36, below) together with this PR's: serves the TLS client sessions of
 //       software/wifi/tls (CMD_TLS_*, 0x30-0x35), built with the mbedTLS options the engine needs (TLS 1.3,
 //       certificate dates, client only, no renegotiation). Every random draw of the TLS task holds the
@@ -81,7 +83,7 @@ void send_keepalive();
 // when this is higher than what the module reports, so a module change that
 // does not bump it is silently never installed, and an older release never
 // replaces a newer module.
-#define IDENT_MINOR   43
+#define IDENT_MINOR   44
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072
 

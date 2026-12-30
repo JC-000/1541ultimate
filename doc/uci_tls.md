@@ -62,7 +62,7 @@ Success reply, 8 bytes, then `00,OK`:
 | 1..2 | negotiated version (`04 03` TLS 1.3, `03 03` TLS 1.2) |
 | 3..4 | cipher suite (`01 13` TLS_AES_128_GCM_SHA256) |
 | 5..6 | key exchange group (`1D 00` x25519, `17 00` secp256r1); never 0 |
-| 7 | bit 0 extended master secret used (1 on TLS 1.2, 0 on 1.3); other bits 0 |
+| 7 | bit 0 extended master secret used (TLS 1.2 only: 1 when the server took it, 0 when it has none; 0 on 1.3); other bits 0 |
 
 A failure replies with no data and one status, and leaves nothing open. Refusals are applied in this order, and
 nothing touches the network before step 5:
@@ -277,8 +277,9 @@ Policy of the module's client, for both versions:
   CCA9 CCA8`). TLS 1.3 suites `1301 1302 1303`. No CBC, static key exchange, finite-field DH, PSK or SHA-1/MD5
   signatures.
 - Key exchange groups, in order: x25519, secp256r1, secp384r1, secp521r1.
-- TLS 1.2 requires the extended master secret (else `13,...: NO EMS`). No renegotiation, no session tickets or
-  resumption.
+- TLS 1.2 offers the extended master secret and accepts a server without it; bit 0 of byte 7 tells which. No
+  renegotiation, no client certificates, no session tickets or resumption: what the missing secret would matter for.
+  `13,...: NO EMS` is answered only for a TLS 1.2 ServerHello that cannot be read for it.
 - A TLS 1.3 KeyUpdate from the server is not supported (mbedTLS 4.1.1 treats it as an unexpected message): the READ or
   WRITE that meets it fails with `16,TLS SESSION FAILED: -0x7700` and the handle is closed. Servers send a KeyUpdate
   only near the record limit of the cipher, about 2^24 records, so a C64 transfer does not reach it.

@@ -27,8 +27,10 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.33"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.34"
 #define IDENT_MAJOR   1
+// 1.34: the TLS client accepts a TLS 1.2 server without the extended master secret and says so in the ems
+//       bit; up to 1.33 such a server was refused as NO EMS.
 // 1.33: master's changes (1.23 and 1.24, below) together with this PR's (1.20 to 1.27, below): the module
 //       differs from every earlier build, so that the updater installs it.
 // 1.27: CMD_GET_RANDOM no longer checks the random source a second time after the draw; the entropy gate
@@ -66,7 +68,7 @@ void send_keepalive();
 // Disconnected forever. The Ultimate's updater only reflashes the module
 // when this differs from what the module reports, so a module change that
 // does not bump it is silently never installed.
-#define IDENT_MINOR   33
+#define IDENT_MINOR   34
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072 // TLS runs on its own task, so this stays small
 

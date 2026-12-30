@@ -56,7 +56,7 @@ static int tls_clock_set(time_t seconds)
 #error "The bundle needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY: without it most servers' cross-signed chains fail"
 #endif
 #if !defined(MBEDTLS_SSL_EXTENDED_MASTER_SECRET)
-#error "TLS 1.2 needs the extended master secret, which this mbedTLS configuration leaves out"
+#error "TLS 1.2 must offer the extended master secret, which this mbedTLS configuration leaves out"
 #endif
 #if defined(MBEDTLS_SSL_RENEGOTIATION)
 #error "Renegotiation must stay off (CONFIG_MBEDTLS_SSL_RENEGOTIATION)"
@@ -331,7 +331,7 @@ static int tls_setup(tls_session_t **out, uint16_t tag, const tls_open_params_t 
         // The CBC suites are compiled in (wpa_supplicant needs AES-CBC): only this list keeps them out
         mbedtls_ssl_conf_ciphersuites(&s->conf, tls_ciphersuites);
         mbedtls_ssl_conf_groups(&s->conf, tls_groups);
-        // Offered here, and required after the ServerHello (tls_note_handshake): mbedTLS has no switch for that
+        // Offered here; whether the server took it is read from the ServerHello (tls_note_handshake)
         mbedtls_ssl_conf_extended_master_secret(&s->conf, MBEDTLS_SSL_EXTENDED_MS_ENABLED);
         // No session_ticket extension in TLS 1.2 (TLS 1.3 tickets are taken and dropped as before)
 #if defined(MBEDTLS_SSL_SESSION_TICKETS) // a configuration without them offers none
@@ -494,8 +494,8 @@ static int tls_sh_ext(const uint8_t *m, size_t len, uint16_t type, const uint8_t
 }
 
 // After each successful handshake step: records the negotiated group (no mbedTLS getter) from the TLS 1.3 ServerHello
-// key_share or the TLS 1.2 ServerKeyExchange curve, and requires EMS in a TLS 1.2
-// ServerHello, as mbedTLS has just parsed them. Also refuses a TLS 1.2 ServerHello that left the version above 1.2.
+// key_share or the TLS 1.2 ServerKeyExchange curve, and whether a TLS 1.2 ServerHello carries EMS, as mbedTLS has
+// just parsed them. Also refuses a TLS 1.2 ServerHello that left the version above 1.2.
 // Returns an mbedTLS error, with r->fail_reason set, when it refuses.
 static int tls_note_handshake(tls_session_t *s, int state_before, int version_before, tls_step_result_t *r)
 {
@@ -519,13 +519,15 @@ static int tls_note_handshake(tls_session_t *s, int state_before, int version_be
             mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_PROTOCOL_VERSION);
             return MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION;
         } else if (!s->ems_checked) {
-            // mbedtls_ssl_conf_extended_master_secret() only offers it: a server that does not echo it is accepted
-            // (ssl_tls12_client.c:742-759), so the engine refuses it here, before any key is derived. A ServerHello
-            // it cannot find counts as one without EMS: fail closed.
+            // EMS POLICY: a TLS 1.2 server without the extended master secret (RFC 7627) is accepted, and the
+            // session's ems says so (byte 7 of the open reply and of TLS_INFO). The attack EMS stops needs session
+            // resumption, renegotiation or client certificates, and this engine has none of them. mbedTLS offers
+            // it either way. A ServerHello that cannot be read is still refused: nothing could be said about it.
             s->ems_checked = 1;
-            s->stats.ems = m && (tls_sh_ext(m, len, 23, &d) == 0);
-            if (!s->stats.ems) {
-                ESP_LOGW(TAG, "TLS 1.2 server without the extended master secret: refused");
+            int ext = m ? tls_sh_ext(m, len, 23, &d) : -2;
+            s->stats.ems = (ext == 0);
+            if ((ext != 0) && (ext != -1)) {
+                ESP_LOGW(TAG, "TLS 1.2 ServerHello not readable: refused");
                 r->fail_reason = TLS_FAIL_NO_EMS;
                 mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
                                                MBEDTLS_SSL_ALERT_MSG_HANDSHAKE_FAILURE);
@@ -615,7 +617,7 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
     }
     if (s->stats.group == 0) {
         // The group is never 0 once ESTABLISHED: if it was not found, the reads above no longer match this
-        // mbedTLS, and nothing they check (EMS) can be trusted either. Fail closed.
+        // mbedTLS, and what else was read from them (EMS) cannot be trusted either. Fail closed.
         ESP_LOGE(TAG, "Negotiated group not found in the server's messages: session refused");
         mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_INTERNAL_ERROR);
         return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;

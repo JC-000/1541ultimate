@@ -703,7 +703,7 @@ def one_real_host(ctx: Ctx, host: Host) -> str:
             samples = {first["spki"]}
             for _ in range(MAC_SAMPLES - 1):
                 samples.add(mac_view(host, address, ctx.args.mac_cafile)["spki"])
-            if info.version == TLS12 and (info.suite not in TLS12_SUITES or not info.bits & 1):
+            if info.version == TLS12 and info.suite not in TLS12_SUITES:  # a public host may lack EMS
                 raise Failure(f"1.2 without the hardened rules: {info.as_dict()}")
             if info.version not in (TLS13, TLS12):
                 raise Failure(f"INFO version 0x{info.version:04X}")
