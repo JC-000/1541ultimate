@@ -17,7 +17,11 @@
 #define VERIFY_NAME        0x04u
 #define VERIFY_NOT_TRUSTED 0x08u
 #define VERIFY_FUTURE      0x200u
+#define VERIFY_OTHER       0x100u
 #define VERIFY_BAD_MD      0x4000u
+#define VERIFY_BAD_KEY       0x10000u
+#define VERIFY_KEY_USAGE     0x0800u
+#define VERIFY_EXT_KEY_USAGE 0x1000u
 
 #define V12 0x0303
 #define V13 0x0304
@@ -57,6 +61,7 @@ static void make_pki(void)
 // ---- one connection ----
 
 enum { PEER_NORMAL, PEER_DOWNGRADE, PEER_VERSION_0302, PEER_VERSION_0304, PEER_CLOSE_NOTIFY, PEER_ALERT,
+       PEER_EMPTY_CERT, PEER_NO_CERT,
        PEER_RESIGN }; // signs the key exchange (1.2) or CertificateVerify (1.3) again, with resign_hash
 
 typedef struct {
@@ -72,6 +77,7 @@ typedef struct {
     int srv_got_len;
     uint8_t hello[2048]; // the first ciphertext the engine sent
     int hello_len;
+    int hello_done;       // the first ClientHello record is whole
     uint8_t hello2[2048]; // a second ClientHello, the answer to a HelloRetryRequest
     int hello2_len;
     int hrr;              // the server's first message was a HelloRetryRequest
@@ -130,6 +136,39 @@ static void note_records(conn_t *c, const uint8_t *out, int len, int first)
     }
 }
 
+// Rewrites the server's TLS 1.2 flight, which is in the clear, as one record with its Certificate message emptied
+// (PEER_EMPTY_CERT) or left out (PEER_NO_CERT)
+static int without_certificate(uint8_t *flight, int len, int leave_out)
+{
+    static uint8_t hs[1 << 16];
+    int n = 0, out = 0, found = 0;
+    for (int p = 0; p + 5 <= len; p += 5 + ((flight[p + 3] << 8) | flight[p + 4])) {
+        CHECK(flight[p] == 22, "not a handshake record: %u", flight[p]);
+        memcpy(hs + n, flight + p + 5, (size_t)((flight[p + 3] << 8) | flight[p + 4]));
+        n += (flight[p + 3] << 8) | flight[p + 4];
+    }
+    uint8_t *body = flight + 5;
+    for (int p = 0; p + 4 <= n;) {
+        int m = 4 + ((hs[p + 1] << 16) | (hs[p + 2] << 8) | hs[p + 3]);
+        if (hs[p] == 11) {
+            found++;
+            static const uint8_t empty[] = { 11, 0, 0, 3, 0, 0, 0 };
+            if (!leave_out) {
+                memcpy(body + out, empty, sizeof(empty));
+                out += sizeof(empty);
+            }
+        } else {
+            memcpy(body + out, hs + p, (size_t)m);
+            out += m;
+        }
+        p += m;
+    }
+    CHECK(found == 1 && out < 16384, "%d Certificate messages, %d bytes", found, out);
+    flight[3] = (uint8_t)(out >> 8);
+    flight[4] = (uint8_t)out;
+    return 5 + out;
+}
+
 static void from_server(conn_t *c)
 {
     static const uint8_t close_notify[] = { 21, 3, 3, 0, 2, 1, 0 }, alert[] = { 21, 3, 3, 0, 2, 2, 40 };
@@ -144,6 +183,8 @@ static void from_server(conn_t *c)
         c->hrr = (n >= 43) && (to[0] == 22) && (to[5] == 2) && !memcmp(to + 11, retry, 32);
         if ((c->peer == PEER_VERSION_0302) || (c->peer == PEER_VERSION_0304)) {
             to[10] = (c->peer == PEER_VERSION_0302) ? 2 : 4; // legacy_version of the ServerHello
+        } else if ((c->peer == PEER_EMPTY_CERT) || (c->peer == PEER_NO_CERT)) {
+            n = without_certificate(to, n, c->peer == PEER_NO_CERT);
         } else if ((c->peer == PEER_CLOSE_NOTIFY) || (c->peer == PEER_ALERT)) {
             n = sizeof(alert);
             memcpy(to, (c->peer == PEER_ALERT) ? alert : close_notify, n);
@@ -178,15 +219,26 @@ static int step(conn_t *c, const uint8_t *pt, int pt_len, uint8_t flags)
         c->ct_in += n;
     }
     c->ct_out += ct_len;
-    if (ct_len) {
-        note_records(c, out, ct_len, !c->hello_len);
-        if (!c->hello_len) {
-            memcpy(c->hello, out, ct_len);
-            c->hello_len = ct_len;
-            if (c->peer == PEER_DOWNGRADE) {
-                hide_supported_versions(out, ct_len);
-            }
+    if (ct_len && !c->hello_done) {
+        // The server gets the first ClientHello when it is whole, which may take more than one step
+        int fits = c->hello_len + ct_len <= (int)sizeof(c->hello);
+        CHECK(fits, "a first flight of more than %d bytes", c->hello_len + ct_len);
+        if (fits) {
+            memcpy(c->hello + c->hello_len, out, ct_len);
+            c->hello_len += ct_len;
         }
+        if (!fits || (c->hello_len >= 5 && c->hello_len >= 5 + ((c->hello[3] << 8) | c->hello[4]))) {
+            c->hello_done = 1;
+            note_records(c, c->hello, c->hello_len, 1);
+            uint8_t first[sizeof(c->hello)];
+            memcpy(first, c->hello, (size_t)c->hello_len);
+            if (c->peer == PEER_DOWNGRADE) {
+                hide_supported_versions(first, c->hello_len);
+            }
+            server_put(c->srv, first, c->hello_len);
+        }
+    } else if (ct_len) {
+        note_records(c, out, ct_len, 0);
         server_put(c->srv, out, ct_len);
     }
     if (out_pt) {
@@ -503,6 +555,12 @@ static void rows_ca(void)
     n = cert_der(p521, der, sizeof(der));
     ret = tls_set_ca(der, n, 7, &reject);
     CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_CURVE, "ret %d reject %u", ret, reject);
+    cert_t *bp = cert_make("brainpool", KEY_BP256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    ROW("SET_CA refused: a brainpoolP256r1 key");
+    n = cert_der(bp, der, sizeof(der));
+    ret = tls_set_ca(der, n, 7, &reject);
+    CHECK(ret != ESP_OK, "accepted");
+    CHECK(open_raw(0, 1, &cu, &reason) == ESP_ERR_INVALID_STATE && reason == TLS_OPEN_REASON_NO_CUSTOM_CA, "held");
     tls_close_all();
 
     ROW("a session keeps the CA it was opened with");
@@ -535,7 +593,7 @@ static void rows_suites_groups(void)
             cfg.ciphers12 = suite[i].name;
         }
         conn_t *c = custom(&cfg, suite[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, suite[i].version, suite[i].id, 0x001D, suite[i].version == V12, leaf);
+        expect_up(c, suite[i].version, suite[i].id, env_group(suite[i].version), suite[i].version == V12, leaf);
         exchange(c);
     }
     static const struct { const char *name; int id; } group[] = { { "X25519", 29 }, { "P-256", 23 }, { "P-384", 24 } };
@@ -587,12 +645,12 @@ static void rows_ems(void)
         ROW("TLS 1.2 %s server with the extended master secret", rsa ? "RSA" : "ECDSA");
         server_cfg_t cfg = server_of(V12, leaf);
         conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 1, leaf);
+        expect_up(c, V12, 0, env_group(V12), 1, leaf);
         drop(c);
         ROW("TLS 1.2 %s server without the extended master secret: accepted, ems 0", rsa ? "RSA" : "ECDSA");
         cfg.no_ems = 1;
         c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 0, leaf);
+        expect_up(c, V12, 0, env_group(V12), 0, leaf);
         exchange(c);
         drop(c);
     }
@@ -628,7 +686,7 @@ static void rows_signatures(void)
             expect_failed(c, TLS_FAIL_NONE);
             CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
         } else {
-            expect_up(c, sig[i].version, 0, 29, sig[i].version == V12, sig[i].leaf);
+            expect_up(c, sig[i].version, 0, env_group(sig[i].version), sig[i].version == V12, sig[i].leaf);
             drop(c);
         }
     }
@@ -683,9 +741,21 @@ static void parse_hello(const uint8_t *h, int len, hello_t *o)
     }
 }
 
+static int shares_are(const hello_t *h, const env_hello_t *want)
+{
+    if (h->n_shares != want->n_shares) {
+        return 0;
+    }
+    for (int i = 0; i < want->n_shares; i++) {
+        if (h->shares[i] != want->shares[i] || h->share_len[i] != want->share_len[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void rows_client_hello(void)
 {
-    static const uint16_t all[] = { 0x1303, 0x1302, 0x1301, 0xCCA8, 0xCCA9, 0xC02C, 0xC030, 0xC02B, 0xC02F };
     for (int only13 = 0; only13 < 2; only13++) {
         ROW("ClientHello%s", only13 ? " under REQUIRE_TLS13" : "");
         server_cfg_t cfg = server_of(V13, leaf256);
@@ -696,13 +766,13 @@ static void rows_client_hello(void)
         if (n && h.suites[n - 1] == 0x00FF) { // the renegotiation SCSV
             n--;
         }
-        int want = only13 ? 3 : 9;
-        CHECK(n == want && !memcmp(h.suites, all, (size_t)want * 2), "%d suites, first %04X", n, h.suites[0]);
-        CHECK(h.n_groups == 3 && h.groups[0] == 29 && h.groups[1] == 23 && h.groups[2] == 24, "%d groups",
-              h.n_groups);
-        CHECK(h.n_key_share_ext == 1 && h.n_shares == 1 && h.shares[0] == 29 && h.share_len[0] == 32,
-              "%d key_share extensions, %d shares, first %u of %d bytes", h.n_key_share_ext, h.n_shares, h.shares[0],
-              h.share_len[0]);
+        const env_hello_t *want = env_hello(only13);
+        CHECK(n == want->n_suites && !memcmp(h.suites, want->suites, (size_t)want->n_suites * 2),
+              "%d suites, first %04X %04X %04X", n, h.suites[0], h.suites[1], h.suites[2]);
+        CHECK(h.n_groups == want->n_groups && !memcmp(h.groups, want->groups, (size_t)want->n_groups * 2),
+              "%d groups, first %u", h.n_groups, h.groups[0]);
+        CHECK(h.n_key_share_ext == 1 && shares_are(&h, want), "%d key_share extensions, %d shares, first %u of %d bytes",
+              h.n_key_share_ext, h.n_shares, h.shares[0], h.share_len[0]);
         for (int i = 0; !env_has_hybrid() && i < h.n_groups; i++) {
             // SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024 and the two Kyber drafts
             uint16_t g = h.groups[i];
@@ -747,6 +817,197 @@ static void rows_certificates(void)
     }
 }
 
+// The uploaded CA's own dates, which SET_CA does not look at; and what is reported when two things are wrong
+static void rows_ca_dates(void)
+{
+    cert_t *old = cert_make("expired ca", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *early = cert_make("future ca", KEY_P256, NULL, NULL, 1, 365 * DAY, 730 * DAY, "SHA256");
+    cert_t *under_old = cert_make("under old ca", KEY_P256, old, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_early = cert_make("under early ca", KEY_P256, early, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    struct { const char *name; const cert_t *ca, *leaf; uint32_t bits; } t[] = {
+        { "an expired CA", old, under_old, VERIFY_EXPIRED },
+        { "a CA not yet valid", early, under_early, VERIFY_FUTURE },
+        { "an expired CA that did not sign the leaf", old, leaf256, VERIFY_NOT_TRUSTED },
+        { "a CA that did not sign the expired leaf", root384, leaf_expired, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "a CA that did not sign the leaf with the wrong name", root384, leaf_wrong_name,
+          VERIFY_NOT_TRUSTED | VERIFY_NAME },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("CUSTOM with %s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            conn_t *c = custom(&cfg, t[i].ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+    }
+}
+
+// An intermediate with the root's own key, under its own name
+static void rows_same_key_intermediate(void)
+{
+    cert_t *root = cert_make("shared key root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *second = cert_make("shared key second", KEY_P384, root, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *leaf = cert_make("under shared key", KEY_P256, second, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("an intermediate with the key of the CA, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf);
+        cfg.inter = second;
+        conn_t *c = custom(&cfg, root, PEER_NORMAL, 0);
+        if (env_takes_same_key_intermediate()) {
+            expect_up(c, v, 0, env_group(v), v == V12, leaf);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+        }
+    }
+}
+
+// Name constraints: wolfSSL enforces them; Mbed TLS does not read the extension, so it ignores one that is not
+// critical and cannot parse a certificate with a critical one
+static void rows_name_constraints(void)
+{
+    cert_next_name_constraints("permitted;DNS:example.org");
+    cert_t *bound = cert_make("inter constrained", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *outside = cert_make("outside", KEY_P256, bound, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_name_constraints("critical,permitted;DNS:leaf.test");
+    cert_t *strict = cert_make("inter constrained critical", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inside = cert_make("inside", KEY_P256, strict, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("a name outside the issuer's name constraints, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, outside);
+        cfg.inter = bound;
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (env_has_name_constraints()) {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_NOT_TRUSTED, "verify 0x%x", c->r.verify_flags);
+        } else {
+            expect_up(c, v, 0, env_group(v), v == V12, outside);
+            drop(c);
+        }
+        ROW("a name inside critical name constraints, 0x%04x", v);
+        cfg = server_of(v, inside);
+        cfg.inter = strict;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (env_has_name_constraints()) {
+            expect_up(c, v, 0, env_group(v), v == V12, inside);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_NONE);
+        }
+    }
+}
+
+// What a certificate is good for and which names it covers. Each row says whether the engine of tls_engine.c takes it
+static void rows_names_and_use(void)
+{
+    cert_t *wild = cert_make("wild", KEY_P256, root256, "*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *top = cert_make("top wild", KEY_P256, root256, "*.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *part = cert_make("part", KEY_P256, root256, "le*.sub.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *cn_only = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("serverAuth");
+    cert_t *server_use = cert_make("server use", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_usage("critical,cRLSign");
+    cert_t *wrong_usage = cert_make("usage", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *not_ca = cert_make("inter not a ca", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_not_ca = cert_make("under it", KEY_P256, not_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    struct { const char *name; const cert_t *leaf, *inter; const char *sni; int up; uint32_t bits; } t[] = {
+        { "a wildcard over the first label", wild, NULL, "leaf.sub.test", 1, 0 },
+        { "a wildcard does not cover two labels", wild, NULL, "a.leaf.sub.test", 0, VERIFY_NAME },
+        { "a wildcard inside a label", part, NULL, "leaf.sub.test", 0, VERIFY_NAME },
+        { "a wildcard under a top level name", top, NULL, "leaf.test", env_takes_top_level_wildcard(), VERIFY_NAME },
+        { "the name in the common name only", cn_only, NULL, "leaf.test", 1, 0 },
+        { "a certificate for client authentication only", client_only, NULL, "leaf.test", 0, VERIFY_EXT_KEY_USAGE },
+        { "a certificate for server authentication", server_use, NULL, "leaf.test", 1, 0 },
+        { "a key usage without signatures", wrong_usage, NULL, "leaf.test", 0, VERIFY_KEY_USAGE },
+        { "an issuer that is not a CA", under_not_ca, not_ca, "leaf.test", 0, VERIFY_NOT_TRUSTED },
+    };
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("%s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            cfg.inter = t[i].inter;
+            open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = t[i].sni };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            if (t[i].up) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state,
+                      c->ret, c->r.fail_reason, c->r.verify_flags);
+                drop(c);
+            } else if (v == V12 && t[i].bits == VERIFY_KEY_USAGE) {
+                // In TLS 1.2 the OpenSSL server has no suite for such a key, and says so itself
+                expect_failed(c, TLS_FAIL_NONE);
+                CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+            } else {
+                expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+            }
+        }
+    }
+}
+
+static void rows_weak_and_forged(void)
+{
+    cert_t *namesake = cert_make("root256", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *forged = cert_make("forged", KEY_P256, namesake, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *weak = cert_make("weak", KEY_RSA1024, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    struct { const char *name; const cert_t *leaf; uint32_t bits; } t[] = {
+        { "an expired leaf under a namesake of the CA", forged, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED },
+        { "a leaf with an RSA key of 1024 bits", weak, VERIFY_BAD_KEY },
+        { "a leaf signed with SHA-1", sha1, VERIFY_BAD_MD },
+    };
+    // A server's own certificate uploaded as the CA
+    cert_next_key_usage("critical,keyCertSign,digitalSignature");
+    cert_t *own = cert_make("own", KEY_P256, NULL, "leaf.test", 1, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("%s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+        ROW("the server's own certificate as the CA, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, own);
+        conn_t *c = custom(&cfg, own, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, own);
+        drop(c);
+    }
+}
+
+// A server that asks for a client certificate gets an empty answer, never a certificate
+static void rows_client_certificate(void)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("the server asks for a client certificate, optionally, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        cfg.client_cert = CLIENT_CERT_OPTIONAL;
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
+        CHECK(!server_got_client_cert(c->srv), "a certificate was sent");
+        exchange(c);
+
+        ROW("the server demands a client certificate, 0x%04x", v);
+        cfg.client_cert = CLIENT_CERT_MANDATORY;
+        c = custom(&cfg, root256, PEER_NORMAL, 0);
+        // TLS 1.3 is established on the client's side before the server has seen the empty answer
+        for (int i = 0; i < 10 && c->r.state == TLS_STATE_ESTABLISHED; i++) {
+            step(c, NULL, 0, 0);
+        }
+        CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+              c->r.alert_in == ((v == V12) ? 40 : 116), "state %u ret %d reason %u alert %u", c->r.state, c->ret,
+              c->r.fail_reason, c->r.alert_in);
+        CHECK(!server_established(c->srv) && !server_got_client_cert(c->srv), "the server went on");
+        CHECK(tls_sessions_open() == 0, "session still there");
+        drop(c);
+    }
+}
+
 // ---- BUNDLE: the roots of a table, here one the test makes ----
 
 static void roots(const cert_t *a, const cert_t *b, const cert_t *c)
@@ -762,7 +1023,9 @@ static void roots(const cert_t *a, const cert_t *b, const cert_t *c)
             n++;
         }
     }
-    env_set_roots(p, len, n);
+    if (env_has_bundle()) {
+        env_set_roots(p, len, n);
+    }
 }
 
 // A BUNDLE connection that must come up (flags 0) or be refused with exactly these verify bits
@@ -773,10 +1036,17 @@ static void bundle(const char *name, const server_cfg_t *cfg, uint32_t flags)
         server_cfg_t one = *cfg;
         one.version_min = one.version_max = v;
         open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+        if (!env_has_bundle()) {
+            uint8_t reason = 0xAA;
+            int ret = open_raw(0, 1, &o, &reason);
+            CHECK(ret == ESP_ERR_NOT_SUPPORTED && reason == TLS_OPEN_REASON_NONE && !tls_sessions_open(),
+                  "ret %d reason %u", ret, reason);
+            continue;
+        }
         conn_t *c = start(&one, &o, PEER_NORMAL);
         pump(c);
         if (!flags) {
-            expect_up(c, v, 0, 29, v == V12, one.leaf);
+            expect_up(c, v, 0, env_group(v), v == V12, one.leaf);
             exchange(c);
         } else {
             expect_failed(c, TLS_FAIL_CERT_VERIFY);
@@ -788,9 +1058,6 @@ static void bundle(const char *name, const server_cfg_t *cfg, uint32_t flags)
 
 static void rows_bundle(void)
 {
-    if (!env_has_bundle()) {
-        return;
-    }
     server_cfg_t cfg = server_of(V13, leaf256);
     roots(other_root, root256, root_rsa);
     bundle("a P-256 chain to a root of the table", &cfg, 0);
@@ -810,9 +1077,63 @@ static void rows_bundle(void)
     bundle("in the table, the wrong name", &cfg, VERIFY_NAME);
     cfg = server_of(V13, leaf_expired);
     bundle("an expired leaf", &cfg, VERIFY_EXPIRED);
+    roots(other_root, NULL, NULL);
+    bundle("an expired leaf, its root not in the table", &cfg, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED);
+    roots(root256, NULL, NULL);
+    cert_t *old_name = cert_make("expired name", KEY_P256, root256, "other.test", 0, -10 * DAY, -DAY, "SHA256");
+    cfg = server_of(V13, old_name);
+    bundle("an expired leaf with the wrong name", &cfg, VERIFY_EXPIRED | VERIFY_NAME);
     roots(NULL, NULL, NULL);
     cfg = server_of(V13, leaf256);
     bundle("an empty table", &cfg, VERIFY_NOT_TRUSTED);
+
+    // Two roots of one name, told apart by the key identifiers that certificates of public CAs carry
+    cert_next_key_ids(NULL);
+    cert_t *named_a = cert_make("twins", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_ids(NULL);
+    cert_t *named_b = cert_make("twins", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    for (int i = 0; i < 2; i++) {
+        cert_next_key_ids(NULL);
+        cfg = server_of(V13, cert_make("under twins", KEY_P256, i ? named_b : named_a, "leaf.test", 0, -DAY,
+                                       2 * DAY, "SHA256"));
+        roots(named_a, named_b, NULL);
+        bundle(i ? "two roots with key identifiers, signed by the second" : "two roots with key identifiers, by the first",
+               &cfg, 0);
+    }
+
+    // The way up ends at a root of the table: what the server sends beyond it, an expired cross certificate of that
+    // root, says nothing about the dates of the chain
+    cert_t *anchor = cert_make("anchor r", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *elder = cert_make("elder x", KEY_P384, NULL, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    cert_t *crossed = cert_make("anchor r", KEY_P256, elder, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    roots(anchor, NULL, NULL);
+    cfg = server_of(V13, cert_make("wrong name under r", KEY_P256, anchor, "other.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = crossed;
+    cfg.more[0] = elder;
+    bundle("an expired cross certificate beyond the root of the table, wrong name", &cfg, VERIFY_NAME);
+    cert_t *stale_inter = cert_make("stale inter", KEY_P384, anchor, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cfg = server_of(V13, cert_make("wrong name under stale", KEY_P256, stale_inter, "other.test", 0, -DAY, 2 * DAY,
+                                   "SHA384"));
+    cfg.inter = stale_inter;
+    cfg.more[0] = crossed;
+    bundle("an expired intermediate below the root of the table, wrong name", &cfg, VERIFY_NAME | VERIFY_EXPIRED);
+
+    // An expired root of the table is what is wrong only where it is the root of the chain's own path
+    cert_t *gone = cert_make("gone root", KEY_P384, NULL, NULL, 1, -10 * DAY, -DAY, "SHA384");
+    cert_t *nobodys = cert_make("nobody's ca", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    roots(gone, anchor, NULL);
+    cfg = server_of(V13, cert_make("under nobody", KEY_P256, nobodys, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = cert_make("beside the path", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    bundle("an expired root that signed a certificate beside the path", &cfg, VERIFY_NOT_TRUSTED);
+    cert_t *mid = cert_make("mid inter", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_next_key_slot(11);
+    cert_t *mid_other = cert_make("mid inter", KEY_P256, gone, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, cert_make("not mid's", KEY_P256, mid_other, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = mid;
+    bundle("a path to an expired root with a signature that does not hold below it", &cfg, VERIFY_NOT_TRUSTED);
+    cfg = server_of(V13, cert_make("mid's", KEY_P256, mid, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = mid;
+    bundle("a path through an intermediate to an expired root", &cfg, VERIFY_EXPIRED);
 
     // CUSTOM's CA is nothing to BUNDLE
     roots(root256, NULL, NULL);
@@ -831,7 +1152,17 @@ static void rows_bundle(void)
     bundle("two roots of one name, signed by one", &cfg, 0);
     cfg = server_of(V13, under_b);
     bundle("two roots of one name, signed by the other", &cfg, 0);
+    // Each of the two has signed a certificate of the server's list: the one on the way up from its certificate counts
+    cert_t *beside_a = cert_make("beside a", KEY_P256, twin_a, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *beside_b = cert_make("beside b", KEY_P256, twin_b, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg = server_of(V13, under_a);
+    cfg.inter = beside_b;
+    bundle("two roots of one name, signed by one, the other beside the path", &cfg, 0);
+    cfg = server_of(V13, under_b);
+    cfg.inter = beside_a;
+    bundle("two roots of one name, signed by the other, the one beside the path", &cfg, 0);
     roots(twin_a, NULL, NULL);
+    cfg = server_of(V13, under_b);
     bundle("the name matches, the key does not", &cfg, VERIFY_NOT_TRUSTED);
 
     // A renewed root: the same name and key, one certificate of it over
@@ -866,6 +1197,9 @@ static void rows_bundle(void)
     cfg.leaf = cert_make("leaf two below", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
     cfg.inter = old_inter;
     bundle("the same below an intermediate", &cfg, 0);
+    cfg = server_of(V13, cert_make("wrongname, cross", KEY_P256, old_root, "other.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = old_cross;
+    bundle("an expired root of the table, a valid cross-signed path and the wrong name", &cfg, VERIFY_NAME);
     roots(early_root, by, NULL);
     cfg = server_of(V13, under_early);
     cfg.more[0] = early_cross;
@@ -882,7 +1216,6 @@ static void rows_bundle(void)
     cert_t *old_other = cert_make("expired root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
     cfg = server_of(V13, cert_make("another key", KEY_P384, old_other, "leaf.test", 0, -DAY, 2 * DAY, "SHA384"));
     bundle("an expired root of that name whose key did not sign", &cfg, VERIFY_NOT_TRUSTED);
-
     ROW("BUNDLE: clock unset is status 92, whatever the table holds");
     env_set_clock(0);
     open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
@@ -932,33 +1265,477 @@ static void rows_bundle(void)
     bundle("a leaf signed with SHA-1", &cfg, VERIFY_BAD_MD);
 }
 
+// ---- BUNDLE: what a server can send to get a chain accepted, or to lose one ----
+
+// A certificate with the key slot and key identifiers of the caller's choice. skid: NULL for the hash of the key
+static cert_t *keyed(const char *cn, key_type_t key, int slot, const char *skid, const cert_t *issuer, int is_ca,
+                     const char *md)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(skid);
+    return cert_make(cn, key, issuer, is_ca ? NULL : "leaf.test", is_ca, -DAY, 2 * DAY, md);
+}
+
+static void rows_bundle_fake_root(void)
+{
+    static const char *skid = "00112233445566778899aabbccddeeff00112233";
+    for (int ids = 0; ids < 2; ids++) {
+        // The table's root, and one a server makes up under its name: of the same key type, and in the second round with
+        // the same subject key identifier too
+        cert_t *real, *fake;
+        if (ids) {
+            real = keyed("real root", KEY_P256, 3, skid, NULL, 1, "SHA256");
+            fake = keyed("real root", KEY_P256, 4, skid, NULL, 1, "SHA256");
+        } else {
+            cert_next_key_slot(3);
+            real = cert_make("real root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+            cert_next_key_slot(4);
+            fake = cert_make("real root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        const char *how = ids ? "with its key identifier" : "no key identifiers";
+        cert_t *leaf = ids ? keyed("victim", KEY_P256, 5, NULL, fake, 0, "SHA256")
+                           : cert_make("victim", KEY_P256, fake, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *inter = ids ? keyed("fake inter", KEY_P256, 6, NULL, fake, 1, "SHA256")
+                            : cert_make("fake inter", KEY_P384, fake, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *under_inter = ids ? keyed("victim two", KEY_P256, 5, NULL, inter, 0, "SHA256")
+                                  : cert_make("victim two", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+        cert_t *good = ids ? keyed("good", KEY_P256, 5, NULL, real, 0, "SHA256")
+                           : cert_make("good", KEY_P256, real, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        // The made up name, certified by a root that nobody has
+        cert_next_key_slot(7);
+        cert_t *nobody = cert_make("nobody's root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_slot(4);
+        cert_t *crossed = cert_make("real root", KEY_P256, nobody, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        roots(real, NULL, NULL);
+        char name[120];
+        server_cfg_t cfg = { .leaf = good, .more = { real } };
+        snprintf(name, sizeof(name), "%s: the real chain, the server sends the root too", how);
+        bundle(name, &cfg, 0);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { fake } };
+        snprintf(name, sizeof(name), "%s: a FAKE root of a table root's name, and a leaf it signed", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf };
+        snprintf(name, sizeof(name), "%s: a leaf signed by the fake, the fake not sent", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = under_inter, .inter = inter, .more = { fake } };
+        snprintf(name, sizeof(name), "%s: fake root, intermediate and leaf", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { fake, real } };
+        snprintf(name, sizeof(name), "%s: the fake root and then the real one", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { real, fake } };
+        snprintf(name, sizeof(name), "%s: the real root and then the fake one", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        cfg = (server_cfg_t){ .leaf = leaf, .more = { crossed, nobody } };
+        snprintf(name, sizeof(name), "%s: the fake name certified by an unknown root", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+        if (!ids) { // two certificates of the name, told apart by trying
+            roots(real, nobody, NULL); // now the signer of that certificate is trusted: the path through it is good
+            snprintf(name, sizeof(name), "%s: the same, that root in the table", how);
+            bundle(name, &cfg, 0);
+        }
+        roots(NULL, NULL, NULL);
+        cfg = (server_cfg_t){ .leaf = good, .more = { real } };
+        snprintf(name, sizeof(name), "%s: an empty table, the server sends the root", how);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// A chain of n intermediates under root, each with a key of its own; the leaf comes back and cfg takes the rest
+static void deep_chain(server_cfg_t *cfg, const cert_t *root, int n)
+{
+    static const char *names[] = { "level 1", "level 2", "level 3", "level 4", "level 5", "level 6", "level 7",
+                                   "level 8", "level 9", "level 10" };
+    const cert_t *chain[10], *top = root;
+    for (int i = 0; i < n; i++) {
+        cert_next_key_slot(5 + i);
+        top = chain[i] = cert_make(names[i], KEY_P256, top, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->leaf = cert_make("deep leaf", KEY_P256, top, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    for (int i = 0; i < n; i++) {
+        cfg->more[i] = chain[n - 1 - i];
+    }
+}
+
+// An untrusted server certificate message of any sort ends in no session
+static void bundle_never_up(const char *name, const server_cfg_t *cfg)
+{
+    for (int v = V12; v <= V13 && env_has_bundle(); v++) {
+        ROW("BUNDLE: %s, 0x%04x", name, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+        conn_t *c = start(&one, &o, PEER_NORMAL);
+        pump(c);
+        CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0, "state %u ret %d", c->r.state, c->ret);
+        drop(c);
+    }
+}
+
+static void rows_bundle_chains(void)
+{
+    cert_next_key_slot(3);
+    cert_t *root = cert_make("deep root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg;
+    roots(root, NULL, NULL);
+    deep_chain(&cfg, root, 5);
+    bundle("five intermediates", &cfg, 0);
+    deep_chain(&cfg, root, 6);
+    bundle("six intermediates", &cfg, env_caps_chain() ? VERIFY_OTHER : 0);
+    deep_chain(&cfg, root, 10);
+    bundle_never_up("ten intermediates", &cfg);
+    cfg.more[9] = NULL;
+    cfg.more[8] = NULL;
+    cfg.more[0] = NULL; // and the next one down: no path
+    bundle_never_up("a chain with its top intermediate missing", &cfg);
+
+    cfg = server_of(V13, leaf256);
+    cfg.inter = NULL;
+    roots(root256, NULL, NULL);
+    bundle("a server that sends no intermediates", &cfg, VERIFY_NOT_TRUSTED);
+
+    cfg = server_of(V13, leaf256);
+    cfg.more[0] = cert_make("unrelated 521", KEY_P521, NULL, NULL, 1, -DAY, 2 * DAY, "SHA512");
+    bundle("an unneeded secp521r1 certificate in the list", &cfg, 0);
+
+    cert_t *sha1_inter = cert_make("inter signed with sha1", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cfg = server_of(V13, cert_make("under sha1 inter", KEY_P256, sha1_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.inter = sha1_inter;
+    bundle_never_up("an intermediate signed with SHA-1, under a table root", &cfg);
+
+    // A root that signed itself with SHA-1, sent along by the server, is passed over; a certificate of its name with
+    // another key is not trusted by that
+    cert_next_key_slot(9);
+    cert_t *old_sha1 = cert_make("sha1 root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cert_next_key_slot(10);
+    cert_t *fake_sha1 = cert_make("sha1 root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cfg = server_of(V13, cert_make("under sha1 root", KEY_P256, old_sha1, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = old_sha1;
+    roots(old_sha1, NULL, NULL);
+    bundle("a root that signed itself with SHA-1, sent by the server too", &cfg, 0);
+    cfg = server_of(V13, cert_make("under fake sha1", KEY_P256, fake_sha1, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = fake_sha1;
+    bundle_never_up("a FAKE root signed with SHA-1, of a table root's name", &cfg);
+    roots(root256, NULL, NULL);
+
+    cert_next_serial(0);
+    cfg = server_of(V13, cert_make("serial zero leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    bundle("a leaf with serial number 0 under a table root", &cfg, 0);
+
+    // The handshake messages in other records: the Certificate message in pieces, and all messages in one record
+    cert_t *big_root = root_rsa4096;
+    cert_next_key_slot(8);
+    cert_t *big_inter = cert_make("big inter", KEY_RSA4096, big_root, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *big_leaf = cert_make("big leaf", KEY_RSA2048, big_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    static const int sizes[] = { 16384, 1500, 333, 61 };
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        char name[120];
+        cfg = (server_cfg_t){ .leaf = big_leaf, .inter = big_inter, .more = { big_root, root256, root384 },
+                              .repack = sizes[i] };
+        roots(big_root, NULL, NULL);
+        snprintf(name, sizeof(name), "handshake records of %d bytes", sizes[i]);
+        bundle(name, &cfg, 0);
+        roots(root256, NULL, NULL);
+        snprintf(name, sizeof(name), "handshake records of %d bytes, root not in the table", sizes[i]);
+        bundle(name, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// One BUNDLE connection that ends the given way, with everything of it and of its server given back
+static void bundle_and_end(const server_cfg_t *cfg, int steps, int all)
+{
+    open_t o = { .trust = TLS_TRUST_BUNDLE, .sni = "leaf.test" };
+    conn_t *c = start(cfg, &o, PEER_NORMAL);
+    if (steps < 0) {
+        pump(c);
+    }
+    for (int i = 0; i < steps && c->r.state == TLS_STATE_HANDSHAKING; i++) {
+        step(c, NULL, 0, 0);
+    }
+    if (all) {
+        tls_close_all();
+    } else {
+        drop(c);
+    }
+    CHECK(tls_sessions_open() == 0, "sessions still open");
+    server_free(c->srv);
+    c->srv = NULL;
+}
+
+static void rows_bundle_memory(void)
+{
+    if (!env_has_bundle() || !server_heap_live()) {
+        return;
+    }
+    roots(root256, root_rsa, NULL);
+    server_cfg_t good = server_of(V13, leaf256), bad = server_of(V13, leaf384), pieces = server_of(V12, leaf_rsa);
+    pieces.repack = 200;
+    static const struct { const char *name; int which, steps, all; } way[] = {
+        { "established then closed", 0, -1, 0 },  { "established then close_all", 0, -1, 1 },
+        { "refused", 1, -1, 0 },                  { "closed after one step", 0, 1, 0 },
+        { "closed after two steps", 0, 2, 0 },    { "close_all after two steps", 0, 2, 1 },
+        { "closed after three steps", 0, 3, 0 },  { "records in pieces", 2, -1, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(way) / sizeof(way[0]); i++) {
+        const server_cfg_t *cfg = (way[i].which == 0) ? &good : (way[i].which == 1) ? &bad : &pieces;
+        ROW("BUNDLE memory: %s", way[i].name);
+        size_t base = 0;
+        for (int n = 0; n < 12; n++) {
+            if (n == 4) { // after what the libraries allocate once
+                base = server_heap_live();
+            }
+            bundle_and_end(cfg, way[i].steps, way[i].all);
+        }
+        size_t live = server_heap_live();
+        CHECK(live <= base, "%zu bytes more after eight connections", live - base);
+    }
+}
+
+// PIN: the leaf's key is the identity. Chain, dates and name are not looked at; key usage and extended key usage are,
+// and so is the handshake signature
+static conn_t *pinned(const server_cfg_t *cfg, const cert_t *pin_of, int peer)
+{
+    static uint8_t pin[TLS_PIN_LEN];
+    cert_spki_sha256(pin_of, pin);
+    open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
+    conn_t *c = start(cfg, &o, peer);
+    pump(c);
+    return c;
+}
+
 static void rows_pin(void)
 {
-    uint8_t pin[32];
-    cert_spki_sha256(leaf_wrong_name, pin);
-    for (int v = V12; v <= V13; v++) {
-        ROW("PIN: the right key, wrong name, unknown root, 0x%04x", v);
-        server_cfg_t cfg = server_of(v, leaf_wrong_name);
-        open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
-        conn_t *c = start(&cfg, &o, PEER_NORMAL);
-        pump(c);
-        expect_up(c, v, 0, 29, v == V12, leaf_wrong_name);
-        drop(c);
+    // The same key as leaf256 (P-256, the same slot of the key store) under other faults
+    cert_t *self = cert_make("self signed", KEY_P256, NULL, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_inter = cert_make("inter expired", KEY_P256, root256, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *under_old = cert_make("under expired inter", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *not_ca = cert_make("inter not a ca", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_not_ca = cert_make("under it", KEY_P256, not_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *namesake = cert_make("root256", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *forged = cert_make("forged", KEY_P256, namesake, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_next_constraints("critical,CA:TRUE,pathlen:0");
+    cert_t *short_path = cert_make("inter pathlen", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter_below = cert_make("inter below", KEY_P384, short_path, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *too_deep = cert_make("too deep", KEY_P256, inter_below, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    cert_next_name_constraints("permitted;DNS:example.org");
+    cert_t *bound = cert_make("inter constrained", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *outside = cert_make("outside", KEY_P256, bound, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1 = cert_make("sha1 leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    // Under an intermediate that is sent, the library gets past "no signer" and reports what else it finds
+    cert_t *old_leaf = cert_make("old under inter", KEY_P256, inter256, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *new_leaf = cert_make("new under inter", KEY_P256, inter256, "leaf.test", 0, 9 * DAY, 90 * DAY, "SHA256");
+    cert_t *namesake_inter = cert_make("inter256", KEY_P384, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *bad_sig = cert_make("bad under inter", KEY_P256, namesake_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1_under = cert_make("sha1 under inter", KEY_P256, inter256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    // Further odd things among the certificates sent along
+    cert_t *old_not_ca = cert_make("inter old not a ca", KEY_P256, root256, NULL, 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *weak_inter = cert_make("inter weak", KEY_RSA1024, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *under_weak = cert_make("under weak inter", KEY_P256, weak_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sha1_inter = cert_make("inter sha1", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cert_t *under_sha1 = cert_make("under sha1 inter", KEY_P256, sha1_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_root = cert_make("old root sent", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_only = cert_make("client only", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("serverAuth");
+    cert_t *server_use = cert_make("server use", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_usage("critical,cRLSign");
+    cert_t *wrong_usage = cert_make("usage", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *weak = cert_make("weak", KEY_RSA1024, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
 
-        ROW("PIN: another key, 0x%04x", v);
-        cfg = server_of(v, leaf384);
-        c = start(&cfg, &o, PEER_NORMAL);
-        pump(c);
-        expect_failed(c, TLS_FAIL_PIN_MISMATCH);
+    struct { const char *name; const cert_t *leaf, *inter; long clock; const cert_t *inter2; } up[] = {
+        { "wrong name, unknown root", leaf_wrong_name, NULL, 0, NULL },
+        { "an expired certificate", leaf_expired, NULL, 0, NULL },
+        { "a certificate not yet valid", leaf_future, NULL, 0, NULL },
+        { "a good certificate, the clock two years on", leaf256, inter256, 730, NULL },
+        { "a self-signed certificate", self, NULL, 0, NULL },
+        { "no intermediate sent", leaf256, NULL, 0, NULL },
+        { "an expired intermediate", under_old, old_inter, 0, NULL },
+        { "an issuer that is not a CA", under_not_ca, not_ca, 0, NULL },
+        { "a forged signature under a CA's name, expired", forged, NULL, 0, NULL },
+        { "a certificate signed with SHA-1", sha1, NULL, 0, NULL },
+        { "an expired leaf under its intermediate", old_leaf, inter256, 0, NULL },
+        { "a leaf not yet valid under its intermediate", new_leaf, inter256, 0, NULL },
+        { "a signature the intermediate sent does not verify", bad_sig, inter256, 0, NULL },
+        { "a leaf signed with SHA-1 under its intermediate", sha1_under, inter256, 0, NULL },
+        { "a chain longer than an issuer allows", too_deep, inter_below, 0, short_path },
+        { "a name outside the issuer's name constraints", outside, bound, 0, NULL },
+        { "a certificate for server authentication", server_use, NULL, 0, NULL },
+        { "an RSA leaf", leaf_rsa, NULL, 0, NULL },
+        { "an expired certificate that is no CA sent along", leaf256, old_not_ca, 0, NULL },
+        { "an intermediate with an RSA key of 1024 bits", under_weak, weak_inter, 0, NULL },
+        { "an intermediate signed with SHA-1", under_sha1, sha1_inter, 0, NULL },
+        { "an unrelated expired root sent along", leaf256, inter256, 0, old_root },
+        { "a P-384 leaf", leaf384, NULL, 0, NULL },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
+            ROW("PIN: the right key, %s, 0x%04x", up[i].name, v);
+            env_set_clock(now + (uint32_t)(up[i].clock * DAY));
+            server_cfg_t cfg = server_of(v, up[i].leaf);
+            cfg.inter = up[i].inter;
+            cfg.more[0] = up[i].inter2;
+            conn_t *c = pinned(&cfg, up[i].leaf, PEER_NORMAL);
+            expect_up(c, v, 0, env_group(v), v == V12, up[i].leaf);
+            CHECK(stats_of(c, NULL).time_source == TLS_TIME_SNTP, "time source %u", stats_of(c, NULL).time_source);
+            exchange(c);
+            env_set_clock(now);
+        }
+
+        // The pin is of another key than the leaf's
+        cert_t *other = cert_make("other leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        struct { const char *name; const cert_t *leaf, *inter, *pin_of; uint32_t bits; } no[] = {
+            { "another key", leaf384, NULL, leaf_wrong_name, VERIFY_NOT_TRUSTED },
+            { "another key, good chain and name", leaf256, inter256, other, VERIFY_NOT_TRUSTED },
+            { "the key of the intermediate sent", leaf256, inter256, inter256, VERIFY_NOT_TRUSTED },
+            { "another key and an expired certificate", leaf_expired, NULL, leaf_rsa, VERIFY_NOT_TRUSTED },
+            { "another key and a certificate for client authentication", client_only, NULL, other,
+              VERIFY_NOT_TRUSTED | VERIFY_EXT_KEY_USAGE },
+        };
+        for (unsigned i = 0; i < sizeof(no) / sizeof(no[0]); i++) {
+            ROW("PIN: %s, 0x%04x", no[i].name, v);
+            server_cfg_t cfg = server_of(v, no[i].leaf);
+            cfg.inter = no[i].inter;
+            conn_t *c = pinned(&cfg, no[i].pin_of, PEER_NORMAL);
+            expect_failed(c, TLS_FAIL_PIN_MISMATCH);
+            CHECK(c->r.verify_flags == no[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, no[i].bits);
+        }
+
+        ROW("PIN: the right key, a certificate for client authentication only, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, client_only);
+        conn_t *c = pinned(&cfg, client_only, PEER_NORMAL);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_EXT_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
+
+        ROW("PIN: the right key, a key usage without signatures, 0x%04x", v);
+        cfg = server_of(v, wrong_usage);
+        c = pinned(&cfg, wrong_usage, PEER_NORMAL);
+        if (v == V12) { // the OpenSSL server has no suite for such a key, and says so itself
+            expect_failed(c, TLS_FAIL_NONE);
+            CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
+        }
+
+        ROW("PIN: the right key, RSA of 1024 bits, 0x%04x", v);
+        cfg = server_of(v, weak);
+        c = pinned(&cfg, weak, PEER_NORMAL);
+        if (env_takes_short_rsa_pin()) {
+            expect_up(c, v, 0, env_group(v), v == V12, weak);
+            drop(c);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == VERIFY_BAD_KEY, "verify 0x%x", c->r.verify_flags);
+        }
+
+        // A server that shows the pinned certificate and does not have its key
+        for (int custom_too = 0; custom_too < 2; custom_too++) {
+            ROW("%s: the certificate shown, the handshake signed with another key, 0x%04x",
+                custom_too ? "CUSTOM" : "PIN", v);
+            cert_t *victim = cert_make("other victim", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+            cert_t *impostor = cert_make("impostor", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+            cfg = server_of(v, impostor);
+            cfg.shown_key = victim;
+            // The rewritten certificate is signed with the leaf's own key, which is the root's (one key per type in
+            // the key store): the chain is good, so only the handshake signature can refuse it
+            c = custom_too ? custom(&cfg, root256, PEER_NORMAL, 0) : pinned(&cfg, victim, PEER_NORMAL);
+            expect_failed(c, TLS_FAIL_NONE);
+            CHECK(c->r.verify_flags == 0, "verify 0x%x", c->r.verify_flags);
+        }
     }
+
+    ROW("PIN: a server with an empty Certificate message");
+    server_cfg_t cfg = server_of(V12, leaf256);
+    conn_t *c = pinned(&cfg, leaf256, PEER_EMPTY_CERT);
+    CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+          c->r.verify_flags == 0, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret, c->r.fail_reason,
+          c->r.verify_flags);
+    CHECK(tls_sessions_open() == 0, "session still there");
+    ROW("PIN: a server with no Certificate message");
+    c = pinned(&cfg, leaf256, PEER_NO_CERT);
+    CHECK(c->r.state == TLS_STATE_FAILED && c->ret < 0 && c->r.fail_reason == TLS_FAIL_NONE &&
+          c->r.verify_flags == 0, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret, c->r.fail_reason,
+          c->r.verify_flags);
+    CHECK(tls_sessions_open() == 0, "session still there");
+
     ROW("PIN without a name");
-    server_cfg_t cfg = server_of(V13, leaf_wrong_name);
+    cfg = server_of(V13, leaf_wrong_name);
+    static uint8_t pin[TLS_PIN_LEN];
+    cert_spki_sha256(leaf_wrong_name, pin);
     open_t o = { .trust = TLS_TRUST_PIN, .pin = pin };
-    conn_t *c = start(&cfg, &o, PEER_NORMAL);
+    c = start(&cfg, &o, PEER_NORMAL);
     pump(c);
     CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d", c->r.state, c->ret);
     CHECK(!strcmp(server_sni(c->srv), ""), "SNI sent");
     drop(c);
+
+    ROW("PIN leaves nothing behind for CUSTOM: the same server, another root");
+    cfg = server_of(V13, leaf_other);
+    c = custom(&cfg, root256, PEER_NORMAL, 0);
+    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+}
+
+// Two things wrong at once, or a fault that is not the leaf's: the bits decide the status the program sees
+static void rows_multi_fault(void)
+{
+    cert_t *old_inter = cert_make("inter expired", KEY_P256, root256, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *early_inter = cert_make("inter future", KEY_P256, root256, NULL, 1, 365 * DAY, 730 * DAY, "SHA256");
+    cert_t *good = cert_make("under old inter", KEY_P256, old_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *bad_name = cert_make("under old inter", KEY_P256, old_inter, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *early = cert_make("under early inter", KEY_P256, early_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *other_name = cert_make("untrusted", KEY_P256, other_root, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *other_old = cert_make("untrusted", KEY_P256, other_root, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *other_old_name = cert_make("untrusted", KEY_P256, other_root, "other.test", 0, -10 * DAY, -DAY,
+                                       "SHA256");
+    cert_t *old_name = cert_make("expired name", KEY_P256, root256, "other.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_t *old_ca = cert_make("old ca", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *twin_ca = cert_make("old ca", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cert_t *under_twin = cert_make("under twin", KEY_P256, twin_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_ca_name = cert_make("old ca leaf", KEY_P256, old_ca, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *old_ca_old = cert_make("old ca leaf", KEY_P256, old_ca, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_other = cert_make("untrusted", KEY_P256, other_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_old = cert_make("client old", KEY_P256, root256, "leaf.test", 0, -10 * DAY, -DAY, "SHA256");
+    cert_next_eku("clientAuth");
+    cert_t *client_name = cert_make("client name", KEY_P256, root256, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_constraints("critical,CA:TRUE,pathlen:0");
+    cert_t *short_path = cert_make("inter pathlen", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter_below = cert_make("inter below", KEY_P384, short_path, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *too_deep = cert_make("too deep", KEY_P256, inter_below, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    struct { const char *name; const cert_t *ca, *leaf, *inter; uint32_t bits; const cert_t *inter2; } t[] = {
+        { "untrusted and for client authentication", root256, client_other, NULL,
+          VERIFY_NOT_TRUSTED | VERIFY_EXT_KEY_USAGE, NULL },
+        { "expired and for client authentication", root256, client_old, NULL,
+          VERIFY_EXPIRED | VERIFY_EXT_KEY_USAGE, NULL },
+        { "the wrong name and for client authentication", root256, client_name, NULL,
+          VERIFY_NAME | VERIFY_EXT_KEY_USAGE, NULL },
+        { "a chain longer than an issuer allows", root256, too_deep, inter_below, VERIFY_NOT_TRUSTED, short_path },
+        { "untrusted and the wrong name", root256, other_name, NULL, VERIFY_NOT_TRUSTED | VERIFY_NAME, NULL },
+        { "untrusted and expired", root256, other_old, NULL, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED, NULL },
+        { "expired and the wrong name", root256, old_name, NULL, VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "untrusted, expired and the wrong name", root256, other_old_name, NULL,
+          VERIFY_NOT_TRUSTED | VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired intermediate", root256, good, old_inter, VERIFY_EXPIRED, NULL },
+        { "an intermediate not yet valid", root256, early, early_inter, VERIFY_FUTURE, NULL },
+        { "an expired intermediate and the wrong name", root256, bad_name, old_inter, VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired intermediate and untrusted", other_root, good, old_inter, VERIFY_NOT_TRUSTED | VERIFY_EXPIRED, NULL },
+        { "an expired CA with a namesake that signed the leaf", old_ca, under_twin, NULL, VERIFY_NOT_TRUSTED, NULL },
+        { "an expired CA and the wrong name", old_ca, old_ca_name, NULL, VERIFY_EXPIRED | VERIFY_NAME, NULL },
+        { "an expired CA and an expired leaf", old_ca, old_ca_old, NULL, VERIFY_EXPIRED, NULL },
+    };
+    for (int v = V12; v <= V13; v++) {
+        for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            ROW("CUSTOM: %s, 0x%04x", t[i].name, v);
+            server_cfg_t cfg = server_of(v, t[i].leaf);
+            cfg.inter = t[i].inter;
+            cfg.more[0] = t[i].inter2;
+            conn_t *c = custom(&cfg, t[i].ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == t[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, t[i].bits);
+        }
+    }
 }
 
 static void rows_versions_alerts(void)
@@ -1016,32 +1793,106 @@ static void rows_versions_alerts(void)
 
 static void rows_entropy_mid_handshake(void)
 {
-    for (int after = 0; after < 2; after++) {
-        for (int v = V12; v <= V13; v++) {
-            ROW("entropy source dies %s, 0x%04x", after ? "after the ClientHello" : "before the first step", v);
-            set_ca(root256, 7);
-            open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
-            server_cfg_t cfg = server_of(v, leaf256);
-            conn_t *c = start(&cfg, &o, PEER_NORMAL);
-            if (after) {
-                step(c, NULL, 0, 0);
-                CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+    uint8_t pin[32];
+    cert_spki_sha256(leaf256, pin);
+    for (int pinned = 0; pinned < 2; pinned++) {
+        for (int after = 0; after < 2; after++) {
+            for (int v = V12; v <= V13; v++) {
+                ROW("entropy source dies %s, 0x%04x%s", after ? "after the ClientHello" : "before the first step", v,
+                    pinned ? ", PIN" : "");
+                set_ca(root256, 7);
+                open_t o = { .trust = pinned ? TLS_TRUST_PIN : TLS_TRUST_CUSTOM, .ca_tag = 7, .pin = pin,
+                             .sni = "leaf.test" };
+                server_cfg_t cfg = server_of(v, leaf256);
+                conn_t *c = start(&cfg, &o, PEER_NORMAL);
+                if (after) {
+                    step(c, NULL, 0, 0);
+                    CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+                }
+                env_entropy(0);
+                pump(c);
+                env_entropy(1);
+                // TLS 1.3 may need nothing random after its ClientHello, and then finishes
+                if (after && v == V13 && c->r.state == TLS_STATE_ESTABLISHED) {
+                    drop(c);
+                    continue;
+                }
+                expect_failed(c, TLS_FAIL_NO_ENTROPY);
             }
-            env_entropy(0);
-            pump(c);
-            env_entropy(1);
-            // TLS 1.3 may need nothing random after its ClientHello, and then finishes
-            if (after && v == V13 && c->r.state == TLS_STATE_ESTABLISHED) {
-                drop(c);
-                continue;
-            }
-            expect_failed(c, TLS_FAIL_NO_ENTROPY);
         }
+    }
+    // A handshake costs one seed after OPEN, however much it draws
+    static const char *asked[] = { NULL, "P-256", "P-384" };
+    for (int i = 0; i < 3; i++) {
+        for (int v = V12; v <= V13; v++) {
+            for (int pinned = 0; pinned < 2; pinned++) {
+                ROW("seeds of a handshake, group %s, 0x%04x%s", asked[i] ? asked[i] : "default", v,
+                    pinned ? ", PIN" : "");
+                set_ca(root256, 7);
+                open_t o = { .trust = pinned ? TLS_TRUST_PIN : TLS_TRUST_CUSTOM, .ca_tag = 7, .pin = pin,
+                             .sni = "leaf.test" };
+                server_cfg_t cfg = server_of(v, leaf256);
+                cfg.groups = asked[i];
+                conn_t *c = start(&cfg, &o, PEER_NORMAL);
+                uint32_t before = env_seeds();
+                pump(c);
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d", c->r.state, c->ret);
+                exchange(c);
+                uint32_t seeds = env_seeds() - before;
+                // Where the key share offered at OPEN is the one taken, one draw follows OPEN; else there are more
+                int more = (v == V12) || asked[i];
+                CHECK(env_reseeds_per_draw() || (seeds == 1), "%u seeds", (unsigned)seeds);
+                {
+                    // The source dies as the handshake's seed has been given: what draws later must notice it
+                    set_ca(root256, 7);
+                    c = start(&cfg, &o, PEER_NORMAL);
+                    env_entropy_dies_after_next_seed();
+                    pump(c);
+                    env_entropy(1);
+                    // (a handshake with one draw only has nothing left to notice it with)
+                    if (c->r.state == TLS_STATE_ESTABLISHED) {
+                        CHECK(!env_reseeds_per_draw() && !more, "established");
+                        drop(c);
+                    } else {
+                        expect_failed(c, TLS_FAIL_NO_ENTROPY);
+                    }
+                }
+                tls_close_all();
+            }
+        }
+    }
+
+    // A server that asks for another group: the second key share is a draw after OPEN
+    static const char *groups[] = { "P-256", "P-384" };
+    for (int i = 0; i < 2; i++) {
+        ROW("entropy source dies before the second key share, %s", groups[i]);
+        set_ca(root256, 7);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
+        server_cfg_t cfg = server_of(V13, leaf256);
+        cfg.groups = groups[i];
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        step(c, NULL, 0, 0);
+        CHECK(c->r.state == TLS_STATE_HANDSHAKING && c->hello_len, "no ClientHello");
+        env_entropy(0);
+        pump(c);
+        env_entropy(1);
+        CHECK(c->hrr, "no HelloRetryRequest from the server");
+        CHECK(c->hello2_len == 0, "a second ClientHello without a source");
+        expect_failed(c, TLS_FAIL_NO_ENTROPY);
+    }
+    for (int v = V12; v <= V13; v++) {
+        ROW("entropy source dies on an established session, which draws nothing, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
+        env_entropy(0);
+        exchange(c);
+        env_entropy(1);
     }
     ROW("and the next session works again");
     server_cfg_t cfg = server_of(V13, leaf256);
     conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-    expect_up(c, V13, 0, 29, 0, leaf256);
+    expect_up(c, V13, 0, env_group(V13), 0, leaf256);
     drop(c);
 }
 
@@ -1100,8 +1951,8 @@ static void rows_abort_slots_steps(void)
         step(c0, NULL, 0, 0);
         step(c1, NULL, 0, 0);
     }
-    expect_up(c0, V13, 0, 29, 0, leaf256);
-    expect_up(c1, V13, 0, 29, 0, leaf256);
+    expect_up(c0, V13, 0, env_group(V13), 0, leaf256);
+    expect_up(c1, V13, 0, env_group(V13), 0, leaf256);
 
     ROW("an OPEN into a used slot frees what it held");
     uint16_t old = c0->tag;
@@ -1115,7 +1966,7 @@ static void rows_abort_slots_steps(void)
     CHECK(tls_step(0, c0->tag, 0x80, NULL, 0, NULL, 0, out, &a, &b, &r) == ESP_ERR_INVALID_ARG, "unknown flag");
     CHECK(tls_step(0, (uint16_t)(c0->tag + 50), 0, NULL, 0, NULL, 0, out, &a, &b, &r) == ESP_ERR_NOT_FOUND, "tag");
     pump(c0);
-    expect_up(c0, V13, 0, 29, 0, leaf256);
+    expect_up(c0, V13, 0, env_group(V13), 0, leaf256);
 
     ROW("more plaintext than a step's output holds");
     CHECK(tls_step(0, c0->tag, 0, NULL, 0, big, 1536, out, &a, &b, &r) != ESP_ERR_NOT_FOUND, "step");
@@ -1148,7 +1999,7 @@ static void rows_retry(void)
                     hello_t a, b;
                     parse_hello(c->hello, c->hello_len, &a);
                     parse_hello(c->hello2, c->hello2_len, &b);
-                    CHECK(a.n_shares == 1 && a.shares[0] == 29 && a.share_len[0] == 32, "first share");
+                    CHECK(shares_are(&a, env_hello(0)), "first shares: %d, %u", a.n_shares, a.shares[0]);
                     CHECK(b.n_key_share_ext == 1 && b.n_shares == 1 && b.shares[0] == group[g].id &&
                           b.share_len[0] == group[g].len, "second hello: %d shares, %u of %d bytes", b.n_shares,
                           b.shares[0], b.share_len[0]);
@@ -1167,14 +2018,22 @@ static void rows_retry(void)
 static void rows_no_common_group(void)
 {
     static const char *group13[] = { "X25519MLKEM768", "SecP256r1MLKEM768", "x448", "ffdhe2048" };
+    static const uint16_t id13[] = { 4588, 4587, 30, 256 };
     for (unsigned i = 0; i < sizeof(group13) / sizeof(group13[0]); i++) {
         ROW("a TLS 1.3 server with %s only", group13[i]);
-        if (env_has_hybrid() && strstr(group13[i], "MLKEM")) {
-            continue;
+        const env_hello_t *h = env_hello(0);
+        int offered = 0;
+        for (int j = 0; j < h->n_groups; j++) {
+            offered |= (h->groups[j] == id13[i]);
         }
         server_cfg_t cfg = server_of(V13, leaf256);
         cfg.groups = group13[i];
         conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
+        if (offered) {
+            expect_up(c, V13, 0, id13[i], 0, leaf256);
+            exchange(c);
+            continue;
+        }
         expect_failed(c, TLS_FAIL_NONE);
         CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
     }
@@ -1205,7 +2064,7 @@ static void rows_tls12_policy(void)
         cfg.ciphers12 = pick[i].list;
         cfg.server_order = pick[i].server_order;
         conn_t *c = custom(&cfg, pick[i].rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, pick[i].want, 29, 1, leaf);
+        expect_up(c, V12, pick[i].want, env_group(V12), 1, leaf);
         drop(c);
     }
 
@@ -1232,7 +2091,7 @@ static void rows_tls12_policy(void)
         const cert_t *leaf = rsa ? leaf_rsa : leaf256;
         server_cfg_t cfg = server_of(V12, leaf);
         conn_t *c = custom(&cfg, rsa ? root_rsa : root256, PEER_NORMAL, 0);
-        expect_up(c, V12, 0, 29, 1, leaf);
+        expect_up(c, V12, 0, env_group(V12), 1, leaf);
         CHECK(server_client_hellos(c->srv) == 1 && c->alerts_out == 0, "before the request");
         CHECK(server_renegotiate(c->srv), "the server could not ask");
         from_server(c);
@@ -1272,7 +2131,7 @@ static void rows_record_sizes(void)
                 cfg.suites13 = suite[s].name;
             }
             conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-            expect_up(c, suite[s].version, suite[s].id, 29, suite[s].version == V12, leaf256);
+            expect_up(c, suite[s].version, suite[s].id, env_group(suite[s].version), suite[s].version == V12, leaf256);
             step(c, NULL, 0, 0); // takes what is left of the handshake (session tickets)
             CHECK(c->to_client_len == 0, "%d bytes waiting", c->to_client_len);
 
@@ -1332,7 +2191,7 @@ static void chain_row(int version, const chain_t *k, const char *sigalg, int has
     cfg.inter = k->inter;
     cfg.sigalgs = sigalg;
     conn_t *c = custom(&cfg, k->root, PEER_NORMAL, 0);
-    expect_up(c, version, 0, 29, version == V12, k->leaf);
+    expect_up(c, version, 0, env_group(version), version == V12, k->leaf);
     if (hash) {
         int got_hash = 0, got_pss = -1;
         CHECK(server_signature(c->srv, &got_hash, &got_pss) && got_hash == hash && got_pss == pss,
@@ -1409,7 +2268,7 @@ static void rows_sha512_preferred(void)
             cfg.sigalgs = list;
             cfg.server_order = order;
             conn_t *c = custom(&cfg, p384 ? root384 : root256, PEER_NORMAL, 0);
-            expect_up(c, V12, 0, 29, 1, leaf);
+            expect_up(c, V12, 0, env_group(V12), 1, leaf);
             int hash = 0, pss = 0;
             CHECK(server_signature(c->srv, &hash, &pss), "no signature");
             if (env_offers_ecdsa_sha512() && order) {
@@ -1438,13 +2297,20 @@ static void rows_p521(void)
         server_cfg_t cfg = server_of(v, leaf256);
         cfg.more[0] = unneeded;
         conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-        expect_up(c, v, 0, 29, v == V12, leaf256);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
         drop(c);
         ROW("secp521r1: the same in the middle of the list, 0x%04x", v);
         cfg.more[1] = inter256;
         c = custom(&cfg, root256, PEER_NORMAL, 0);
-        expect_up(c, v, 0, 29, v == V12, leaf256);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
         drop(c);
+        ROW("secp521r1: a CA's signature on the leaf, 0x%04x", v);
+        {
+            uint8_t der[4096], reject = 0xAA;
+            int n = cert_der(root521, der, sizeof(der));
+            CHECK(tls_set_ca(der, n, 7, &reject) == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_CURVE,
+                  "reject %u", reject);
+        }
         ROW("secp521r1: an intermediate's signature on the leaf, 0x%04x", v);
         server_cfg_t deeper = server_of(v, under_inter);
         cfg = deeper;
@@ -1468,8 +2334,12 @@ static void rows_p521(void)
     ROW("secp521r1 leaf key, TLS 1.3: its signature algorithm is not offered");
     server_cfg_t cfg = server_of(V13, leaf521);
     conn_t *c = custom(&cfg, root256, PEER_NORMAL, 0);
-    expect_failed(c, TLS_FAIL_NONE);
-    CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+    if (env_alerts_p521_server()) {
+        expect_failed(c, TLS_FAIL_NONE);
+        CHECK(c->r.alert_in == 40, "alert %u", c->r.alert_in);
+    } else {
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+    }
     ROW("secp521r1 leaf key, TLS 1.2: refused");
     cfg = server_of(V12, leaf521);
     c = custom(&cfg, root256, PEER_NORMAL, 0);
@@ -1546,8 +2416,6 @@ static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca,
 }
 
 #define SHAPE(...) cert_next_shape(&(cert_shape_t){ __VA_ARGS__ })
-#define VERIFY_KEY_USAGE 0x800u
-#define VERIFY_BAD_KEY   0x10000u
 
 static void rows_trust(void)
 {
@@ -1581,7 +2449,8 @@ static void rows_trust(void)
         ROW("an intermediate with an unknown critical extension, 0x%04x", v);
         cfg.version_min = cfg.version_max = v;
         conn_t *c = custom(&cfg, root, PEER_NORMAL, 0);
-        expect_failed(c, TLS_FAIL_NONE);
+        // wolfSSL reads the certificate and rejects it (93); Mbed TLS cannot parse it (13)
+        expect_failed(c, env_parses_unknown_critical() ? TLS_FAIL_CERT_VERIFY : TLS_FAIL_NONE);
     }
     cfg.version_min = cfg.version_max = 0;
     SHAPE(.constraints = "critical,CA:TRUE,pathlen:0");
@@ -1604,6 +2473,7 @@ static void rows_trust(void)
         conn_t *c = start(&cfg, &o, PEER_NORMAL);
         pump(c);
         expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == VERIFY_EXT_KEY_USAGE, "verify 0x%x", c->r.verify_flags);
     }
     SHAPE(.key_usage = "critical,keyAgreement");
     cfg.leaf = cert_make("key agreement", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
@@ -1628,12 +2498,13 @@ static void rows_trust(void)
     for (int i = 0; i < 8; i++) {
         cfg.more[i] = deep[7 - i];
     }
-    refused("nine intermediates: a list past the guard's limit", &cfg, root, 0x100u);
+    refused("nine intermediates", &cfg, root, env_caps_chain() ? VERIFY_OTHER : 0xFFFFFFFFu);
 
     static const struct { const char *name; cert_shape_t shape; } upload[] = {
         { "keyUsage without keyCertSign", { .key_usage = "critical,digitalSignature" } },
         { "CA:FALSE with keyCertSign", { .constraints = "critical,CA:FALSE" } },
         { "no basicConstraints", { .constraints = "" } },
+        { "CA:FALSE without keyUsage", { .constraints = "critical,CA:FALSE", .key_usage = "" } },
     };
     for (unsigned i = 0; i < sizeof(upload) / sizeof(upload[0]); i++) {
         ROW("SET_CA refused: %s", upload[i].name);
@@ -1657,7 +2528,7 @@ static void rows_trust(void)
         open_t o = { .trust = TLS_TRUST_PIN, .pin = pin, .sni = "leaf.test" };
         conn_t *c = start(&cfg, &o, PEER_NORMAL);
         pump(c);
-        expect_up(c, v, 0, 29, v == V12, leaf256);
+        expect_up(c, v, 0, env_group(v), v == V12, leaf256);
         drop(c);
         for (unsigned i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
             ROW("PIN: %s, 0x%04x", wrong[i].name, v);
@@ -1677,6 +2548,924 @@ static void rows_trust(void)
     }
 }
 
+// A server name as a C64 may ask it, against a certificate that carries exactly that name. want 0: comes up; else the
+// verify bits of the refusal
+static void named(const char *asked, const char *san, uint32_t want)
+{
+    cert_t *leaf = cert_make("server names leaf", KEY_P256, root256, san, 0, -DAY, 2 * DAY, "SHA256");
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        ROW("server name '%s' against %s, 0x%04x", asked, san, v);
+        server_cfg_t cfg = server_of(v, leaf);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = asked };
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        pump(c);
+        if (!want) {
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u reason %u verify 0x%x", c->r.state, c->r.fail_reason,
+                  c->r.verify_flags);
+        } else {
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags == want, "verify 0x%x, want 0x%x", c->r.verify_flags, want);
+        }
+        drop(c);
+    }
+}
+
+static void rows_server_names(void)
+{
+    named("nas", "DNS:nas", 0); // one label: a server in the home network
+    named("c64server", "DNS:c64server", 0);
+    named("LOCALHOST", "DNS:localhost", 0);
+    named("leaf.test.", "DNS:leaf.test", env_takes_trailing_dot() ? 0 : VERIFY_NAME);
+    named("leaf.test", "DNS:leaf.test.", env_takes_trailing_dot() ? 0 : VERIFY_NAME);
+    named("other", "DNS:nas", VERIFY_NAME);
+    // Names a strict library does not take at all: a mismatch, not a fault of the module
+    named("a-.lan", "DNS:a-.lan", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("host.123", "DNS:host.123", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("2001:db8::1", "IP:2001:db8::1", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("192.168.1.2", "IP:192.168.1.2", env_takes_odd_names() ? 0 : VERIFY_NAME);
+    named("192.168.1.3", "IP:192.168.1.2", VERIFY_NAME);
+    named("with space.test", "DNS:x.test", VERIFY_NAME);
+    // An underscore is no letter of a host name; names in home networks have one all the same
+    named("my_host.lan", "DNS:my_host.lan", env_takes_underscore() ? 0 : VERIFY_NAME);
+    // wolfSSL matches no wildcard for a name with an internationalised label anywhere in it (review A-2, M3)
+    named("www.xn--bcher-kva.leaf.test", "DNS:www.xn--bcher-kva.leaf.test", 0);
+    named("xn--bcher-kva.leaf.test", "DNS:*.leaf.test", env_takes_idn_wildcard() ? 0 : VERIFY_NAME);
+    named("www.xn--bcher-kva.leaf.test", "DNS:*.xn--bcher-kva.leaf.test", env_takes_idn_wildcard() ? 0 : VERIFY_NAME);
+}
+
+// A good chain (leaf, inter, root) with one more certificate that the way from the leaf to the root does not need.
+// It comes up under CUSTOM, BUNDLE and PIN, whatever is wrong with that certificate. after 0: it is sent before the
+// intermediate, else after it
+static void unneeded(const char *what, const cert_t *root, const cert_t *inter, const cert_t *leaf, const cert_t *extra,
+                     int after)
+{
+    uint8_t pin[32];
+    cert_spki_sha256(leaf, pin);
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+        static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("unneeded: %s, %s, 0x%04x", what, mode[trust], v);
+            server_cfg_t cfg = { .version_min = v, .version_max = v, .leaf = leaf };
+            cfg.inter = after ? inter : extra;
+            cfg.more[0] = after ? extra : inter;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                  c->r.fail_reason, c->r.verify_flags);
+            drop(c);
+        }
+    }
+}
+
+static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca, uint32_t bits);
+
+static void rows_unneeded(void)
+{
+    cert_t *root = cert_make("unneeded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter = cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *leaf = cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *x;
+#define EXTRA(what, ...) do { x = __VA_ARGS__; unneeded(what, root, inter, leaf, x, 1); \
+                              unneeded(what " (first)", root, inter, leaf, x, 0); } while (0)
+    EXTRA("an expired intermediate", cert_make("x expired", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("an intermediate not yet valid",
+          cert_make("x future", KEY_P256, root, NULL, 1, 10 * DAY, 20 * DAY, "SHA256"));
+    EXTRA("an expired issue of the needed intermediate",
+          cert_make("needed inter", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("an RSA-1024 intermediate", cert_make("x short", KEY_RSA1024, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    EXTRA("a SHA-1 intermediate", cert_make("x sha1", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA1"));
+    cert_next_eku("codeSigning");
+    EXTRA("an intermediate for code signing", cert_make("x signing", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    SHAPE(.key_usage = "critical,digitalSignature");
+    EXTRA("a CA without keyCertSign", cert_make("x no sign", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    if (env_takes_any_extra()) {
+        SHAPE(.unknown_critical = 1);
+        EXTRA("an unknown critical extension",
+              cert_make("x unknown", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
+    EXTRA("an expired server certificate",
+          cert_make("x old leaf", KEY_P256, root, "leaf.test", 0, -10 * DAY, -DAY, "SHA256"));
+    EXTRA("the server's certificate again", leaf);
+    EXTRA("last year's server certificate",
+          cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
+    // Issues of the needed intermediate that could not stand on the path: left out, not picked in its place
+    // (Mbed TLS takes the first of the name, and refuses)
+    if (env_takes_any_extra()) {
+        cert_next_eku("codeSigning");
+        EXTRA("the needed intermediate issued for code signing",
+              cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+        EXTRA("the needed intermediate signed with SHA-1",
+              cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA1"));
+        EXTRA("an issue of the needed intermediate with an RSA-1024 key",
+              cert_make("needed inter", KEY_RSA1024, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
+    cert_t *private_ca = cert_make("x private", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    EXTRA("a server certificate of a private CA",
+          cert_make("x private leaf", KEY_P256, private_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    EXTRA("an old self-signed certificate",
+          cert_make("x self", KEY_P256, NULL, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
+    if (env_takes_any_extra()) {
+        EXTRA("a brainpool certificate",
+              cert_make("x brainpool", KEY_BP256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+    }
+    cert_next_key_slot(1);
+    cert_t *other = cert_make("unneeded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    EXTRA("signed under the root's name by another CA of that name",
+          cert_make("x stray", KEY_P256, other, NULL, 1, -DAY, 2 * DAY, "SHA256"));
+#undef EXTRA
+
+    // What is wrong with a certificate that the chain does need stays wrong, whatever else is sent, a second bad issue
+    // of it included
+    static const struct { const char *name; key_type_t key; long from, to; const char *md, *eku, *ku; uint32_t bits; }
+    bad[] = {
+        { "expired", KEY_P256, -10 * DAY, -DAY, "SHA256", NULL, NULL, VERIFY_EXPIRED },
+        { "not yet valid", KEY_P256, 10 * DAY, 20 * DAY, "SHA256", NULL, NULL, VERIFY_FUTURE },
+        { "signed with SHA-1", KEY_P256, -DAY, 2 * DAY, "SHA1", NULL, NULL, VERIFY_BAD_MD },
+        { "for code signing", KEY_P256, -DAY, 2 * DAY, "SHA256", "codeSigning", NULL, VERIFY_EXT_KEY_USAGE },
+        { "without keyCertSign", KEY_P256, -DAY, 2 * DAY, "SHA256", NULL, "critical,digitalSignature",
+          VERIFY_NOT_TRUSTED },
+        { "of RSA 1024", KEY_RSA1024, -DAY, 2 * DAY, "SHA256", NULL, NULL, VERIFY_BAD_KEY },
+    };
+    cert_t *beside = cert_make("x beside", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        if (bad[i].eku && !env_checks_ca_purpose()) {
+            continue;
+        }
+        cert_t *issue[2];
+        for (int k = 0; k < 2; k++) {
+            if (bad[i].eku) {
+                cert_next_eku(bad[i].eku);
+            }
+            if (bad[i].ku) {
+                SHAPE(.key_usage = bad[i].ku);
+            }
+            issue[k] = cert_make("bad needed", bad[i].key, root, NULL, 1, bad[i].from - k, bad[i].to, bad[i].md);
+        }
+        server_cfg_t cfg = { .inter = issue[0], .more = { beside, issue[1] } };
+        cfg.leaf = cert_make("under bad", KEY_P256, issue[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        char what[80];
+        snprintf(what, sizeof(what), "the needed intermediate %s, others sent", bad[i].name);
+        refused(what, &cfg, root, bad[i].bits);
+    }
+}
+
+// ---- how much one Certificate message can cost ----
+
+static int worst_verifications;
+
+// A list that is refused for its size (bits 0x100) or not (want: the verify bits, 0: comes up), with the number of
+// signatures that were checked until then
+static void sized(const char *what, const server_cfg_t *cfg, const cert_t *root, uint32_t want, int most)
+{
+    uint8_t pin[32];
+    cert_spki_sha256(cfg->leaf, pin);
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+        static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("size: %s, %s, 0x%04x", what, mode[trust], v);
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            env_count_verifications();
+            conn_t *c = start(&one, &o, PEER_NORMAL);
+            pump(c);
+            int n = env_verifications();
+            if (!want) {
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                      c->r.fail_reason, c->r.verify_flags);
+            } else {
+                expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                CHECK(c->r.verify_flags == want, "verify 0x%x, want 0x%x", c->r.verify_flags, want);
+            }
+            CHECK((n < 0) || (n <= most), "%d verifications, at most %d", n, most);
+            if (n > worst_verifications) {
+                worst_verifications = n;
+            }
+            drop(c);
+        }
+    }
+}
+
+// A list made to cost: whatever comes of it, no more signatures are checked than a handshake may
+static void hostile(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    set_ca(root, 7);
+    roots(root, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("cost: %s, %s, 0x%04x", what, trust ? "CUSTOM" : "BUNDLE", v);
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            env_count_verifications();
+            conn_t *c = start(&one, &o, PEER_NORMAL);
+            pump(c);
+            int n = env_verifications();
+            CHECK(n <= 16, "%d verifications, at most 16", n);
+            worst_verifications = (n > worst_verifications) ? n : worst_verifications;
+            drop(c);
+        }
+    }
+}
+
+// count certificates above the server's: a ladder of CAs below the root
+static void ladder(server_cfg_t *cfg, const cert_t *root, int count, key_type_t key, int padding)
+{
+    const cert_t *ca = root;
+    *cfg = (server_cfg_t){ 0 };
+    for (int i = 0; i < count; i++) {
+        char cn[24];
+        snprintf(cn, sizeof(cn), "ladder %d", i);
+        if (padding) {
+            cert_next_padding(padding);
+        }
+        cert_next_key_slot(1 + i); // no two on a way up with one key
+        ca = cert_make(cn, key, ca, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cfg->more[count - 1 - i] = ca;
+    }
+    cfg->leaf = cert_make("ladder leaf", KEY_P256, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+}
+
+static void rows_size(void)
+{
+    cert_t *root = cert_make("size root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg;
+    worst_verifications = 0;
+    // The server's certificate counts: five above it are six
+    ladder(&cfg, root, 5, KEY_P256, 0);
+    sized("six certificates", &cfg, root, 0, 8);
+    if (env_caps_chain()) {
+        ladder(&cfg, root, 6, KEY_P256, 0);
+        sized("seven certificates", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 10, KEY_P256, 0);
+        sized("eleven certificates", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 3, KEY_P256, 4300);
+        sized("over 12,288 bytes", &cfg, root, VERIFY_OTHER, 0);
+        // Refused from the message's lengths, before one certificate of it is decoded: one that cannot be decoded at
+        // all (an Ed25519 key) behind the limit does not change the answer
+        cert_t *odd = cert_make("undecodable beyond", KEY_ED25519, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        ladder(&cfg, root, 5, KEY_P256, 0);
+        cfg.more[5] = odd;
+        sized("seven certificates, the last one not decodable", &cfg, root, VERIFY_OTHER, 0);
+        ladder(&cfg, root, 3, KEY_P256, 4300);
+        cfg.more[3] = odd;
+        sized("over 12,288 bytes, a certificate not decodable behind", &cfg, root, VERIFY_OTHER, 0);
+        // Self-signed certificates, whose own signature a library may check as it reads them
+        ladder(&cfg, root, 1, KEY_P256, 0);
+        for (int i = 1; i < 8; i++) {
+            char cn[24];
+            snprintf(cn, sizeof(cn), "alone %d", i);
+            cert_next_key_slot(20 + i);
+            cfg.more[i] = cert_make(cn, KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        sized("nine certificates, seven of them self-signed", &cfg, root, VERIFY_OTHER, 0);
+        // In records of any size: the lengths are read across them
+        static const int cut[] = { 61, 1000, 16384 }; // wolfSSL does not take every split of a header
+        for (unsigned i = 0; i < sizeof(cut) / sizeof(cut[0]); i++) {
+            char what[64];
+            ladder(&cfg, root, 6, KEY_P256, 0);
+            cfg.repack = cut[i];
+            cfg.suites13 = "TLS_AES_128_GCM_SHA256";
+            snprintf(what, sizeof(what), "seven certificates in records of %d", cut[i]);
+            sized(what, &cfg, root, VERIFY_OTHER, 0);
+            ladder(&cfg, root, 5, KEY_P256, 0);
+            cfg.repack = cut[i];
+            cfg.suites13 = "TLS_AES_128_GCM_SHA256";
+            snprintf(what, sizeof(what), "six certificates in records of %d", cut[i]);
+            sized(what, &cfg, root, 0, 8);
+        }
+    }
+    ladder(&cfg, root, 3, KEY_P256, 3000);
+    sized("under 12,288 bytes", &cfg, root, 0, 8);
+
+    // Many CAs of one name, the root's, with keys of their own: every one is a possible issuer of every other
+    cert_t *named_root = cert_make("many", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ 0 };
+    for (int i = 0; i < 5; i++) {
+        cert_next_key_slot(11 + i);
+        cfg.more[i] = cert_make("many", KEY_P256, named_root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    }
+    cfg.leaf = cert_make("many leaf", KEY_P256, named_root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of the root's name beside the path", &cfg, named_root);
+    cert_next_key_slot(4);
+    cert_t *forger = cert_make("many", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of the root's name, the leaf signed by none of them", &cfg, named_root);
+    refused("five CAs of the root's name, the leaf signed by none of them", &cfg, named_root, VERIFY_NOT_TRUSTED);
+    // The same where the root is out of date: every certificate that names it is asked for its signature
+    cert_t *old_root = cert_make("many", KEY_P256, NULL, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cfg.leaf = cert_make("forged leaf", KEY_P256, forger, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    hostile("five CAs of an expired root's name", &cfg, old_root);
+
+    // Five signatures with RSA-4096 keys (4,250 ms) and the server's own with an RSA-3072 key (480 ms) are more than
+    // the 4,500 ms of a handshake
+    if (env_caps_chain()) {
+        cert_next_key_slot(12);
+        cert_t *mid_root = cert_make("budget root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t mid;
+        ladder(&mid, mid_root, 4, KEY_RSA4096, 0);
+        cert_next_key_slot(13);
+        mid.leaf = cert_make("budget leaf", KEY_RSA3072, mid.more[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
+    }
+
+    // RSA-4096, 850 ms each on the device: five verifications fit into 4,500 ms, a sixth does not
+    cert_t *big = cert_make("big root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    ladder(&cfg, big, 3, KEY_RSA4096, 0);
+    sized("three RSA-4096 CAs", &cfg, big, 0, 5);
+    if (env_caps_chain()) {
+        ladder(&cfg, big, 5, KEY_RSA4096, 0);
+        hostile("five RSA-4096 CAs", &cfg, big);
+        refused("five RSA-4096 CAs: more than a handshake may cost", &cfg, big, VERIFY_NOT_TRUSTED);
+    }
+    if (worst_verifications) {
+        printf("rows_size: at most %d verifications in one handshake\n", worst_verifications);
+    }
+}
+
+// A certificate the library cannot decode at all (here: an Ed25519 key, which it is built without) refuses the list,
+// with the same answer whether it looks its roots up (BUNDLE) or has the uploaded one (CUSTOM)
+static void rows_undecodable(void)
+{
+    if (!env_takes_any_extra()) {
+        return; // Mbed TLS: by version and place in the list
+    }
+    server_cfg_t cfg = server_of(V13, leaf256);
+    cfg.more[0] = cert_make("ed25519 beside", KEY_ED25519, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    roots(root256, NULL, NULL);
+    bundle("an Ed25519 certificate sent along", &cfg, 0xFFFFFFFFu);
+    refused("an Ed25519 certificate sent along", &cfg, root256, 0xFFFFFFFFu);
+}
+
+// Certificates that the path does not need and that cannot be read: refused with the status of a certificate (93), not
+// with a bare failure (13). One with an RSA key that does not decode is read well enough to be left out
+static void rows_unreadable_extra(void)
+{
+    if (!env_takes_any_extra()) {
+        return; // Mbed TLS: by version and place in the list
+    }
+    cert_t *root = cert_make("unreadable root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *inter = cert_make("unreadable inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *leaf = cert_make("unreadable leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_next_name_constraints("permitted;DNS:leaf.test");
+    cert_t *constrained = cert_make("x constrained", KEY_P256, root, "x.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_t *sigalg = cert_make("x sigalg", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(sigalg, TAMPER_SIG_ALG);
+    cert_t *broken = cert_make("x broken key", KEY_RSA2048, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(broken, TAMPER_RSA_KEY);
+    cert_t *broken_leaf = cert_make("x broken leaf", KEY_RSA2048, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cert_tamper(broken_leaf, TAMPER_RSA_KEY);
+    const struct { const char *name; const cert_t *extra; } unread[] = {
+        { "name constraints on a certificate that is no CA", constrained },
+        { "another outer signature algorithm than the signed one", sigalg },
+    };
+    roots(root, NULL, NULL);
+    for (unsigned i = 0; i < sizeof(unread) / sizeof(unread[0]); i++) {
+        server_cfg_t cfg = { .leaf = leaf, .inter = inter, .more = { unread[i].extra } };
+        bundle(unread[i].name, &cfg, 0xFFFFFFFFu);
+        refused(unread[i].name, &cfg, root, 0xFFFFFFFFu);
+    }
+    // TLS 1.3 alone: an OpenSSL server cannot finish a TLS 1.2 handshake with such a certificate in its own list
+    const cert_t *keys[] = { broken, broken_leaf };
+    uint8_t pin[32];
+    cert_spki_sha256(leaf, pin);
+    set_ca(root, 7);
+    for (unsigned i = 0; i < 2; i++) {
+        for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+            ROW("unneeded: %s whose RSA key does not decode, mode %d", i ? "a server certificate" : "a CA", trust);
+            server_cfg_t cfg = { .version_min = V13, .version_max = V13, .leaf = leaf, .inter = inter,
+                                 .more = { keys[i] } };
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+            conn_t *c = start(&cfg, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+                  c->r.fail_reason, c->r.verify_flags);
+            drop(c);
+        }
+    }
+}
+
+// BUNDLE takes no entry of the table that is no CA, whatever the table says (the generator refuses to emit one)
+static void rows_table_entry_no_ca(void)
+{
+    static const struct { const char *name; cert_shape_t shape; } entry[] = {
+        { "CA:FALSE", { .constraints = "critical,CA:FALSE" } },
+        { "CA:FALSE with keyCertSign", { .constraints = "critical,CA:FALSE",
+                                         .key_usage = "critical,digitalSignature,keyCertSign" } },
+        { "without basicConstraints", { .constraints = "" } },
+        { "without keyCertSign", { .key_usage = "critical,digitalSignature" } },
+    };
+    for (unsigned i = 0; i < sizeof(entry) / sizeof(entry[0]); i++) {
+        cert_next_shape(&entry[i].shape);
+        cert_next_key_slot(2);
+        cert_t *root = cert_make("no ca entry", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t cfg = server_of(V13, cert_make("under no ca", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY,
+                                                    "SHA256"));
+        roots(root, NULL, NULL);
+        char what[80];
+        snprintf(what, sizeof(what), "a table entry %s", entry[i].name);
+        bundle(what, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// A CA's path length holds for what stands below it, a certificate of its own name with a renewed key included: that
+// one is not counted, but does not end the limit
+static cert_t *with_ids(const char *cn, int slot, const cert_t *issuer, const char *constraints, const char *san)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(NULL);
+    if (constraints) {
+        SHAPE(.constraints = constraints);
+    }
+    return cert_make(cn, KEY_P256, issuer, san, !san, -DAY, 2 * DAY, "SHA256");
+}
+
+static void rows_path_length(void)
+{
+    cert_t *root = with_ids("length root", 1, NULL, NULL, NULL);
+    cert_t *s = with_ids("limited", 2, root, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *renewed = with_ids("limited", 3, s, NULL, NULL);
+    cert_t *x = with_ids("length x", 4, renewed, NULL, NULL);
+    cert_t *y = with_ids("length y", 5, x, NULL, NULL);
+    server_cfg_t cfg = { .leaf = with_ids("length leaf", 6, x, NULL, "leaf.test"), .more = { x, renewed, s } };
+    roots(root, NULL, NULL);
+    bundle("one CA below a renewed key below path length 1", &cfg,
+           env_passes_renewed_below_limit() ? 0 : VERIFY_NOT_TRUSTED);
+    cfg = (server_cfg_t){ .leaf = with_ids("length leaf", 6, y, NULL, "leaf.test"), .more = { y, x, renewed, s } };
+    bundle("two CAs below a renewed key below path length 1", &cfg, VERIFY_NOT_TRUSTED);
+    refused("two CAs below a renewed key below path length 1", &cfg, root, VERIFY_NOT_TRUSTED);
+    // The limit is the uploaded CA's own
+    cert_t *anchor = with_ids("limited", 2, NULL, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *next = with_ids("limited", 3, anchor, NULL, NULL);
+    x = with_ids("length x", 4, next, NULL, NULL);
+    y = with_ids("length y", 5, x, NULL, NULL);
+    cfg = (server_cfg_t){ .leaf = with_ids("length leaf", 6, y, NULL, "leaf.test"), .more = { y, x, next } };
+    refused("two CAs below a renewed key of an uploaded CA of path length 1", &cfg, anchor, VERIFY_NOT_TRUSTED);
+}
+
+// A CA that renewed its key with the cross certificates of RFC 4210: certificates of one name, the new key signed with
+// the old one and the old with the new. Their issuer's name is their own, so a library checks their own signature
+// when it reads them, and that check is made by the wrong key: it carries no trust and costs a verification
+static cert_t *org(const char *cn, key_type_t key, int slot, const cert_t *issuer, long from, long to)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(NULL);
+    return cert_make(cn, key, issuer, NULL, 1, from, to, "SHA256");
+}
+
+// Comes up under BUNDLE with root as the table, and under CUSTOM with root uploaded
+static void connects(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    roots(root, NULL, NULL);
+    bundle(what, cfg, 0);
+    for (int v = V12; v <= V13; v++) {
+        ROW("CUSTOM: %s, 0x%04x", what, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, root, PEER_NORMAL, 0);
+        CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state, c->ret,
+              c->r.fail_reason, c->r.verify_flags);
+        drop(c);
+    }
+}
+
+#define SENT(leaf_, ...) (&(server_cfg_t){ .leaf = (leaf_), .more = { __VA_ARGS__ } })
+
+static void rows_renewed(void)
+{
+    static const struct { const char *name; key_type_t key, leaf; } kind[] = {
+        { "P-256", KEY_P256, KEY_P256 },
+        { "RSA-2048", KEY_RSA2048, KEY_P256 },
+        { "RSA-4096", KEY_RSA4096, KEY_RSA2048 },
+    };
+    for (unsigned k = 0; k < sizeof(kind) / sizeof(kind[0]); k++) {
+        key_type_t key = kind[k].key;
+        int slot = 20 + 4 * (int)k;
+        char cn[24], in[24], what[96];
+        snprintf(cn, sizeof(cn), "org root %u", k);
+        snprintf(in, sizeof(in), "org int %u", k);
+        cert_t *old = org(cn, key, slot, NULL, -DAY, 2 * DAY);
+        cert_t *nwo = org(cn, key, slot + 1, old, -DAY, 2 * DAY);  // the new key, signed with the old
+        cert_t *neu = org(cn, key, slot + 1, NULL, -DAY, 2 * DAY); // the new root
+        cert_t *own = org(cn, key, slot, neu, -DAY, 2 * DAY);      // the old key, signed with the new
+        cert_t *inter = org(in, key, slot + 2, nwo, -DAY, 2 * DAY);
+        cert_next_key_ids(NULL);
+        cert_t *under_inter = cert_make("org leaf", kind[k].leaf, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_ids(NULL);
+        cert_t *under_new = cert_make("org leaf new", kind[k].leaf, nwo, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_ids(NULL);
+        cert_t *under_old = cert_make("org leaf old", kind[k].leaf, old, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+#define UP(text, root_, ...) do { snprintf(what, sizeof(what), "renewed key, %s: %s", kind[k].name, text); \
+                                  connects(what, __VA_ARGS__, root_); } while (0)
+        UP("leaf, new-with-old", old, SENT(under_new, nwo));
+        UP("leaf, intermediate, new-with-old", old, SENT(under_inter, inter, nwo));
+        UP("leaf, intermediate, new-with-old, the new root trusted", neu, SENT(under_inter, inter, nwo));
+        // Five or more verifications of RSA-4096 are more than a handshake may spend
+        if (key != KEY_RSA4096) {
+            UP("the old root sent too", old, SENT(under_inter, inter, nwo, old));
+            UP("both cross certificates", old, SENT(under_inter, inter, nwo, own));
+            UP("both cross certificates and both roots", old, SENT(under_inter, inter, nwo, own, neu, old));
+            UP("the old root sent, the new one trusted", neu, SENT(under_inter, inter, nwo, old));
+            UP("the new root sent and trusted", neu, SENT(under_inter, inter, neu, nwo));
+        }
+        // A certificate of the root's name that no path needs: the server's was signed by the root itself, and says so
+        // by its key identifier. That the root is not sent must not make the other one look like the signer
+        cert_t *nwo_old = org(cn, key, slot + 1, old, -9 * DAY, -DAY);
+        UP("a leaf of the old root, an expired new-with-old beside", old, SENT(under_old, nwo_old));
+        UP("leaf, intermediate, an expired new-with-old, the new root trusted", neu, SENT(under_inter, inter, nwo_old));
+#undef UP
+    }
+}
+
+// The path length of the trusted root itself, the table's as much as the uploaded one: certificates of an issuer's own
+// name are not counted below it (RFC 5280), and do not end it
+static void refused_both(const char *what, const server_cfg_t *cfg, const cert_t *root)
+{
+    roots(root, NULL, NULL);
+    bundle(what, cfg, VERIFY_NOT_TRUSTED);
+    refused(what, cfg, root, VERIFY_NOT_TRUSTED);
+}
+
+static void rows_root_path_length(void)
+{
+    for (int ids = 0; ids < 2; ids++) {
+        const char *how = ids ? "key identifiers" : "no key identifiers";
+        char what[120];
+        cert_t *c[6];
+        // root (path length 1) > the root's renewed key > a > b > server
+#define MAKE(i, cn, slot, issuer, bc, san) do { \
+        cert_next_key_slot(slot); \
+        if (ids) { cert_next_key_ids(NULL); } \
+        if (bc) { SHAPE(.constraints = bc); } \
+        c[i] = cert_make(cn, KEY_P256, issuer, san, !(san), -DAY, 2 * DAY, "SHA256"); } while (0)
+        MAKE(0, "deep root", 32, NULL, "critical,CA:TRUE,pathlen:1", (const char *)NULL);
+        MAKE(1, "deep root", 33, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(2, "deep a", 34, c[1], (const char *)NULL, (const char *)NULL);
+        MAKE(3, "deep b", 35, c[2], (const char *)NULL, (const char *)NULL);
+        MAKE(4, "deep leaf", 36, c[3], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, two CAs below its renewed key, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2], c[1]), c[0]);
+        snprintf(what, sizeof(what), "the same, the root sent too, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2], c[1], c[0]), c[0]);
+        MAKE(5, "deep leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, one CA below its renewed key, %s", how);
+        // Without key identifiers wolfSSL picks between the two issuers of the name by itself: not asserted
+        if (env_passes_renewed_below_limit()) {
+            if (ids) {
+                connects(what, SENT(c[5], c[2], c[1]), c[0]);
+            }
+        } else {
+            refused_both(what, SENT(c[5], c[2], c[1]), c[0]);
+        }
+        // Without a renewed key
+        MAKE(2, "deep a", 34, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(3, "deep b", 35, c[2], (const char *)NULL, (const char *)NULL);
+        MAKE(4, "deep leaf", 36, c[3], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, two CAs below it, %s", how);
+        refused_both(what, SENT(c[4], c[3], c[2]), c[0]);
+        MAKE(5, "deep leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 1, one CA below it, %s", how);
+        connects(what, SENT(c[5], c[2]), c[0]);
+        MAKE(0, "flat root", 37, NULL, "critical,CA:TRUE,pathlen:0", (const char *)NULL);
+        MAKE(2, "flat a", 34, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(5, "flat leaf", 36, c[2], (const char *)NULL, "leaf.test");
+        snprintf(what, sizeof(what), "a root of path length 0, one intermediate, %s", how);
+        refused_both(what, SENT(c[5], c[2]), c[0]);
+        // RFC 5280 would take this one (a self-issued certificate is not counted): wolfSSL and Mbed TLS refuse it
+        MAKE(1, "flat root", 33, c[0], (const char *)NULL, (const char *)NULL);
+        MAKE(5, "flat leaf", 36, c[1], (const char *)NULL, "leaf.test");
+        if (ids) {
+            snprintf(what, sizeof(what), "a root of path length 0, only its renewed key below, %s", how);
+            refused_both(what, SENT(c[5], c[1]), c[0]);
+        }
+#undef MAKE
+    }
+}
+
+// The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
+// as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
+static void rows_rsa_limits(void)
+{
+    cert_t *root = cert_make("rsa limit root", KEY_RSA2048, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .leaf = cert_make("e3 leaf", KEY_RSA2048_E3, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    connects("a server key with exponent 3", &cfg, root);
+    if (!env_bounds_rsa()) {
+        return;
+    }
+    static const struct { const char *name; key_type_t key; } bad[] = {
+        { "exponent 65539", KEY_RSA2048_E65539 },
+        { "a 32 bit exponent", KEY_RSA4096_E32 },
+        { "4608 bits", KEY_RSA4608 },
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char what[120];
+        cert_t *end = cert_make("big key leaf", bad[i].key, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *inter = cert_make("big key inter", bad[i].key, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *under = cert_make("under big key", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cert_t *top = cert_make("big key root", bad[i].key, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_t *below = cert_make("under big root", KEY_P256, top, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        const struct { const char *where; server_cfg_t cfg; const cert_t *root; } at[] = {
+            { "the server's own key", { .leaf = end }, root },
+            { "an intermediate's key", { .leaf = under, .inter = inter }, root },
+            { "a trusted root's key", { .leaf = below }, top },
+        };
+        for (unsigned k = 0; k < sizeof(at) / sizeof(at[0]); k++) {
+            roots(at[k].root, NULL, NULL);
+            uint8_t der[4096], reject = 0;
+            int len = cert_der(at[k].root, der, sizeof(der));
+            int uploaded = tls_set_ca(der, len, 7, &reject) == ESP_OK;
+            CHECK(uploaded == (at[k].root == root), "SET_CA with %s: taken %d, reject %u", bad[i].name, uploaded, reject);
+            for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_PIN; trust++) {
+                static const char *const mode[] = { "BUNDLE", "CUSTOM", "PIN" };
+                if (((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) || ((trust == TLS_TRUST_CUSTOM) && !uploaded) ||
+                    ((trust == TLS_TRUST_PIN) && (k != 0))) {
+                    continue;
+                }
+                for (int v = V12; v <= V13; v++) {
+                    snprintf(what, sizeof(what), "%s: %s", at[k].where, bad[i].name);
+                    ROW("RSA limits: %s, %s, 0x%04x", what, mode[trust], v);
+                    server_cfg_t one = at[k].cfg;
+                    one.version_min = one.version_max = v;
+                    uint8_t pin[32];
+                    cert_spki_sha256(one.leaf, pin);
+                    open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .pin = pin, .sni = "leaf.test" };
+                    conn_t *c = start(&one, &o, PEER_NORMAL);
+                    pump(c);
+                    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                    CHECK(c->r.verify_flags != 0, "verify 0x%x", c->r.verify_flags);
+                    drop(c);
+                }
+            }
+        }
+    }
+}
+
+// A certificate that names a server by no DNS name is matched by no common name, and a date that is none is refused
+static void rows_leaf_form(void)
+{
+    server_cfg_t cfg = { 0 };
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "email:admin@leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of an e-mail address only", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "IP:192.168.1.2", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of an address only", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, "other.test", 0, -DAY, 2 * DAY, "SHA256");
+    refused("a common name beside a SAN of another name", &cfg, root256, VERIFY_NAME);
+    cfg.leaf = cert_make("leaf.test", KEY_P256, root256, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    for (int v = V12; v <= V13; v++) {
+        ROW("a common name and no SAN, 0x%04x", v);
+        server_cfg_t one = cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+        CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+        drop(c);
+    }
+    static const char *const dates[] = { "20991330000000Z", "20990100000000Z", "20990132000000Z", "20990101240000Z",
+                                         "20990101006000Z", "2099010100000aZ" };
+    for (unsigned i = 0; i < sizeof(dates) / sizeof(dates[0]); i++) {
+        char what[80];
+        snprintf(what, sizeof(what), "a server certificate with notAfter %s", dates[i]);
+        cert_next_not_after(dates[i]);
+        cfg.leaf = cert_make("bad date", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, 0x%04x", what, v);
+            server_cfg_t one = cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = custom(&one, root256, PEER_NORMAL, 0);
+            CHECK(c->r.state == TLS_STATE_FAILED, "state %u", c->r.state);
+            drop(c);
+        }
+    }
+}
+
+// The server shows the certificate of the trusted CA, or an older issue of it, as its own: nothing that is passed over
+// above the server's certificate is passed over there
+static void rows_ca_as_server(void)
+{
+    static const struct { const char *name, *md; long from, to; uint32_t bits; } own[] = {
+        { "a SHA-1 self-signed CA", "SHA1", -DAY, 2 * DAY, VERIFY_BAD_MD },
+        { "an expired issue of the CA", "SHA256", -10 * DAY, -DAY, VERIFY_EXPIRED },
+        { "an issue of the CA not yet valid", "SHA256", 10 * DAY, 20 * DAY, VERIFY_FUTURE },
+    };
+    for (unsigned i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        cert_next_key_slot(13);
+        cert_t *ca = cert_make("shown ca", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cert_next_key_slot(13);
+        SHAPE(.key_usage = "critical,digitalSignature,keyCertSign"); // a server has to be able to sign with it
+        server_cfg_t cfg = { .leaf = cert_make("shown ca", KEY_P256, NULL, "leaf.test", 1, own[i].from, own[i].to,
+                                               own[i].md) };
+        roots(ca, NULL, NULL);
+        char what[80];
+        snprintf(what, sizeof(what), "%s as the server's certificate", own[i].name);
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, 0x%04x", what, v);
+            server_cfg_t one = cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+            CHECK(c->r.verify_flags & own[i].bits, "verify 0x%x, want 0x%x", c->r.verify_flags, own[i].bits);
+        }
+    }
+    ROW("SET_CA refused: a server certificate");
+    uint8_t der[4096], reject = 0xAA;
+    int n = cert_der(leaf256, der, sizeof(der));
+    int ret = tls_set_ca(der, n, 7, &reject);
+    CHECK(ret == ESP_ERR_INVALID_ARG && reject == TLS_CA_REJECT_NOT_CA, "ret %d reject %u", ret, reject);
+}
+
+// Every allocation of a handshake that must be refused fails in turn: none of them may bring it up
+static void sweep(const char *what, const server_cfg_t *cfg, const cert_t *ca, int trust)
+{
+    roots(ca, NULL, NULL);
+    for (int v = V12; v <= V13; v++) {
+        int n = 1, up = 0, failed = 1;
+        ROW("allocations failing: %s, %s, 0x%04x", what, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (; failed && (n < 4000); n++) {
+            if (trust == TLS_TRUST_CUSTOM) {
+                set_ca(ca, 7); // tls_close_all() drops it
+            }
+            server_cfg_t one = *cfg;
+            one.version_min = one.version_max = v;
+            conn_t *c = &conns[0];
+            server_free(c->srv);
+            memset(c, 0, sizeof(*c));
+            c->tag = ++next_tag;
+            c->srv = server_new(&one);
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            uint8_t reason = 0;
+            env_fail_allocation(n);
+            if (open_raw(0, c->tag, &o, &reason) == ESP_OK) {
+                pump(c);
+            }
+            failed = env_fail_allocation(0);
+            up += c->r.state == TLS_STATE_ESTABLISHED;
+            tls_close_all();
+        }
+        CHECK(!up, "%d of %d came up", up, n - 1);
+        CHECK(n < 4000, "the sweep did not end");
+        CHECK(n > 100, "the sweep ended after %d allocations: the handshake was not reached", n - 1);
+    }
+}
+
+static void rows_allocations(void)
+{
+    if (env_fail_allocation(0) < 0) {
+        return;
+    }
+    cert_t *root = cert_make("sweep root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_t *stale = cert_make("sweep inter", KEY_P256, root, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_t *beside = cert_make("sweep beside", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .leaf = cert_make("sweep leaf", KEY_P256, stale, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"),
+                         .inter = stale, .more = { beside } };
+    sweep("an expired intermediate", &cfg, root, TLS_TRUST_CUSTOM);
+    sweep("an expired intermediate", &cfg, root, TLS_TRUST_BUNDLE);
+    SHAPE(.key_usage = "critical,digitalSignature");
+    cert_t *no_sign = cert_make("sweep no sign", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 2", KEY_P256, no_sign, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256"), .inter = no_sign };
+    sweep("an intermediate without keyCertSign", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_eku("codeSigning");
+    cert_t *purpose = cert_make("sweep signing", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 3", KEY_P256, purpose, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256"), .inter = purpose };
+    sweep("an intermediate for code signing", &cfg, root, TLS_TRUST_CUSTOM);
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep mail", KEY_P256, root, "email:a@leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256") };
+    sweep("a name of the common name only, beside an e-mail address", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_not_after("20991330000000Z");
+    cfg.leaf = cert_make("sweep month", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    sweep("month 13", &cfg, root, TLS_TRUST_CUSTOM);
+    cert_next_key_slot(2);
+    cert_t *limit_root = with_ids("sweep limit root", 1, NULL, NULL, NULL);
+    cert_t *s = with_ids("sweep limited", 2, limit_root, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *renewed = with_ids("sweep limited", 3, s, NULL, NULL);
+    cert_t *x = with_ids("sweep x", 4, renewed, NULL, NULL);
+    cert_t *y = with_ids("sweep y", 5, x, NULL, NULL);
+    cfg = (server_cfg_t){ .leaf = with_ids("sweep deep", 6, y, NULL, "leaf.test"), .more = { y, x, renewed, s } };
+    sweep("a path length under a renewed key", &cfg, limit_root, TLS_TRUST_CUSTOM);
+    SHAPE(.key_usage = "critical,digitalSignature");
+    cert_t *entry = cert_make("sweep entry", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sweep leaf 4", KEY_P256, entry, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    sweep("a table entry without keyCertSign", &cfg, entry, TLS_TRUST_BUNDLE);
+
+    ROW("after the allocation sweeps");
+    conn_t *c = custom(&(server_cfg_t){ .version_min = V13, .version_max = V13, .leaf = leaf256, .inter = inter256 },
+                       root256, PEER_NORMAL, 0);
+    CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u", c->r.state);
+    drop(c);
+}
+
+// The bytes of a server's certificate, cut short and altered, given to what reads them before the library does
+static void rows_hostile_bytes(void)
+{
+    uint8_t der[4096];
+    int n = cert_der(leaf256, der, sizeof(der));
+    ROW("issuer lookup on hostile bytes");
+    CHECK(env_fuzz_certificate(der, n) == 0, "out of bounds");
+}
+
+static void exact(const char *what, const server_cfg_t *cfg, const cert_t *ca, uint32_t flags)
+{
+    for (int v = V12; v <= V13; v++) {
+        ROW("%s, 0x%04x", what, v);
+        server_cfg_t one = *cfg;
+        one.version_min = one.version_max = v;
+        conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
+        expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        CHECK(c->r.verify_flags == flags, "verify 0x%x, want 0x%x", c->r.verify_flags, flags);
+    }
+}
+
+static void rows_selection(void)
+{
+    // A table root that signed nothing here has the name of the chain's intermediate: it must not stand in its way
+    cert_t *signer = cert_make("sel signer", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_slot(1);
+    cert_t *unrelated = cert_make("sel shared", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_slot(2);
+    cert_t *named_alike = cert_make("sel shared", KEY_P256, signer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    server_cfg_t cfg = { .inter = named_alike,
+                         .leaf = cert_make("sel leaf", KEY_P256, named_alike, "leaf.test", 0, -DAY, 2 * DAY, "SHA256") };
+    roots(signer, unrelated, NULL);
+    bundle("an unrelated table root with the name of the intermediate", &cfg, 0);
+
+    roots(signer, NULL, NULL);
+    cert_t *stranger = cert_make("sel stranger", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg = (server_cfg_t){ .leaf = cert_make("sel old", KEY_P256, stranger, "leaf.test", 0, -10 * DAY, -DAY, "SHA256") };
+    bundle("an expired leaf under a root not in the table", &cfg, VERIFY_EXPIRED | VERIFY_NOT_TRUSTED);
+
+    // The key identifier says which of two issuers of one name signed: that one is judged, however the other looks
+    cert_next_key_slot(3);
+    cert_next_key_ids(NULL);
+    cert_t *stale = cert_make("sel twin", KEY_P256, signer, NULL, 1, -10 * DAY, -DAY, "SHA256");
+    cert_next_key_slot(4);
+    cert_next_key_ids(NULL);
+    cert_t *good = cert_make("sel twin", KEY_P256, signer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_ids(NULL);
+    cfg = (server_cfg_t){ .inter = stale, .more = { good },
+                          .leaf = cert_make("sel under stale", KEY_P256, stale, "leaf.test", 0, -DAY, 2 * DAY,
+                                            "SHA256") };
+    exact("the signing intermediate expired, a good one of its name and another key beside it", &cfg, signer,
+          env_reports_signing_issuer() ? VERIFY_EXPIRED : VERIFY_NOT_TRUSTED);
+
+    // The signature that is one too many for the handshake is the server's own, in CertificateVerify
+    if (env_caps_chain()) {
+        cert_next_key_slot(5);
+        cert_t *big = cert_make("sel big root", KEY_RSA4096, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        const cert_t *ca = big;
+        cfg = (server_cfg_t){ 0 };
+        for (int i = 0; i < 4; i++) {
+            char cn[24];
+            snprintf(cn, sizeof(cn), "sel big %d", i);
+            cert_next_key_slot(6 + i);
+            ca = cfg.more[3 - i] = cert_make(cn, KEY_RSA4096, ca, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        }
+        cert_next_key_slot(10);
+        cfg.leaf = cert_make("sel big leaf", KEY_RSA4096, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
+    }
+}
+
+// A field engine that does not answer as it should is not the server's certificate
+static void rows_engine_fault(void)
+{
+    if (!env_engine_fault(0)) {
+        return;
+    }
+    set_ca(root256, 7);
+    for (int v = V12; v <= V13; v++) {
+        ROW("an engine fault during the handshake, 0x%04x", v);
+        server_cfg_t cfg = server_of(v, leaf256);
+        open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = "leaf.test" };
+        conn_t *c = start(&cfg, &o, PEER_NORMAL);
+        env_engine_fault(1);
+        pump(c);
+        env_engine_fault(0);
+        expect_failed(c, TLS_FAIL_NONE);
+    }
+}
+
+// One group of rows, with what it counted
+#define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
+                         printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
+
 int main(void)
 {
     env_init();
@@ -1684,28 +3473,54 @@ int main(void)
     env_set_clock(now);
     make_pki();
 
-    rows_api();
-    rows_ca();
-    rows_suites_groups();
-    rows_client_hello();
-    rows_large_records();
-    rows_ems();
-    rows_signatures();
-    rows_certificates();
-    rows_pin();
-    rows_bundle();
-    rows_versions_alerts();
-    rows_entropy_mid_handshake();
-    rows_abort_slots_steps();
-    rows_retry();
-    rows_no_common_group();
-    rows_tls12_policy();
-    rows_record_sizes();
-    rows_chains();
-    rows_sha512_preferred();
-    rows_p521();
-    rows_sha1();
-    rows_trust();
+    GROUP(rows_api);
+    GROUP(rows_ca);
+    GROUP(rows_suites_groups);
+    GROUP(rows_client_hello);
+    GROUP(rows_large_records);
+    GROUP(rows_ems);
+    GROUP(rows_signatures);
+    GROUP(rows_certificates);
+    GROUP(rows_ca_dates);
+    GROUP(rows_same_key_intermediate);
+    GROUP(rows_names_and_use);
+    GROUP(rows_name_constraints);
+    GROUP(rows_weak_and_forged);
+    GROUP(rows_client_certificate);
+    GROUP(rows_pin);
+    GROUP(rows_multi_fault);
+    GROUP(rows_bundle);
+    GROUP(rows_bundle_fake_root);
+    GROUP(rows_bundle_chains);
+    GROUP(rows_bundle_memory);
+    GROUP(rows_versions_alerts);
+    GROUP(rows_entropy_mid_handshake);
+    GROUP(rows_abort_slots_steps);
+    GROUP(rows_retry);
+    GROUP(rows_no_common_group);
+    GROUP(rows_tls12_policy);
+    GROUP(rows_record_sizes);
+    GROUP(rows_chains);
+    GROUP(rows_sha512_preferred);
+    GROUP(rows_p521);
+    GROUP(rows_sha1);
+    GROUP(rows_trust);
+    GROUP(rows_server_names);
+    GROUP(rows_unneeded);
+    GROUP(rows_size);
+    GROUP(rows_undecodable);
+    GROUP(rows_unreadable_extra);
+    GROUP(rows_table_entry_no_ca);
+    GROUP(rows_path_length);
+    GROUP(rows_renewed);
+    GROUP(rows_root_path_length);
+    GROUP(rows_rsa_limits);
+    GROUP(rows_leaf_form);
+    GROUP(rows_ca_as_server);
+    GROUP(rows_allocations);
+    GROUP(rows_hostile_bytes);
+    GROUP(rows_selection);
+    GROUP(rows_engine_fault);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

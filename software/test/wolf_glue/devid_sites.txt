@@ -10,6 +10,9 @@ src/ssl_load.c wolfSSL_CTX_use_PrivateKey_Label 1
 src/ssl_load.c wolfSSL_use_PrivateKey_Id 1
 src/ssl_load.c wolfSSL_use_PrivateKey_Label 1
 src/tls.c TLSX_KeyShare_ProcessX25519_ex 1
+src/tls.c wolfSSL_DeriveTlsKeys 1
+src/tls.c wolfSSL_MakeTlsExtendedMasterSecret 1
+src/tls.c wolfSSL_MakeTlsMasterSecret 1
 wolfcrypt/src/aes.c wc_AesGcmSetKey 1
 wolfcrypt/src/aes.c wc_Gmac 1
 wolfcrypt/src/aes.c wc_GmacVerify 1

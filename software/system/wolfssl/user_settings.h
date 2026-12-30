@@ -5,7 +5,9 @@
  * Build the library with -DWOLFSSL_USER_SETTINGS and this directory on the
  * include path. The library sources are not changed.
  *
- * TLS 1.3 client only. ECC (P-256, P-384) and X25519 exist only as callbacks to
+ * A TLS client: 1.3, and 1.2 with ECDHE and an AEAD suite (no CBC, no static RSA
+ * or DHE key exchange, no renegotiation, no tickets, no client certificate: a
+ * request for one is answered with an empty list). ECC (P-256, P-384) and X25519 exist only as callbacks to
  * the field engine (wolf_ecc_cb.c): the software code for them is not compiled,
  * so an operation that does not reach the engine fails.
  *
@@ -15,20 +17,40 @@
  *   WOLF_GLUE_MLDSA     ML-DSA verification
  *   WOLF_GLUE_AES_FAST  AES-GCM with table lookups that leak through the cache
  *   WOLF_GLUE_NO_MUL    for a CPU without a hardware multiplier
+ *   WOLF_GLUE_NO_TLS12  TLS 1.3 only
  */
 #ifndef WOLF_GLUE_USER_SETTINGS_H
 #define WOLF_GLUE_USER_SETTINGS_H
 
 /* protocol */
 #define WOLFSSL_TLS13
-#define WOLFSSL_NO_TLS12
+#ifdef WOLF_GLUE_NO_TLS12
+  #define WOLFSSL_NO_TLS12
+#else
+  /* The extended master secret is offered, not required: servers without it are
+   * taken, and wolf_ecc_ems() says which a connection is */
+  #define HAVE_EXTENDED_MASTER
+  /* Sends an empty renegotiation_info and requires the server's; it does not
+   * renegotiate. HAVE_SECURE_RENEGOTIATION stays undefined: a HelloRequest is
+   * answered with the no_renegotiation warning. The library does that once;
+   * wolf_ecc_read() sees to the ones after it, and counts them in ex_data */
+  #define HAVE_SERVER_RENEGOTIATION_INFO
+  #define HAVE_EX_DATA
+#endif
 #define NO_OLD_TLS
 #define NO_WOLFSSL_SERVER
 #define HAVE_TLS_EXTENSIONS
 #define HAVE_SUPPORTED_CURVES
 #define HAVE_SNI
 #define HAVE_HKDF
-#define WOLFSSL_NO_CLIENT_AUTH
+/* WOLFSSL_NO_CLIENT_AUTH must stay undefined: with it a CertificateRequest is
+ * ignored, and a TLS 1.2 server that asks for a certificate, even optionally,
+ * ends the handshake. Without it the client answers with an empty Certificate
+ * message. It never loads a certificate or a private key, so it sends neither,
+ * and no CertificateVerify. */
+/* The verify callback is told about the server's certificate when it passes too:
+ * an application learns the key of a server from it (wolf_ecc_set_cert_observer) */
+#define WOLFSSL_ALWAYS_VERIFY_CB
 #define NO_PSK
 #define NO_SESSION_CACHE
 #define NO_CLIENT_CACHE
@@ -36,6 +58,20 @@
  * the cross certificate of a new root among them. Without this every one of them
  * has to have a known signer. */
 #define WOLFSSL_ALT_CERT_CHAINS
+/* The one use: trust mode BUNDLE picks its roots once it has the certificates the
+ * server sent. The callback is in place until then, never accepts, takes itself
+ * away and suspends the handshake, and the library verifies as it always does
+ * (wolf_ecc_connection_anchors). Such a callback that returns 0 REPLACES all
+ * verification: wolf_ecc_cb.h forbids setting one anywhere else. */
+#define WOLFSSL_CHAIN_VERIFY_CB
+/* A self issued certificate without authority key identifier that is loaded as a
+ * trust anchor is not asked to prove its own signature: the trust is in its being
+ * loaded. One signature check less for 84 of the 112 roots of the table */
+#define WOLFSSL_CA_NO_SELF_SIG_VERIFY
+/* Serial number 0 is taken in every certificate, not only in a root loaded as an
+ * anchor: without it a server that sends such an old root along (archive.org does)
+ * cannot be read at all */
+#define WOLFSSL_ASN_ALLOW_0_SERIAL
 
 /* platform: all calls on one task, the application does the socket I/O */
 #define SINGLE_THREADED
@@ -51,6 +87,8 @@
  * are checked without the device id of the context (asn.c,
  * CheckCertSignature_ex). */
 
+/* A server's name may be one label ("nas"): a server in the home network */
+#define WOLFSSL_ALLOW_SINGLE_LABEL_HOSTNAME
 /* The application gives the time (UTC seconds). The firmware's time() must not be
  * used on this CPU. */
 #define USER_TIME
@@ -164,6 +202,12 @@ int wolf_glue_seed(unsigned char *output, unsigned int size);
  * expression). Without a hardware multiplier (U2+L; WOLF_GLUE_NO_MUL, and by
  * itself when the compiler is told there is none) GCM_SMALL takes its place, with
  * neither tables nor multiplications, and several times slower.
+ *
+ * That is AES-GCM only. ChaCha20-Poly1305, which is offered first, is NOT
+ * constant time without a hardware multiplier: Poly1305 multiplies, and the
+ * software multiplication of libgcc takes a time that depends on the operands
+ * (measured on rv32i; the class of CVE-2026-3579). To be decided before any
+ * build for such a CPU is used.
  *
  * WOLF_GLUE_AES_FAST gives up both protections for table lookups. */
 #ifndef WOLF_GLUE_AES_FAST

@@ -5,7 +5,8 @@
 #
 #   make test                 fetch the pinned wolfSSL, build, run
 #   make test WOLFSSL_DIR=... use sources that are there already (checked)
-#   make rv32residue          after a change of compiler, flags or wolfSSL
+#   make rv32residue          after a change of compiler, flags or wolfSSL,
+#   make rv32depth            and this one: the reach of the stack scrub
 #
 PATH_SW  = ../../../../software
 GLUE     = $(PATH_SW)/system
@@ -14,6 +15,8 @@ ECCTEST  = $(GLUE)/tests
 OUTPUT   = output
 RESULT   = result
 WOLFSSL_DIR ?= $(OUTPUT)/wolfssl
+# For tls12_server, the TLS 1.2 peer of the handshake test: OpenSSL 3
+OPENSSL_DIR ?= $(firstword $(wildcard /opt/homebrew/opt/openssl /usr/local/opt/openssl) /usr)
 
 CC      = cc
 # Without the alignment check: the 64 bit GHASH of the library (aes.c, host code
@@ -27,10 +30,11 @@ SERVER_INC = -DWOLFSSL_USER_SETTINGS -I$(TEST)/server -I$(WOLFSSL_DIR)
 OURS = wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng_hash_builtin trng field_engine ecc_engine ecc_fe x25519_fe
 HDRS = $(wildcard $(GLUE)/*.h) $(GLUE)/wolfssl/user_settings.h $(TEST)/glue_test.h $(TEST)/server/user_settings.h
 
-.PHONY: all test clean fetch nosoftecc noaestables residue rv32residue nodirect devidsites
+.PHONY: all test clean fetch nosoftecc noaestables residue residue-build rv32residue rv32depth nodirect devidsites \
+    suitesguard
 .SECONDARY:
 
-all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs/done
+all: $(RESULT)/kat_test $(RESULT)/handshake_test $(RESULT)/test_server $(RESULT)/tls12_server $(OUTPUT)/certs/done
 
 fetch:
 	sh ./fetch_wolfssl.sh $(WOLFSSL_DIR)
@@ -49,6 +53,11 @@ endef
 
 $(OUTPUT)/libclient.a: $(GLUE)/wolfssl/user_settings.h | fetch
 	$(call BUILD_LIB,client,$(CLIENT_INC))
+	@# The length of the server's certificate list is measured before TLS 1.3 reads it (wolf_ecc_cb.c)
+	$(CC) $(CFLAGS) -w $(CLIENT_INC) -DProcessPeerCerts=wolf_ecc_process_peer_certs -c $(WOLFSSL_DIR)/src/tls13.c \
+	    -o $(OUTPUT)/client/tls13.o
+	ar rcs $@ $(OUTPUT)/client/tls13.o
+	nm $@ 2>/dev/null | grep -q "U _\{0,1\}wolf_ecc_process_peer_certs"
 
 $(OUTPUT)/libserver.a: $(GLUE)/wolfssl/user_settings.h $(TEST)/server/user_settings.h | fetch
 	$(call BUILD_LIB,server,$(SERVER_INC))
@@ -84,6 +93,10 @@ $(RESULT)/test_server: $(TEST)/test_server.c $(OUTPUT)/libserver.a
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) $(WARN) $(SERVER_INC) $< $(OUTPUT)/libserver.a -o $@
 
+$(RESULT)/tls12_server: $(TEST)/tls12_server.c
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) $(WARN) -I$(OPENSSL_DIR)/include $< -L$(OPENSSL_DIR)/lib -lssl -lcrypto -o $@
+
 $(OUTPUT)/certs/done: $(TEST)/gen_certs.sh $(TEST)/alter_sig.py
 	sh $(TEST)/gen_certs.sh $(OUTPUT)/certs
 
@@ -106,9 +119,13 @@ else
 endif
 
 # What the glue leaves on the stack, seen only without the sanitizers
-residue: $(RESULT)/test_server $(OUTPUT)/certs/done
+RESIDUE_ARGS = $(RESULT)/test_server $(OUTPUT)/certs $(RESULT)/tls12_server
+
+residue-build: $(RESULT)/test_server $(RESULT)/tls12_server $(OUTPUT)/certs/done
 	$(MAKE) OUTPUT=$(OUTPUT)/plain RESULT=$(RESULT)/plain SAN= EXTRA="-Os $(EXTRA)" $(RESULT)/plain/residue_test
-	./$(RESULT)/plain/residue_test $(RESULT)/test_server $(OUTPUT)/certs
+
+residue: residue-build
+	./$(RESULT)/plain/residue_test $(RESIDUE_ARGS)
 
 $(RESULT)/residue_test: LDLIBS = -pthread
 
@@ -119,9 +136,20 @@ rv32residue: | fetch
 	@mkdir -p $(OUTPUT)
 	sh $(TEST)/rv32/run.sh $(WOLFSSL_DIR) $(RV32_OUT)
 
+# How far down the stack the connection calls go on rv32, against the servers of
+# this build: the scrub of the wrappers has to reach at least 512 bytes further.
+# Needs what rv32residue needs. RV32_DEPTH_OUT must not exist yet
+RV32_DEPTH_OUT ?= $(OUTPUT)/rv32depth
+rv32depth: all
+	@mkdir -p $(OUTPUT)
+	sh $(TEST)/rv32/depth.sh $(WOLFSSL_DIR) $(RV32_DEPTH_OUT) $(abspath $(RESULT)) $(abspath $(OUTPUT)/certs)
+
 # A file that includes wolf_ecc_cb.h cannot call the wolfSSL functions that leave
 # key material on the stack. The same line compiles when it asks for them
-DIRECT = connect connect_TLSv13 read write read_ex write_ex peek recv send
+DIRECT = connect connect_TLSv13 connect_cert negotiate read write read_ex write_ex peek recv send \
+    shutdown SendUserCanceled update_keys UseKeyShare NoKeyShares clear make_eap_keys \
+    KeepHandshakeResources UseSecureRenegotiation CTX_UseSecureRenegotiation \
+    SetChainVerifyCb CTX_SetChainVerifyCb
 nodirect: | fetch
 	@for f in $(DIRECT); do \
 	    line="#include \"wolf_ecc_cb.h\"\nvoid *p(void) { return (void *)wolfSSL_$$f; }\n"; \
@@ -139,9 +167,37 @@ devidsites: | fetch
 	sh $(TEST)/devid_sites.sh $(TEST)/devid_fixture $(CC) -C -- $(TEST)/devid_fixture/fixture.c > $(OUTPUT)/devid_fixture.txt
 	diff $(TEST)/devid_fixture/expected.txt $(OUTPUT)/devid_fixture.txt
 
-test: all nosoftecc noaestables residue nodirect devidsites
-	./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt
-	./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs
+# The test programs. 'make test' runs every one of them, a failed one or not, and
+# suites.sh then lists each with its number of checks. One that is missing there
+# (not run, or ended before its summary) fails the target
+SUITES = residue_test kat_test handshake_test
+LOGS = $(RESULT)/log
+# $(1) the suite, $(2) its command line
+RUN_SUITE = @echo "$(1)"; $(2) > $(LOGS)/$(1).log 2>&1; echo $$? > $(LOGS)/$(1).status; cat $(LOGS)/$(1).log
+
+test: all nosoftecc noaestables residue-build nodirect devidsites suitesguard
+	@mkdir -p $(LOGS)
+	@for s in $(SUITES); do : > $(LOGS)/$$s.log; : > $(LOGS)/$$s.status; done
+	$(call RUN_SUITE,residue_test,./$(RESULT)/plain/residue_test $(RESIDUE_ARGS))
+	$(call RUN_SUITE,kat_test,./$(RESULT)/kat_test $(ECCTEST)/ecc_fe_vectors.txt $(ECCTEST)/ecc_fe_p384_vectors.txt $(ECCTEST)/x25519_fe_vectors.txt)
+	$(call RUN_SUITE,handshake_test,./$(RESULT)/handshake_test $(RESULT)/test_server $(OUTPUT)/certs $(RESULT)/tls12_server)
+	@sh $(TEST)/suites.sh $(LOGS) $(SUITES)
+
+# suites.sh itself: it has to pass a good run and to refuse each kind of bad one
+GUARD = $(OUTPUT)/suitesguard
+suitesguard:
+	@mkdir -p $(GUARD)
+	@case_of() { printf '%s\n' "$$2" > $(GUARD)/b_test.log; echo "$$3" > $(GUARD)/b_test.status; \
+	    got=0; sh $(TEST)/suites.sh $(GUARD) a_test b_test > $(GUARD)/$$1.out || got=$$?; \
+	    [ $$got = $$4 ] || { echo "suites.sh: case $$1 gave $$got"; cat $(GUARD)/$$1.out; exit 1; }; }; \
+	echo "a_test: 3 checks, 0 failures" > $(GUARD)/a_test.log; echo 0 > $(GUARD)/a_test.status; \
+	case_of good "b_test: 5 checks, 0 failures" 0 0 && \
+	case_of failed "b_test: 5 checks, 1 failures" 1 1 && \
+	case_of early "  a case, then the end" 0 1 && \
+	case_of skipped "" "" 1 && \
+	case_of empty "b_test: 0 checks, 0 failures" 0 1 && \
+	case_of status "b_test: 5 checks, 0 failures" 134 1 && \
+	echo "suites.sh: refuses every bad case"
 
 clean:
 	rm -rf $(OUTPUT) $(RESULT)

@@ -14,6 +14,7 @@
 #include "psa/crypto.h"
 #include "tls_port.h"
 #include "trng.h"
+#include "trng_mbedtls.h"
 #include "table_env.h"
 #include "mbedtls/x509_crt.h"
 #include "root_table.h"
@@ -83,9 +84,42 @@ void env_init(void)
 }
 
 // Only the TRNG: what notices its loss is the product's own setting (tls_port_psa_ready())
+// The second source of the entropy callback, used to tell when a seed has just been given: fetch() runs after the
+// TRNG has been read
+static int source_yes(void)
+{
+    return 1;
+}
+
+static int source_then_dead(uint8_t *buf, size_t len)
+{
+    (void)buf;
+    (void)len;
+    dead_trng = 1;
+    return 0; // nothing of it is used
+}
+
 void env_entropy(int alive)
 {
+    trng_mbedtls_set_second_source(NULL);
     dead_trng = !alive;
+}
+
+void env_entropy_dies_after_next_seed(void)
+{
+    static const trng_second_source_t dies = { source_yes, source_yes, source_then_dead };
+    trng_mbedtls_set_second_source(&dies);
+}
+
+uint32_t env_seeds(void)
+{
+    const trng_second_stats_t *s = trng_mbedtls_second_stats();
+    return s->mixed + s->absent + s->no_wait + s->failed + s->short_read + s->empty + trng_mbedtls_failures();
+}
+
+int env_reseeds_per_draw(void)
+{
+    return 1;
 }
 
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own
@@ -128,6 +162,54 @@ void env_set_roots(const uint8_t *const der[], const int len[], int count)
     roots_table.count = (unsigned)count;
 }
 
+// One X25519 share; TLS 1.3 suites then 1.2 ones, as tls_engine.c lists them
+const env_hello_t *env_hello(int only13)
+{
+    static const uint16_t suites[] = { 0x1303, 0x1302, 0x1301, 0xCCA8, 0xCCA9, 0xC02C, 0xC030, 0xC02B, 0xC02F };
+    static const uint16_t groups[] = { 29, 23, 24 };
+    static const uint16_t shares[] = { 29 };
+    static const int share_len[] = { 32 };
+    static env_hello_t h;
+    h = (env_hello_t){ suites, only13 ? 3 : 9, groups, 3, shares, share_len, 1 };
+    return &h;
+}
+
+uint16_t env_group(int version)
+{
+    (void)version;
+    return 29;
+}
+
+int env_takes_same_key_intermediate(void)
+{
+    return 1;
+}
+
+int env_takes_top_level_wildcard(void)
+{
+    return 1;
+}
+
+int env_takes_short_rsa_pin(void)
+{
+    return 1; // PIN clears every verify flag, the weak key one too
+}
+
+int env_has_name_constraints(void)
+{
+    return 0; // Mbed TLS 4.1 does not read the extension
+}
+
+int env_alerts_p521_server(void)
+{
+    return 1; // no secp521r1 signature is verified, so it is not offered (tls_verify_guard.c)
+}
+
+int env_parses_unknown_critical(void)
+{
+    return 0;
+}
+
 int env_has_bundle(void)
 {
     return 1;
@@ -151,4 +233,83 @@ int env_sigalgs(const uint16_t **list)
     static const uint16_t algs[] = { 0x0403, 0x0503, 0x0806, 0x0805, 0x0804, 0x0601, 0x0501, 0x0401 };
     *list = algs;
     return (int)(sizeof(algs) / sizeof(algs[0]));
+}
+
+int env_takes_trailing_dot(void)
+{
+    return 0;
+}
+
+int env_takes_odd_names(void)
+{
+    return 1;
+}
+
+int env_takes_any_extra(void)
+{
+    return 0;
+}
+
+int env_checks_ca_purpose(void)
+{
+    return 0;
+}
+
+int env_caps_chain(void)
+{
+    return 1; // tls_verify_guard.c
+}
+
+// Not on this tree: the guard of the soft-CPU back end has the rule (softcpu/tls-local)
+int env_bounds_rsa(void)
+{
+    return 0;
+}
+
+void env_count_verifications(void)
+{
+}
+
+int env_verifications(void)
+{
+    return -1;
+}
+
+int env_passes_renewed_below_limit(void)
+{
+    return 0;
+}
+
+int env_fail_allocation(int n)
+{
+    (void)n;
+    return -1;
+}
+
+int env_fuzz_certificate(const uint8_t *der, int len)
+{
+    (void)der;
+    (void)len;
+    return 0;
+}
+
+int env_takes_underscore(void)
+{
+    return 0;
+}
+
+int env_takes_idn_wildcard(void)
+{
+    return 1;
+}
+
+int env_engine_fault(int on)
+{
+    (void)on;
+    return 0;
+}
+
+int env_reports_signing_issuer(void)
+{
+    return 0;
 }

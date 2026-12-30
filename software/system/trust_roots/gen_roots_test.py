@@ -87,6 +87,24 @@ class GenRoots(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (1, b""), name)
             self.assertNotIn(b"Traceback", r.stderr, name)
 
+    def test_an_entry_that_is_no_ca_is_refused(self):
+        # A root that says it is a CA with a key usage, edited without changing a length
+        ders = [base64.b64decode(b"".join(b.split(b"\n")[1:-2])) for b in self.blocks]
+        is_ca, usage = b"\x30\x03\x01\x01\xff", b"\x06\x03\x55\x1d\x0f"
+        der = next(d for d in ders if d.count(is_ca) == 1 and usage in d and d[d.index(usage) + 5] == 0x01)
+        at = der.index(b"\x03\x02", der.index(usage)) + 2
+        edits = {
+            "CA:FALSE": der.replace(is_ca, b"\x30\x03\x01\x01\x00"),
+            "no basicConstraints": der.replace(b"\x55\x1d\x13", b"\x55\x1d\x63"),
+            "no keyCertSign": der[:at] + b"\x07\x80" + der[at + 2:],
+        }
+        for name, edited in edits.items():
+            pem = self.pem(b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(edited) + b"-----END CERTIFICATE-----\n")
+            for args in ((pem,), ("--check", pem, TABLE)):
+                r = run(*args)
+                self.assertEqual((r.returncode, r.stdout), (1, b""), name)
+                self.assertIn(b"is no CA", r.stderr, name)
+
     def test_size_report(self):
         out = run("--size", PEM).stdout.decode()
         ders = [base64.b64decode(b"".join(b.split(b"\n")[1:-2])) for b in self.blocks]

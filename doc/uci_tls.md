@@ -287,8 +287,9 @@ There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so
 ### The back end on this processor
 
 Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`, back end
-`software/io/wifi/tls_local.cc`; only a C64 Ultimate built with `TLS_SOFT=mbedtls` has it), where it differs from the
-module's. Times are estimates: none has been measured on a device.
+`software/io/wifi/tls_local.cc`; only a C64 Ultimate built with `TLS_SOFT=mbedtls`, `wolfssl` or `both` has it), where
+it differs from the module's. It comes on two libraries: Mbed TLS (`tls_engine.c`) and wolfSSL (`tls_engine_wolf.c`).
+Times are estimates: none has been measured on a device.
 
 What a server's certificates may cost is limited (`software/system/tls_verify_guard.h`):
 
@@ -298,14 +299,11 @@ What a server's certificates may cost is limited (`software/system/tls_verify_gu
   0.85 s, so at most 5 of those). A signature past the limit counts as bad.
 - The worst one call of the library can cost a server's choosing is so, by estimate, 4.5 s of signatures and up to
   0.5 s of parsing a list within the limits (thousands of subject alternative names): about 5 s.
-- RSA keys over 4096 bits are not accepted anywhere in the list, and a certificate with a compressed EC point is not
-  parsed: either ends the handshake (`13`), needed for the chain or not.
 - No secp521r1 signature is verified. A secp521r1 certificate that the chain does not need is read and ignored. A
   chain that needs one is `93,CERTIFICATE NOT TRUSTED: 0x00000008` (`95` if a certificate on the way is also out of
   date). ecdsa_secp521r1_sha512 is not offered, so a server whose own key is secp521r1 answers with an alert
   (`14,TLS ALERT RECEIVED: 40`). `$22` refuses a secp521r1 CA (`97,CUSTOM CA REJECTED: CURVE`). The list offered is
   0403 0503 0806 0805 0804 0601 0501 0401; a TLS 1.2 server that signs with ECDSA and SHA-512 only does not connect.
-- An RSA signature is not verified when the public exponent is above 65537 (`93`).
 - None of this refuses any of the chains of the servers surveyed (at most 4 certificates, RSA up to 4096 bits,
   exponents 3 and 65537).
 
@@ -331,8 +329,9 @@ Times and codes:
 
 Random numbers (`software/system/trng_mbedtls.c`):
 
-- The words of the TRNG are hashed with SHA-512, never combined otherwise, then go through the library's SHA-512
-  entropy accumulator and its AES-256 CTR_DRBG.
+- The words of the TRNG are hashed with SHA-512, never combined otherwise, then go to the library's generator: with
+  Mbed TLS through its SHA-512 entropy accumulator into its AES-256 CTR_DRBG, with wolfSSL as the seed of its
+  Hash_DRBG.
 - The first seed after power-on hashes 3,200 words (about 131 ms): 256 bits even at 0.1 bit of entropy per word.
   Before each handshake the generator is reseeded from 256 words (about 10 ms), which adds to its state.
 - The WiFi module's random bytes, when it can be asked, are hashed in with the words. They are not counted: without
@@ -346,23 +345,51 @@ Random numbers (`software/system/trng_mbedtls.c`):
 
 All three are 0 before the first seed.
 
-Other differences:
+In both builds:
 
 - BUNDLE checks the validity dates of the trust root too, which the module never does. This is deliberate and stricter.
   A root that is expired or not yet valid does not stand in the way of another path (a cross-signed certificate the
   server sends, or a second root of that name); 95 is answered only when no path within its dates exists.
-- The library's generator is reseeded once before each handshake, and every random draw first reads the TRNG, so a
-  TRNG that stops is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A
-  connection that is already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG
-  that stops after that is not noticed by it.
 - `$23 $FF` bytes 6-8 are 0.1, this back end's own version: there is no module application behind it. A test that
   expects a given module version does not apply to it.
   Bytes 12..13 are the longest single call of the engine since boot, ms, the start-up's test and the reseed included.
-- A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
-  4.1.1.
-- In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and
-  a critical name constraint is refused even when it permits the name (Mbed TLS).
 <!-- end: the back end on this processor -->
+
+The Mbed TLS build:
+
+- One reseed of the generator before each handshake, and every random draw first reads the TRNG, so a TRNG that stops
+  is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is
+  already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG that stops after that is
+  not noticed by it.
+- RSA keys over 4096 bits are not accepted anywhere in the list, and a certificate with a compressed EC point is not
+  parsed: either ends the handshake (`13`), needed for the chain or not. An RSA signature is not verified when the
+  public exponent is above 65537 (`93`).
+- A server name with an underscore or with a trailing dot does not match its certificate (94): Mbed TLS 4.1.2 is
+  stricter than the module's 4.1.1.
+- Name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and a
+  critical name constraint is refused even when it permits the name.
+- A certificate of a CA's own name (a renewed key) counts against that CA's path length limit.
+
+The wolfSSL build:
+
+- One reseed of the generator for a handshake, then a check before every later draw that the TRNG still gives words.
+- Only the certificates on the way from the server's certificate to its issuers are judged; others it sends (an expired
+  one beside the good one, a duplicate) are left out. A certificate the library cannot decode at all (an Ed25519 key,
+  say) refuses the list all the same (`93 ... 0xFFFFFFFF`).
+- An RSA key of a server, an intermediate or a root has 2048 to 4096 bits and an odd public exponent from 3 to 65537;
+  any other is not used.
+- A certificate of a CA's own name (a renewed key) does not count against a path length limit, and the limit holds
+  below it, a trusted root's own included. A CA of path length 0 with a renewed key of its own below it is refused,
+  although RFC 5280 allows it.
+- A root that has no subject key identifier is not found by a certificate that names its issuer's key by the usual
+  SHA-1 identifier: the library derives a SHA-256 one (TWCA Global Root CA in the built-in table, and an uploaded CA
+  of this kind).
+- A server that splits the header of a handshake message across two records can fail the handshake (13).
+- Name constraints and an intermediate's extended key usage are enforced.
+- Server names: an IP address literal, a label ending in `-` or a last label of digits matches no certificate (94,
+  nothing is sent). A wildcard does not cover a name that has a label in punycode (`xn--`) anywhere in it: such a
+  server needs a certificate with the whole name.
+- A wildcard directly under a top level name (`*.test`) matches nothing; under PIN an RSA key of 1024 bits is refused.
 
 | Flag | Meaning |
 |---|---|

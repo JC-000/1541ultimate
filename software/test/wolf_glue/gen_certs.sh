@@ -23,6 +23,7 @@ key() {
         rsa1024e) rsa 1024 "0x4$(printf '%0254d' 0)1" "$2" ;;
         rsa2048e3) rsa 2048 3 "$2" ;;
         rsa2048e32) rsa 2048 0xfffffffb "$2" ;;
+        rsa2048e17) rsa 2048 65539 "$2" ;;
         rsa2048e33) rsa 2048 0x100000001 "$2" ;;
     esac
 }
@@ -110,7 +111,7 @@ cat weak-under.pem weak-int.pem > weak-int-chain.pem
 
 # RSA keys the client must not verify anything with, each as the key of the leaf,
 # of the intermediate and of the root of a chain that is good otherwise
-for k in rsa1024e rsa1952 rsa2040 rsa2048e33; do
+for k in rsa1024e rsa1952 rsa2040 rsa2048e33 rsa2048e32 rsa2048e17; do
     issue $k-leaf $k sha256 rsa-int leaf.ext localhost
     cat $k-leaf.pem rsa-int.pem > $k-leaf-chain.pem
     issue $k-int $k sha256 rsa-root ca.ext $k-int
@@ -122,9 +123,20 @@ for k in rsa1024e rsa1952 rsa2040 rsa2048e33; do
     cat $k-end.pem $k-mid.pem > $k-root-chain.pem
 done
 # And keys it must accept, on all three levels
-for k in rsa2048e3 rsa2048e32 rsa3072 rsa4096; do
+for k in rsa2048e3 rsa3072 rsa4096; do
     chain $k $k $k $k sha256
 done
+
+# A CA that renewed its key: the new key under the root's own name, signed with
+# the old one (for the depth of the chain check, rv32/depth.py)
+root renew-root p256 sha256
+key p256 renew-new.key
+$O req -new -key renew-new.key -subj "/CN=renew-root" -out renew-new.csr
+$O x509 -req -in renew-new.csr -CA renew-root.pem -CAkey renew-root.key -sha256 -days 3650 \
+    -set_serial "0x$($O rand -hex 8)" -extfile ca.ext -out renew-new.pem 2>/dev/null
+issue renew-int p256 sha256 renew-new ca.ext renew-int
+issue renew-leaf p256 sha256 renew-int leaf.ext localhost
+cat renew-leaf.pem renew-int.pem renew-new.pem > renew-chain.pem
 
 # A new root that the old root has cross signed, the way a CA brings in a root.
 # x-chain: leaf, intermediate, cross certificate; x-rev: the last two exchanged
