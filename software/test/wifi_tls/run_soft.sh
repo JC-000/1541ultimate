@@ -59,7 +59,7 @@ O=$OUT/obj
 
 # The library path and the start-up, as the firmware links them
 sources="ecc_fe.c x25519_fe.c ecc_engine.c trng.c trng_mbedtls.c"
-[ $HAS_MBED ] && sources="$sources ecc_psa_driver.c ecc_psa_wiring.c trng_hash_mbedtls.c tls_drbg_check.c" ||
+[ $HAS_MBED ] && sources="$sources ecc_psa_driver.c ecc_psa_wiring.c trng_hash_mbedtls.c tls_drbg_check.c tls_x509_rules.c" ||
     sources="$sources trng_hash_builtin.c"
 [ $HAS_WOLF ] && sources="$sources wolf_ecc_cb.c wolf_gcm.c wolf_seed.c"
 for source in $sources; do

@@ -2708,9 +2708,6 @@ static void rows_unneeded(void)
     };
     cert_t *beside = cert_make("x beside", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        if (bad[i].eku && !env_checks_ca_purpose()) {
-            continue;
-        }
         cert_t *issue[2];
         for (int k = 0; k < 2; k++) {
             if (bad[i].eku) {
@@ -3175,6 +3172,77 @@ static void rows_root_path_length(void)
     }
 }
 
+// The extended key usage of a CA certificate: one without server authentication (and not "any") does not issue a TLS
+// server's certificate, at whatever height. The same for the server's own
+static void rows_ca_purpose(void)
+{
+    static const struct { const char *name, *eku; int ok; } use[] = {
+        { "no extended key usage", NULL, 1 },
+        { "serverAuth", "serverAuth", 1 },
+        { "serverAuth among others", "clientAuth,serverAuth", 1 },
+        { "anyExtendedKeyUsage", "anyExtendedKeyUsage", 1 },
+        { "codeSigning only", "codeSigning", 0 },
+        { "clientAuth only", "clientAuth", 0 },
+        { "a critical codeSigning", "critical,codeSigning", 0 },
+    };
+    for (unsigned i = 0; i < sizeof(use) / sizeof(use[0]); i++) {
+        uint32_t bits = use[i].ok ? 0 : VERIFY_EXT_KEY_USAGE;
+        char what[120];
+        server_cfg_t cfg = { 0 };
+        if (use[i].eku) {
+            cert_next_eku(use[i].eku);
+        }
+        cert_t *inter = cert_make("purpose inter", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cfg.leaf = cert_make("purpose leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        cfg.inter = inter;
+        roots(root256, NULL, NULL);
+        snprintf(what, sizeof(what), "an intermediate with %s", use[i].name);
+        if (bits) {
+            refused(what, &cfg, root256, bits);
+            bundle(what, &cfg, bits);
+        } else {
+            connects(what, &cfg, root256);
+        }
+        // two up
+        cert_t *low = cert_make("purpose low", KEY_P384, inter, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        cfg.leaf = cert_make("purpose deep leaf", KEY_P256, low, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+        cfg.inter = low;
+        cfg.more[0] = inter;
+        snprintf(what, sizeof(what), "an intermediate two up with %s", use[i].name);
+        if (bits) {
+            refused(what, &cfg, root256, bits);
+        } else {
+            connects(what, &cfg, root256);
+        }
+        // the server's own
+        cfg = (server_cfg_t){ 0 };
+        if (use[i].eku) {
+            cert_next_eku(use[i].eku);
+        }
+        cfg.leaf = cert_make("purpose own", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+        snprintf(what, sizeof(what), "a server certificate with %s", use[i].name);
+        if (bits) {
+            refused(what, &cfg, root256, bits);
+        } else {
+            connects(what, &cfg, root256);
+        }
+    }
+    // A trust anchor is not asked; a CA's certificate of its own name (a renewed key) below it is
+    server_cfg_t cfg = { 0 };
+    cert_next_eku("codeSigning");
+    cert_t *own = cert_make("purpose root", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    cfg.leaf = cert_make("under purpose root", KEY_P256, own, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
+    roots(own, NULL, NULL);
+    connects("a root for code signing, uploaded or in the table", &cfg, own);
+    cert_next_eku("codeSigning");
+    cert_next_key_slot(14);
+    cert_t *renewed = cert_make("root256", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("under renewed", KEY_P256, renewed, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    cfg.inter = renewed;
+    roots(root256, NULL, NULL);
+    refused("a renewed key of the root, for code signing", &cfg, root256, VERIFY_EXT_KEY_USAGE);
+}
+
 // The public key of a server is the server's choice, and an RSA operation costs by the length of the exponent as much
 // as by the modulus: 65537 at most (what certificates use; 3 is met too), 4096 bits at most
 static void rows_rsa_limits(void)
@@ -3541,6 +3609,7 @@ int main(void)
     GROUP(rows_ca_as_server);
     GROUP(rows_allocations);
     GROUP(rows_hostile_bytes);
+    GROUP(rows_ca_purpose);
     GROUP(rows_selection);
     GROUP(rows_engine_fault);
     tls_close_all();

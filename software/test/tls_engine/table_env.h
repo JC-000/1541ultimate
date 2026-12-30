@@ -70,9 +70,6 @@ int env_takes_odd_names(void);
 // built without) is left out like any other that the chain does not need
 int env_takes_any_extra(void);
 
-// Whether an intermediate restricted by its extended key usage to another purpose than server authentication is refused
-int env_checks_ca_purpose(void);
-
 // Whether a certificate list of more than 6 certificates or 12,288 bytes is refused (93, 0x100)
 int env_caps_chain(void);
 // Whether a server's RSA key is refused before any operation with it when its public exponent is over 65537 or its

@@ -219,11 +219,6 @@ int env_takes_any_extra(void)
     return 1;
 }
 
-int env_checks_ca_purpose(void)
-{
-    return 1;
-}
-
 int env_caps_chain(void)
 {
     return 1;

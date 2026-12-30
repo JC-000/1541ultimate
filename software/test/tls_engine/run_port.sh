@@ -72,7 +72,7 @@ mkdir -p "$OUT/path" "$OUT/env" "$OUT/product"
 W="-Wall -Wextra -Werror"
 P="$CC -std=gnu11 $FLAGS $SAN $INCLUDES"
 # The library path: what the firmware would link
-for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c field_engine.c trng.c trng_mbedtls.c trng_hash_mbedtls.c tls_drbg_check.c tls_verify_guard.c; do
+for source in ecc_fe.c x25519_fe.c ecc_psa_driver.c ecc_psa_wiring.c ecc_engine.c field_engine.c trng.c trng_mbedtls.c trng_hash_mbedtls.c tls_drbg_check.c tls_verify_guard.c tls_x509_rules.c; do
     $P $W -c "$SYSTEM/$source" -o "$OUT/path/${source%.c}.o"
 done
 $P $PORT $W -Wno-unused-parameter -Wno-sign-compare -c "$ENGINE_SRC" -o "$OUT/path/tls_engine.o"

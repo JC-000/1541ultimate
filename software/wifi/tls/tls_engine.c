@@ -34,6 +34,7 @@
 #include "tls_port.h"
 #include "roots_mbedtls.h"
 #include "tls_verify_guard.h"
+#include "tls_x509_rules.h"
 #define tls_clock_now()         tls_port_now()
 #define tls_clock_set(seconds)  (-1)
 #else
@@ -106,6 +107,7 @@ typedef struct {
 #ifdef TLS_ENGINE_PORT
     uint8_t no_root;           // BUNDLE: a certificate of the chain found no root within its dates
     tls_verify_budget_t verify; // what this handshake has verified (tls_verify_guard.h)
+    tls_x509_rules_t rules;
 #endif
     uint8_t ems_checked;
     tls_session_stats_t stats;
@@ -207,6 +209,9 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
             memset(s->stats.spki_sha256, 0, sizeof(s->stats.spki_sha256));
         }
     }
+#ifdef TLS_ENGINE_PORT
+    int trusted = !(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED); // before the cases below move the bit
+#endif
     switch (s->trust) {
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
     case TLS_TRUST_BUNDLE:
@@ -242,6 +247,11 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
     default: // CUSTOM: mbedTLS's own chain verification against the uploaded CA
         break;
     }
+#ifdef TLS_ENGINE_PORT
+    if (s->trust != TLS_TRUST_PIN) {
+        tls_x509_rules(&s->rules, crt, depth, trusted, flags);
+    }
+#endif
     return 0;
 }
 

@@ -149,7 +149,7 @@ TLS_LIB_SRCS = $(filter-out $(TLS_MBEDTLS_DIR)/library/x509write%, $(wildcard \
     $(addprefix $(TLS_TFPSA_DIR)/,core/*.c drivers/builtin/src/*.c extras/*.c platform/*.c utilities/*.c dispatch/*.c) \
     $(TLS_MBEDTLS_DIR)/library/*.c))
 TLS_ENGINE_SRCS = $(PATH_SW)/wifi/tls/tls_engine.c $(PATH_SW)/system/tls_port/tls_port.c $(TLS_PORT_SRCS) \
-    $(PATH_SW)/system/trust_roots/roots_mbedtls.c $(PATH_SW)/system/tls_verify_guard.c
+    $(PATH_SW)/system/trust_roots/roots_mbedtls.c $(PATH_SW)/system/tls_verify_guard.c $(PATH_SW)/system/tls_x509_rules.c
 $(call tls_one_name,$(TLS_LIB_SRCS) $(TLS_ENGINE_SRCS))
 TLS_OBJS = $(addprefix $(TLS_OUT)/,$(notdir $(TLS_LIB_SRCS:.c=.o) $(TLS_ENGINE_SRCS:.c=.o)))
 
