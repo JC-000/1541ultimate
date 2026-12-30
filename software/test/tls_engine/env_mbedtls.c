@@ -123,11 +123,6 @@ int env_seeds_after_open(void)
     return 0;
 }
 
-int env_names_late_signature(void)
-{
-    return 0; // tls_verify_guard.c refuses the operation, and the library reports a failed handshake
-}
-
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own
 static uint8_t roots_der[16384];
 static root_entry_t roots_entries[8];
@@ -212,11 +207,6 @@ int env_alerts_p521_server(void)
     return 1; // no secp521r1 signature is verified, so it is not offered (tls_verify_guard.c)
 }
 
-int env_parses_unknown_critical(void)
-{
-    return 0;
-}
-
 int env_has_bundle(void)
 {
     return 1;
@@ -252,7 +242,7 @@ int env_takes_odd_names(void)
     return 1;
 }
 
-int env_takes_any_extra(void)
+int env_picks_usable_issuer(void)
 {
     return 0;
 }

@@ -2405,19 +2405,6 @@ static void refused(const char *name, const server_cfg_t *cfg, const cert_t *ca,
     }
 }
 
-// The server's own signature was not computed, and the engine says only that the handshake failed
-static void late_signature(const char *name, const server_cfg_t *cfg, const cert_t *ca)
-{
-    for (int v = V12; v <= V13; v++) {
-        ROW("%s, 0x%04x", name, v);
-        server_cfg_t one = *cfg;
-        one.version_min = one.version_max = v;
-        conn_t *c = custom(&one, ca, PEER_NORMAL, 0);
-        expect_failed(c, TLS_FAIL_NONE);
-        CHECK(c->r.verify_flags == 0, "verify 0x%x", c->r.verify_flags);
-    }
-}
-
 #define SHAPE(...) cert_next_shape(&(cert_shape_t){ __VA_ARGS__ })
 
 static void rows_trust(void)
@@ -2452,8 +2439,7 @@ static void rows_trust(void)
         ROW("an intermediate with an unknown critical extension, 0x%04x", v);
         cfg.version_min = cfg.version_max = v;
         conn_t *c = custom(&cfg, root, PEER_NORMAL, 0);
-        // wolfSSL reads the certificate and rejects it (93); Mbed TLS cannot parse it (13)
-        expect_failed(c, env_parses_unknown_critical() ? TLS_FAIL_CERT_VERIFY : TLS_FAIL_NONE);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
     }
     cfg.version_min = cfg.version_max = 0;
     SHAPE(.constraints = "critical,CA:TRUE,pathlen:0");
@@ -2648,11 +2634,9 @@ static void rows_unneeded(void)
     EXTRA("an intermediate for code signing", cert_make("x signing", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
     SHAPE(.key_usage = "critical,digitalSignature");
     EXTRA("a CA without keyCertSign", cert_make("x no sign", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
-    if (env_takes_any_extra()) {
-        SHAPE(.unknown_critical = 1);
-        EXTRA("an unknown critical extension",
-              cert_make("x unknown", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
-    }
+    SHAPE(.unknown_critical = 1);
+    EXTRA("an unknown critical extension",
+          cert_make("x unknown", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
     EXTRA("an expired server certificate",
           cert_make("x old leaf", KEY_P256, root, "leaf.test", 0, -10 * DAY, -DAY, "SHA256"));
     EXTRA("the server's certificate again", leaf);
@@ -2660,7 +2644,7 @@ static void rows_unneeded(void)
           cert_make("needed leaf", KEY_P256, inter, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
     // Issues of the needed intermediate that could not stand on the path: left out, not picked in its place
     // (Mbed TLS takes the first of the name, and refuses)
-    if (env_takes_any_extra()) {
+    if (env_picks_usable_issuer()) {
         cert_next_eku("codeSigning");
         EXTRA("the needed intermediate issued for code signing",
               cert_make("needed inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
@@ -2674,10 +2658,8 @@ static void rows_unneeded(void)
           cert_make("x private leaf", KEY_P256, private_ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
     EXTRA("an old self-signed certificate",
           cert_make("x self", KEY_P256, NULL, "leaf.test", 0, -700 * DAY, -300 * DAY, "SHA256"));
-    if (env_takes_any_extra()) {
-        EXTRA("a brainpool certificate",
-              cert_make("x brainpool", KEY_BP256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
-    }
+    EXTRA("a brainpool certificate",
+          cert_make("x brainpool", KEY_BP256, root, NULL, 1, -DAY, 2 * DAY, "SHA256"));
     cert_next_key_slot(1);
     cert_t *other = cert_make("unneeded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     EXTRA("signed under the root's name by another CA of that name",
@@ -2882,11 +2864,7 @@ static void rows_size(void)
         cert_next_key_slot(13);
         mid.leaf = cert_make("budget leaf", KEY_RSA3072, mid.more[0], "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
         // The one over is the server's own, so the report is the engine's for that
-        if (env_names_late_signature()) {
-            refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
-        } else {
-            late_signature("more than 4,500 ms of signatures", &mid, mid_root);
-        }
+        refused("more than 4,500 ms of signatures", &mid, mid_root, VERIFY_NOT_TRUSTED);
     }
 
     // RSA-4096, 850 ms each on the device: five verifications fit into 4,500 ms, a sixth does not
@@ -2907,9 +2885,6 @@ static void rows_size(void)
 // with the same answer whether it looks its roots up (BUNDLE) or has the uploaded one (CUSTOM)
 static void rows_undecodable(void)
 {
-    if (!env_takes_any_extra()) {
-        return; // Mbed TLS: by version and place in the list
-    }
     server_cfg_t cfg = server_of(V13, leaf256);
     cfg.more[0] = cert_make("ed25519 beside", KEY_ED25519, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
     roots(root256, NULL, NULL);
@@ -2921,9 +2896,6 @@ static void rows_undecodable(void)
 // with a bare failure (13). One with an RSA key that does not decode is read well enough to be left out
 static void rows_unreadable_extra(void)
 {
-    if (!env_takes_any_extra()) {
-        return; // Mbed TLS: by version and place in the list
-    }
     cert_t *root = cert_make("unreadable root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
     cert_t *inter = cert_make("unreadable inter", KEY_P256, root, NULL, 1, -DAY, 2 * DAY, "SHA256");
     cert_t *leaf = cert_make("unreadable leaf", KEY_P256, inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
@@ -3690,11 +3662,7 @@ static void rows_selection(void)
         }
         cert_next_key_slot(10);
         cfg.leaf = cert_make("sel big leaf", KEY_RSA4096, ca, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
-        if (env_names_late_signature()) {
-            exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
-        } else {
-            late_signature("the signature of the handshake beyond the budget", &cfg, big);
-        }
+        exact("the signature of the handshake beyond the budget", &cfg, big, VERIFY_NOT_TRUSTED);
     }
 }
 

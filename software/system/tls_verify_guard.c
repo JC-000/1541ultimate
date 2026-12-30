@@ -109,7 +109,7 @@ psa_status_t u1541_psa_verify_hash(mbedtls_svc_key_id_t key, psa_algorithm_t alg
     if (!cost || (budget && (budget->verifications >= TLS_VERIFY_MAX_COUNT ||
                              budget->cost_ms + cost > TLS_VERIFY_MAX_COST_MS))) {
         if (budget) {
-            budget->refused++;
+            *(cost ? &budget->refused : &budget->refused_key) += 1;
         }
         printf("TLS: a signature was not verified (the key, or this handshake's limit)\n");
         return PSA_ERROR_NOT_SUPPORTED;

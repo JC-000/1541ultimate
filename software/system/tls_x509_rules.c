@@ -3,10 +3,15 @@
 #include <string.h>
 #include "mbedtls/asn1.h"
 #include "mbedtls/oid.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/platform.h"
+#include "psa/crypto.h"
 #include "tls_x509_rules.h"
 
 #define SEQUENCE (MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE)
 #define CONTEXT(n) (MBEDTLS_ASN1_CONTEXT_SPECIFIC | (n))
+#define RSA_ENCRYPTION "\x2A\x86\x48\x86\xF7\x0D\x01\x01\x01" // 1.2.840.113549.1.1.1
+#define RSASSA_PSS     "\x2A\x86\x48\x86\xF7\x0D\x01\x01\x0A"
 #define DNS_NAME   CONTEXT(2) // the GeneralName tags that are evaluated
 #define IP_ADDRESS CONTEXT(7)
 
@@ -16,36 +21,12 @@ static int oid_is(const mbedtls_x509_buf *oid, const char *value, size_t len)
 }
 #define OID_IS(oid, value) oid_is(oid, value, MBEDTLS_OID_SIZE(value))
 
-// ---- parsing ------------------------------------------------------------------
-
-static int accept_name_constraints(void *arg, const mbedtls_x509_crt *crt, const mbedtls_x509_buf *oid, int critical,
-                                   const unsigned char *p, const unsigned char *end)
-{
-    (void)arg;
-    (void)crt;
-    (void)critical;
-    (void)p;
-    (void)end;
-    // Read, and judged, by the verify callback. Any other extension: as the library does without a callback
-    return OID_IS(oid, MBEDTLS_OID_NAME_CONSTRAINTS) ? 0 : MBEDTLS_ERR_X509_INVALID_EXTENSIONS;
-}
-
-int u1541_x509_crt_parse_der(mbedtls_x509_crt *chain, const unsigned char *der, size_t len)
-{
-    return mbedtls_x509_crt_parse_der_with_ext_cb(chain, der, len, 1, accept_name_constraints, NULL);
-}
-
-int u1541_x509_crt_parse_der_nocopy(mbedtls_x509_crt *chain, const unsigned char *der, size_t len)
-{
-    return mbedtls_x509_crt_parse_der_with_ext_cb(chain, der, len, 0, accept_name_constraints, NULL);
-}
-
-// ---- name constraints ---------------------------------------------------------
-
 typedef struct {
     const unsigned char *p;
     size_t len;
 } span_t;
+
+// ---- name constraints ---------------------------------------------------------
 
 // The element at *p with this tag: its content, and *p behind it
 static int take(unsigned char **p, const unsigned char *end, int tag, span_t *content)
@@ -259,42 +240,195 @@ static int names_within(tls_x509_rules_t *rules, span_t value, int critical, con
     return 1;
 }
 
-// Every name constraints extension of the CA, over the names of crt
-static int within_constraints(tls_x509_rules_t *rules, const mbedtls_x509_crt *ca, const mbedtls_x509_crt *crt,
-                              int depth)
+// The next name constraints extension of the certificate from *p on (NULL: from the start): 1 with its value, 0 when
+// there is none left, -1 when the extensions cannot be read
+static int next_name_constraints(const mbedtls_x509_crt *crt, unsigned char **p, span_t *value, int *critical)
 {
-    unsigned char *p = ca->v3_ext.p;
-    const unsigned char *end = p + ca->v3_ext.len;
-    span_t list;
-    if (!ca->v3_ext.len) {
-        return 1;
-    }
-    if (!take(&p, end, SEQUENCE, &list)) {
+    const unsigned char *end = crt->v3_ext.p + crt->v3_ext.len;
+    if (!crt->v3_ext.len) {
         return 0;
     }
-    p = (unsigned char *)list.p;
-    end = list.p + list.len;
-    while (p < end) {
-        span_t ext, oid, value;
-        int critical = 0;
-        if (!take(&p, end, SEQUENCE, &ext)) {
-            return 0;
+    if (!*p) {
+        span_t list;
+        unsigned char *q = crt->v3_ext.p;
+        if (!take(&q, end, SEQUENCE, &list)) {
+            return -1;
+        }
+        *p = (unsigned char *)list.p;
+    }
+    while (*p < end) {
+        span_t ext, oid;
+        if (!take(p, end, SEQUENCE, &ext)) {
+            return -1;
         }
         unsigned char *q = (unsigned char *)ext.p;
         const unsigned char *qe = ext.p + ext.len;
         if (!take(&q, qe, MBEDTLS_ASN1_OID, &oid)) {
-            return 0;
+            return -1;
         }
-        (void)mbedtls_asn1_get_bool(&q, qe, &critical);
-        if (!take(&q, qe, MBEDTLS_ASN1_OCTET_STRING, &value)) {
-            return 0;
+        *critical = 0;
+        (void)mbedtls_asn1_get_bool(&q, qe, critical);
+        if (!take(&q, qe, MBEDTLS_ASN1_OCTET_STRING, value)) {
+            return -1;
         }
         mbedtls_x509_buf id = { .p = (unsigned char *)oid.p, .len = oid.len };
-        if (OID_IS(&id, MBEDTLS_OID_NAME_CONSTRAINTS) && !names_within(rules, value, critical, crt, depth)) {
+        if (OID_IS(&id, MBEDTLS_OID_NAME_CONSTRAINTS)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Every name constraints extension of the CA, over the names of crt
+static int within_constraints(tls_x509_rules_t *rules, const mbedtls_x509_crt *ca, const mbedtls_x509_crt *crt,
+                              int depth)
+{
+    unsigned char *p = NULL;
+    span_t value;
+    int critical, found;
+    while ((found = next_name_constraints(ca, &p, &value, &critical)) > 0) {
+        if (!names_within(rules, value, critical, crt, depth)) {
             return 0;
         }
     }
-    return 1;
+    return !found;
+}
+
+// ---- parsing ------------------------------------------------------------------
+
+static uint32_t unreadable; // verify bits of the last certificate that made a list fail, 0: none
+
+uint32_t tls_x509_take_unreadable(void)
+{
+    uint32_t flags = unreadable;
+    unreadable = 0;
+    return flags;
+}
+
+// RSAPublicKey outside 2048-4096 bits or with a public exponent outside 3..65537, in a certificate the library has not
+// read: from the DER alone
+int tls_x509_rsa_out_of_range(const unsigned char *der, size_t len)
+{
+    unsigned char *p = (unsigned char *)der;
+    span_t s, spki, alg, oid, bits, key, n, e;
+    if (!take(&p, der + len, SEQUENCE, &s)) {
+        return 0;
+    }
+    p = (unsigned char *)s.p;
+    if (!take(&p, s.p + s.len, SEQUENCE, &s)) { // TBSCertificate
+        return 0;
+    }
+    const unsigned char *end = s.p + s.len;
+    p = (unsigned char *)s.p;
+    (void)take(&p, end, CONTEXT(0) | MBEDTLS_ASN1_CONSTRUCTED, &spki); // version
+    if (!take(&p, end, MBEDTLS_ASN1_INTEGER, &spki) || !take(&p, end, SEQUENCE, &spki) || // serial, signature
+        !take(&p, end, SEQUENCE, &spki) || !take(&p, end, SEQUENCE, &spki) ||             // issuer, validity
+        !take(&p, end, SEQUENCE, &spki) || !take(&p, end, SEQUENCE, &spki)) {             // subject, then the key
+        return 0;
+    }
+    end = spki.p + spki.len;
+    p = (unsigned char *)spki.p;
+    if (!take(&p, end, SEQUENCE, &alg) || !take(&p, end, MBEDTLS_ASN1_BIT_STRING, &bits) || (bits.len < 1)) {
+        return 0;
+    }
+    unsigned char *q = (unsigned char *)alg.p;
+    if (!take(&q, alg.p + alg.len, MBEDTLS_ASN1_OID, &oid)) {
+        return 0;
+    }
+    mbedtls_x509_buf id = { .p = (unsigned char *)oid.p, .len = oid.len };
+    if (!OID_IS(&id, RSA_ENCRYPTION) && !OID_IS(&id, RSASSA_PSS)) {
+        return 0;
+    }
+    q = (unsigned char *)bits.p + 1; // the unused bits
+    if (!take(&q, bits.p + bits.len, SEQUENCE, &key)) {
+        return 0;
+    }
+    q = (unsigned char *)key.p;
+    if (!take(&q, key.p + key.len, MBEDTLS_ASN1_INTEGER, &n) || !take(&q, key.p + key.len, MBEDTLS_ASN1_INTEGER, &e)) {
+        return 0;
+    }
+    while (n.len && !n.p[0]) {
+        n.p++, n.len--;
+    }
+    while (e.len && !e.p[0]) {
+        e.p++, e.len--;
+    }
+    size_t size = n.len * 8;
+    for (unsigned char top = n.len ? n.p[0] : 0x80; !(top & 0x80); top <<= 1) {
+        size--;
+    }
+    uint32_t exponent = 0;
+    for (size_t i = 0; i < e.len && i < 4; i++) {
+        exponent = (exponent << 8) | e.p[i];
+    }
+    return (size < 2048) || (size > 4096) || (e.len > 4) || (exponent < 3) || (exponent > 65537) || !(exponent & 1);
+}
+
+static int accept_name_constraints(void *arg, const mbedtls_x509_crt *crt, const mbedtls_x509_buf *oid, int critical,
+                                   const unsigned char *p, const unsigned char *end)
+{
+    (void)arg;
+    (void)crt;
+    (void)critical;
+    (void)p;
+    (void)end;
+    // Read, and judged, by the verify callback. Any other extension: as the library does without a callback
+    return OID_IS(oid, MBEDTLS_OID_NAME_CONSTRAINTS) ? 0 : MBEDTLS_ERR_X509_INVALID_EXTENSIONS;
+}
+
+// Whether a certificate that could not be read is one to leave out of the list. Not for lack of memory, and not one
+// that is wrong in itself: an unknown kind of key, or two signature algorithms that differ
+static int may_be_left_out(int ret)
+{
+    return (ret != MBEDTLS_ERR_X509_ALLOC_FAILED) && (ret != PSA_ERROR_INSUFFICIENT_MEMORY) &&
+           (ret != MBEDTLS_ERR_PK_UNKNOWN_PK_ALG) && (ret != MBEDTLS_ERR_X509_SIG_MISMATCH);
+}
+
+static int parse(mbedtls_x509_crt *chain, const unsigned char *der, size_t len, int copy)
+{
+    int first = (chain->version == 0); // the server's own, in a server's list
+    int ret = mbedtls_x509_crt_parse_der_with_ext_cb(chain, der, len, copy, accept_name_constraints, NULL);
+    if (ret == 0) {
+        // Name constraints belong to a CA alone
+        mbedtls_x509_crt *crt = chain, *before = NULL;
+        while (crt->next) {
+            before = crt;
+            crt = crt->next;
+        }
+        unsigned char *p = NULL;
+        span_t value;
+        int critical;
+        if (mbedtls_x509_crt_get_ca_istrue(crt) == 1 || next_name_constraints(crt, &p, &value, &critical) <= 0) {
+            return 0;
+        }
+        mbedtls_x509_crt_free(crt);
+        if (before) {
+            before->next = NULL;
+            mbedtls_free(crt);
+        }
+        unreadable = 0xFFFFFFFFu;
+        return MBEDTLS_ERR_X509_INVALID_EXTENSIONS;
+    }
+    if (ret == MBEDTLS_ERR_X509_ALLOC_FAILED || ret == PSA_ERROR_INSUFFICIENT_MEMORY) {
+        return ret;
+    }
+    if (!first && may_be_left_out(ret)) {
+        // The entry is gone from the list again; a path that needs it is not found. (Not
+        // MBEDTLS_ERR_X509_UNKNOWN_OID, which the TLS 1.3 parser of 4.1.2 passes on from a last entry)
+        return 0;
+    }
+    unreadable = tls_x509_rsa_out_of_range(der, len) ? MBEDTLS_X509_BADCERT_BAD_KEY : 0xFFFFFFFFu;
+    return (ret == MBEDTLS_ERR_X509_UNKNOWN_OID) ? MBEDTLS_ERR_X509_INVALID_FORMAT : ret;
+}
+
+int u1541_x509_crt_parse_der(mbedtls_x509_crt *chain, const unsigned char *der, size_t len)
+{
+    return parse(chain, der, len, 1);
+}
+
+int u1541_x509_crt_parse_der_nocopy(mbedtls_x509_crt *chain, const unsigned char *der, size_t len)
+{
+    return parse(chain, der, len, 0);
 }
 
 // ---- one certificate of the chain ---------------------------------------------

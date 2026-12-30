@@ -36,8 +36,6 @@ int env_has_all_name_forms(void);
 // Whether a TLS 1.3 server with a secp521r1 key is answered by an alert (the signature algorithm is not offered), and
 // not by a refusal of its certificate
 int env_alerts_p521_server(void);
-// Whether a certificate with an unknown critical extension is read, and so judged
-int env_parses_unknown_critical(void);
 // Seeds that the entropy callback has given or refused to give a generator, since the start
 uint32_t env_seeds(void);
 // The entropy source dies once it has given one more seed. env_entropy(1) brings it back
@@ -45,9 +43,6 @@ void env_entropy_dies_after_next_seed(void);
 // Seeds that the engine by itself asks for after OPEN in one handshake (with Mbed TLS the one reseed of a handshake is
 // the start-up's, tls_startup.h, which the table does not run)
 int env_seeds_after_open(void);
-// Whether a CertificateVerify or ServerKeyExchange signature past the handshake's budget is reported as a certificate
-// that is not trusted (93), and not as a failed handshake (13)
-int env_names_late_signature(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.
@@ -66,9 +61,9 @@ int env_takes_trailing_dot(void);
 // IP address literal against an iPAddress entry
 int env_takes_odd_names(void);
 
-// Whether a certificate sent along that the library cannot read in full (an unknown critical extension, a curve it was
-// built without) is left out like any other that the chain does not need
-int env_takes_any_extra(void);
+// Whether, of several certificates of one intermediate that a server sends, one that can stand on the path is picked
+// wherever it comes in the list (Mbed TLS takes the first of the name)
+int env_picks_usable_issuer(void);
 
 // Whether a certificate list of more than 6 certificates or 12,288 bytes is refused (93, 0x100)
 int env_caps_chain(void);

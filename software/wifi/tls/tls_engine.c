@@ -610,6 +610,10 @@ static void tls_classify(tls_session_t *s, int ret, int state_before, int versio
     if (tls_rng_gate_take_refusal()) {
         // A draw found no entropy source (the radio stopped, or a voltage read ran, and the source is off): not the peer's
         r->fail_reason = TLS_FAIL_NO_ENTROPY;
+#ifdef TLS_ENGINE_PORT
+    } else if ((r->verify_flags = tls_x509_take_unreadable()) != 0) {
+        r->fail_reason = TLS_FAIL_CERT_VERIFY; // a certificate of the list that cannot be read
+#endif
     } else if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
         r->fail_reason = TLS_FAIL_PEER_CLOSED;
     } else if ((state_before == MBEDTLS_SSL_SERVER_HELLO) && (ret == MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION)) {
@@ -652,6 +656,13 @@ static void tls_classify(tls_session_t *s, int ret, int state_before, int versio
     } else if (ret == MBEDTLS_ERR_X509_FATAL_ERROR) {
         r->fail_reason = TLS_FAIL_CERT_VERIFY;
         r->verify_flags = 0xFFFFFFFF;
+#ifdef TLS_ENGINE_PORT
+    } else if ((ret != MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) && (s->verify.refused || s->verify.refused_key) &&
+               ((state_before == MBEDTLS_SSL_CERTIFICATE_VERIFY) || (state_before == MBEDTLS_SSL_SERVER_KEY_EXCHANGE))) {
+        // The server's own signature was not verified: its key, or the handshake's limit
+        r->fail_reason = TLS_FAIL_CERT_VERIFY;
+        r->verify_flags = s->verify.refused_key ? MBEDTLS_X509_BADCERT_BAD_KEY : MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+#endif
     }
 }
 
@@ -673,6 +684,9 @@ static int tls_handshake(tls_session_t *s, tls_step_result_t *r)
 static int tls_handshake_steps(tls_session_t *s, tls_step_result_t *r)
 {
     tls_rng_gate_take_refusal(); // one left by an earlier session is not this one's
+#ifdef TLS_ENGINE_PORT
+    tls_x509_take_unreadable(); // the same, from a CA upload
+#endif
     while (!mbedtls_ssl_is_handshake_over(&s->ssl)) {
         int state_before = s->ssl.state;
         int version_before = s->ssl.tls_version;

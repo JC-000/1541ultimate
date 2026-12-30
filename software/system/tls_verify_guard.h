@@ -47,7 +47,8 @@ extern "C" {
 typedef struct {
     uint32_t cost_ms;
     uint16_t verifications; // computed
-    uint16_t refused;
+    uint16_t refused;     // not computed: the limit was reached
+    uint16_t refused_key; // not computed: the key (size, exponent, curve)
 } tls_verify_budget_t;
 
 // Whether a Certificate message, from behind its handshake header, is over the list limits. Reads nothing past len.

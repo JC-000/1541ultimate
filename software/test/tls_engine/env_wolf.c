@@ -85,11 +85,6 @@ int env_seeds_after_open(void)
     return 1;
 }
 
-int env_names_late_signature(void)
-{
-    return 1;
-}
-
 // The glue's offer (wolf_ecc_cb.c): X25519MLKEM768 first with a share of X25519 behind it, ChaCha20 first, ECDSA
 // before RSA in TLS 1.2
 const env_hello_t *env_hello(int only13)
@@ -135,11 +130,6 @@ int env_has_all_name_forms(void)
 int env_alerts_p521_server(void)
 {
     return 0;
-}
-
-int env_parses_unknown_critical(void)
-{
-    return 1;
 }
 
 int env_has_bundle(void)
@@ -214,7 +204,7 @@ int env_takes_odd_names(void)
     return 0;
 }
 
-int env_takes_any_extra(void)
+int env_picks_usable_issuer(void)
 {
     return 1;
 }

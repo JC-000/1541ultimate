@@ -17,6 +17,11 @@
  *
  * The library does not parse a certificate with a critical name constraints extension: the calls that parse the
  * server's and the trust anchors' certificates go through u1541_x509_crt_parse_der*() (tls_soft.mk, run_port.sh).
+ *
+ * The same two calls: a certificate of the list behind the server's own that the library cannot read (a curve it was
+ * built without, an unknown critical extension, RSA over 4096 bits) is left out of the list, as wolfSSL does; a path
+ * that needs it is not found. The server's own, an unknown kind of key, two signature algorithms that differ and name
+ * constraints on a certificate that is no CA refuse the list, and tls_x509_take_unreadable() gives the verify bits.
  */
 #ifndef TLS_X509_RULES_H
 #define TLS_X509_RULES_H
@@ -41,6 +46,12 @@ typedef struct {
 // As the library's mbedtls_x509_crt_parse_der() and _nocopy(), which refuse a critical name constraints extension
 int u1541_x509_crt_parse_der(mbedtls_x509_crt *chain, const unsigned char *der, size_t len);
 int u1541_x509_crt_parse_der_nocopy(mbedtls_x509_crt *chain, const unsigned char *der, size_t len);
+
+// Verify bits for a list that the calls above refused: 0x10000 for an RSA key out of range, else 0xFFFFFFFF; 0: none
+// since the last call
+uint32_t tls_x509_take_unreadable(void);
+// Whether a certificate holds an RSA key that is not used (2048-4096 bits, exponent 3..65537), from the DER alone
+int tls_x509_rsa_out_of_range(const unsigned char *der, size_t len);
 
 // Adds verify bits for what the certificate at 'depth' breaks. trusted: the library found no fault of trust with it
 // (before the engine's own handling of the bit)
