@@ -11,6 +11,8 @@
 #include "wifi_cmd.h"
 #include "wifi_random.h"
 #include "wifi_tls.h"
+#include "trng.h"
+#include "trng_mbedtls.h"
 
 Esp32 :: Esp32() : uart(NULL) {}
 Esp32 esp32;
@@ -994,6 +996,139 @@ static void test_call_reply_before_reset(void)
     CHECK(takes == 0);
     CHECK(uart.buffers_free == 0);
     check_clean();
+// The TRNG under the entropy callback: a new word at every read, or a dead one
+static bool trng_dead;
+static uint16_t trng_next;
+extern "C" uint32_t trng_read_seed(void)
+{
+    if (trng_dead) {
+        return (uint32_t)TRNG_DEAD << 30;
+    }
+    trng_next = (uint16_t)(trng_next * 25173u + 13849u);
+    return ((uint32_t)TRNG_ES16 << 30) | trng_next;
+}
+
+#define GATHER TRNG_SECOND_SOURCE_MAX_BYTES
+static uint8_t trng_only[GATHER], gathered[GATHER];
+
+// One callback of the library, with the same TRNG words every time
+static int gather(void)
+{
+    size_t bits = 0;
+    trng_next = 0;
+    waits = 0;
+    int result = mbedtls_platform_get_entropy(0, &bits, gathered, GATHER);
+    CHECK(trng_dead ? (result != 0 && bits == 0) : (result == 0 && bits == 8 * GATHER));
+    return result;
+}
+
+static bool is_trng_only(void)
+{
+    return memcmp(gathered, trng_only, GATHER) == 0;
+}
+
+static bool is_mixed(void)
+{
+    for (int i = 0; i < GATHER; i++) {
+        if (gathered[i] != (uint8_t)(trng_only[i] ^ (uint8_t)(0xA0 + i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int reseeds;
+static void reseed(void)
+{
+    reseeds++;
+    gather();
+}
+
+static void test_entropy(void)
+{
+    const trng_second_stats_t *stats = trng_mbedtls_second_stats();
+    static int uci_server, other[4];
+
+    // Nothing registered: the TRNG alone, and nothing is sent
+    random_setup(GATHER);
+    gather();
+    memcpy(trng_only, gathered, GATHER);
+    CHECK(uart.transmitted == 0 && stats->absent == 1);
+
+    // Registered before the module has reported: not asked
+    wifi_entropy_allow_this_task();
+    random_setup(GATHER);
+    module_ready = false;
+    gather();
+    CHECK(uart.transmitted == 0 && waits == 0 && stats->absent == 2 && is_trng_only());
+    reseeds = 0;
+    CHECK(trng_mbedtls_make_up_second_source(reseed) == 0 && reseeds == 0);
+
+    // A task that was not registered never waits, the module ready or not
+    random_setup(GATHER);
+    stub_task = &uci_server;
+    gather();
+    CHECK(uart.transmitted == 0 && waits == 0 && stats->no_wait == 1 && is_trng_only());
+    CHECK(trng_mbedtls_make_up_second_source(reseed) == 0 && reseeds == 0);
+    stub_task = NULL;
+
+    // Ready: the first seed is made up, once. One request, 20 ms for a buffer, 200 ms for the answer
+    random_setup(GATHER);
+    reply_at = ON_TIME;
+    CHECK(trng_mbedtls_make_up_second_source(reseed) == 1 && reseeds == 1);
+    CHECK(stats->mixed == 1 && is_mixed());
+    CHECK(uart.transmitted == 1 && ((rpc_get_random_req *)txbuf.data)->length == GATHER);
+    CHECK(buffer_wait == 4 && first_wait == pdMS_TO_TICKS(200));
+    CHECK(uart.buffers_free == 1 && !notify_pending);
+    CHECK(trng_mbedtls_make_up_second_source(reseed) == 0 && reseeds == 1);
+
+    // Radio off: the module draws from the bootloader's source, and that is used as well
+    random_setup(GATHER);
+    reply_at = ON_TIME;
+    random_source = ENTROPY_ADC;
+    gather();
+    CHECK(stats->mixed == 2 && is_mixed());
+
+    // No answer, or bytes without an entropy source: the TRNG alone, and the call succeeds
+    random_setup(GATHER);
+    gather();
+    CHECK(uart.transmitted == 1 && stats->failed == 1 && is_trng_only());
+    random_setup(GATHER);
+    reply_at = ON_TIME;
+    random_source = ENTROPY_NONE;
+    gather();
+    CHECK(stats->failed == 2 && is_trng_only());
+
+    // The module restarted: the registration still holds
+    random_setup(GATHER);
+    module_ready = false;
+    gather();
+    CHECK(uart.transmitted == 0 && is_trng_only());
+    random_setup(GATHER);
+    reply_at = ON_TIME;
+    gather();
+    CHECK(stats->mixed == 3 && is_mixed());
+
+    // A dead TRNG fails the call, and the module is not asked
+    random_setup(GATHER);
+    trng_dead = true;
+    gather();
+    CHECK(uart.transmitted == 0);
+    trng_dead = false;
+
+    // Registering again and again takes one place: another task still gets one
+    for (int i = 0; i < 10; i++) {
+        wifi_entropy_allow_this_task();
+    }
+    stub_task = &other[0];
+    wifi_entropy_allow_this_task();
+    random_setup(GATHER);
+    reply_at = ON_TIME;
+    gather();
+    CHECK(uart.transmitted == 1 && is_mixed());
+    stub_task = NULL;
+    random_answer = false;
+    CHECK(all_slots_free());
 }
 
 int main(void)
@@ -1020,6 +1155,7 @@ int main(void)
     test_call_reset_while_making_request();
     test_call_late_tls_reply();
     test_call_send_only();
+    test_entropy();
     printf(failures ? "wifi_cmd: %d FAILED\n" : "wifi_cmd: all passed\n", failures);
     return failures ? 1 : 0;
 }

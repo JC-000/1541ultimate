@@ -31,4 +31,11 @@ int wifi_random_take_reply(const uint8_t *reply, int size, uint16_t sequence,
 // 88 (busy) for WIFI_RANDOM_BUSY, 86 (internal error) for WIFI_RANDOM_INVALID, 87 otherwise.
 int wifi_random_status(int result);
 
+// The module as second entropy source of Mbed TLS. Only in the programs whose Makefile
+// sets WIFI_ENTROPY_SOURCE and lists wifi_entropy.cc. The calling task may from then on
+// wait for the module (up to 220 ms) when it gathers entropy. Call it as the task
+// starts; calling it again does no harm. Only for tasks that are never deleted, and
+// that do not use task notifications themselves. Never the UCI Server task.
+void wifi_entropy_allow_this_task(void);
+
 #endif /* WIFI_RANDOM_H_ */

@@ -308,6 +308,9 @@ void NetworkTarget :: worker_task(void *a)
     NetworkTarget *t = (NetworkTarget *)a;
     NetJob *j;
 
+#if WIFI_ENTROPY_SOURCE
+    wifi_entropy_allow_this_task(); // this task may wait for the module
+#endif
     while (1) {
         xQueueReceive(t->queue, &j, portMAX_DELAY);
         t->close_sockets_after_reset();

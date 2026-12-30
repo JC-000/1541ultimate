@@ -4,8 +4,10 @@
 #define eSetValueWithOverwrite 0
 #define eSetValueWithoutOverwrite 1
 #define pdFAIL 0
+// A test sets this to run as another task
+__attribute__((weak)) TaskHandle_t stub_task;
 // inline, not static: the one task has the same handle in every file
-inline TaskHandle_t xTaskGetCurrentTaskHandle(void) { static int me; return (TaskHandle_t)&me; }
+inline TaskHandle_t xTaskGetCurrentTaskHandle(void) { static int me; return stub_task ? stub_task : (TaskHandle_t)&me; }
 BaseType_t xTaskNotifyFromISR(TaskHandle_t t, uint32_t v, int a, BaseType_t *w);
 BaseType_t xTaskNotify(TaskHandle_t t, uint32_t v, int a);
 TickType_t xTaskGetTickCount(void);
