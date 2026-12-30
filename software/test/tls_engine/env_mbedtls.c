@@ -170,6 +170,11 @@ int env_draws_after_open(void)
     return 1; // PSA draws every random byte when it is needed, the ClientHello's in the first step
 }
 
+int env_finds_twin_without_key_id(void)
+{
+    return 1;
+}
+
 int env_has_bundle(void)
 {
     return 1;

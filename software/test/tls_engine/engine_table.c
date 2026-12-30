@@ -1000,6 +1000,20 @@ static void rows_bundle(void)
     cfg = server_of(V13, leaf256);
     bundle("an empty table", &cfg, VERIFY_NOT_TRUSTED);
 
+    // Two roots of one name, told apart by the key identifiers that certificates of public CAs carry
+    cert_next_key_ids(NULL);
+    cert_t *named_a = cert_make("twins", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_key_ids(NULL);
+    cert_t *named_b = cert_make("twins", KEY_P384, NULL, NULL, 1, -DAY, 2 * DAY, "SHA384");
+    for (int i = 0; i < 2; i++) {
+        cert_next_key_ids(NULL);
+        cfg = server_of(V13, cert_make("under twins", KEY_P256, i ? named_b : named_a, "leaf.test", 0, -DAY,
+                                       2 * DAY, "SHA256"));
+        roots(named_a, named_b, NULL);
+        bundle(i ? "two roots with key identifiers, signed by the second" : "two roots with key identifiers, by the first",
+               &cfg, 0);
+    }
+
     // CUSTOM's CA is nothing to BUNDLE
     roots(root256, NULL, NULL);
     set_ca(other_root, 7);
@@ -1014,10 +1028,13 @@ static void rows_bundle(void)
     cert_t *under_b = cert_make("under b", KEY_P256, twin_b, "leaf.test", 0, -DAY, 2 * DAY, "SHA384");
     roots(twin_a, twin_b, NULL);
     cfg = server_of(V13, under_a);
-    bundle("two roots of one name, signed by one", &cfg, 0);
-    cfg = server_of(V13, under_b);
-    bundle("two roots of one name, signed by the other", &cfg, 0);
+    if (env_finds_twin_without_key_id()) { // which of the two the other kind asks depends on the table's order
+        bundle("two roots of one name, signed by one", &cfg, 0);
+        cfg = server_of(V13, under_b);
+        bundle("two roots of one name, signed by the other", &cfg, 0);
+    }
     roots(twin_a, NULL, NULL);
+    cfg = server_of(V13, under_b);
     bundle("the name matches, the key does not", &cfg, VERIFY_NOT_TRUSTED);
 
     // A renewed root: the same name and key, one certificate of it over
@@ -1181,9 +1198,11 @@ static void rows_bundle_fake_root(void)
         cfg = (server_cfg_t){ .leaf = leaf, .more = { crossed, nobody } };
         snprintf(name, sizeof(name), "%s: the fake name certified by an unknown root", how);
         bundle(name, &cfg, VERIFY_NOT_TRUSTED);
-        roots(real, nobody, NULL); // now the signer of that certificate is trusted: the path through it is good
-        snprintf(name, sizeof(name), "%s: the same, that root in the table", how);
-        bundle(name, &cfg, 0);
+        if (!ids && env_finds_twin_without_key_id()) { // two certificates of the name, told apart by trying
+            roots(real, nobody, NULL); // now the signer of that certificate is trusted: the path through it is good
+            snprintf(name, sizeof(name), "%s: the same, that root in the table", how);
+            bundle(name, &cfg, 0);
+        }
         roots(NULL, NULL, NULL);
         cfg = (server_cfg_t){ .leaf = good, .more = { real } };
         snprintf(name, sizeof(name), "%s: an empty table, the server sends the root", how);
@@ -1251,6 +1270,21 @@ static void rows_bundle_chains(void)
     cfg = server_of(V13, cert_make("under sha1 inter", KEY_P256, sha1_inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
     cfg.inter = sha1_inter;
     bundle_never_up("an intermediate signed with SHA-1, under a table root", &cfg);
+
+    // A root that signed itself with SHA-1, sent along by the server, is passed over; a certificate of its name with
+    // another key is not trusted by that
+    cert_next_key_slot(9);
+    cert_t *old_sha1 = cert_make("sha1 root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cert_next_key_slot(10);
+    cert_t *fake_sha1 = cert_make("sha1 root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cfg = server_of(V13, cert_make("under sha1 root", KEY_P256, old_sha1, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = old_sha1;
+    roots(old_sha1, NULL, NULL);
+    bundle("a root that signed itself with SHA-1, sent by the server too", &cfg, 0);
+    cfg = server_of(V13, cert_make("under fake sha1", KEY_P256, fake_sha1, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));
+    cfg.more[0] = fake_sha1;
+    bundle_never_up("a FAKE root signed with SHA-1, of a table root's name", &cfg);
+    roots(root256, NULL, NULL);
 
     cert_next_serial(0);
     cfg = server_of(V13, cert_make("serial zero leaf", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA256"));

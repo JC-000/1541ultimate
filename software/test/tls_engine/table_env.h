@@ -33,6 +33,8 @@ int env_draws_after_open(void);
 int env_takes_same_key_intermediate(void);
 // Whether a wildcard directly under a top level name ("*.test") covers names there
 int env_takes_top_level_wildcard(void);
+// Whether BUNDLE, given two roots of one name, finds the signer of a certificate that has no authority key identifier
+int env_finds_twin_without_key_id(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.

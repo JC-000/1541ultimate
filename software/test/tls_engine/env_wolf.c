@@ -84,6 +84,12 @@ int env_has_pin(void)
     return 0; // WP7
 }
 
+// wolfSSL asks one anchor: by key identifier, else the first of the name. Public CAs' certificates carry identifiers
+int env_finds_twin_without_key_id(void)
+{
+    return 0;
+}
+
 int env_has_bundle(void)
 {
     return 1;
