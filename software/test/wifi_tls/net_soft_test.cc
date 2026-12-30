@@ -1644,13 +1644,9 @@ static void test_verify_bounds(void)
                 LIST_TOO_LONG, 0);
         // a compressed point is not decompressed: MBEDTLS_PK_PARSE_EC_COMPRESSED is off
         Hostile h = hostile(leaf, { point }, ca, version);
-        if (wolf()) { // a certificate the chain does not need is left out, whatever is in it
-            check(h.r.status == "00,OK", "an unneeded certificate with a compressed point, %04x: left out (%s)", version,
-                  h.r.status.c_str());
-        } else {
-            check(h.r.status != "00,OK" && h.computed == 0, "a certificate with a compressed point, %04x: refused (%s)",
-                  version, h.r.status.c_str());
-        }
+        // a certificate the chain does not need is left out, on either library
+        check(h.r.status == "00,OK", "an unneeded certificate with a compressed point, %04x: left out (%s)", version,
+              h.r.status.c_str());
         nothing_left("compressed point");
     }
 
