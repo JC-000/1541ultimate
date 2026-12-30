@@ -459,9 +459,8 @@ static void wiring_without_engine(void)
 }
 #endif
 
-// A compressed point needs a square root, which the engine does not do and the
-// driver API has no entry point for. With software ECC in the build the counter
-// must show it; without, the certificate is refused.
+// A compressed point needs a square root in software, and a server chooses what its
+// list holds: the certificate is refused at parse (U1541_NO_COMPRESSED_POINTS).
 #ifndef U1541_ECC_NO_SOFTWARE_FALLBACK
 // The square root by itself: the library function the certificate parser uses
 static void square_root_counted(void)
@@ -500,12 +499,8 @@ static void compressed_keys(void)
         mbedtls_x509_crt_free(&certificate);
         printf("%s leaf with a compressed key: parse -0x%04x, %lu software calls\n", sets[i], -ret,
                counts_software(&delta));
-#ifdef U1541_ECC_NO_SOFTWARE_FALLBACK
         CHECK(ret != 0, "%s: compressed key accepted", sets[i]);
-#else
-        CHECK(ret == 0, "%s: compressed key -0x%04x", sets[i], -ret);
-        CHECK(counts_software(&delta) > 0, "%s: software arithmetic not counted", sets[i]);
-#endif
+        CHECK(counts_software(&delta) == 0, "%s: a square root for a key that is refused", sets[i]);
     }
 }
 
