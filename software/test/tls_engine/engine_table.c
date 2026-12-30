@@ -17,6 +17,7 @@
 #define VERIFY_NAME        0x04u
 #define VERIFY_NOT_TRUSTED 0x08u
 #define VERIFY_FUTURE      0x200u
+#define VERIFY_BAD_MD      0x4000u
 
 #define V12 0x0303
 #define V13 0x0304
@@ -813,6 +814,23 @@ static void rows_bundle(void)
     roots(root256, NULL, NULL);
     cfg.more[0] = cross;
     bundle("cross-signed, neither root in the table", &cfg, VERIFY_NOT_TRUSTED);
+
+    // What archive.org sends last is also signed with SHA-1, which this library build does not have: it cannot parse
+    // that certificate, and the handshake passes over it
+    cert_next_serial(0);
+    cert_t *class2_sha1 = cert_make("serial zero", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA1");
+    cfg.more[1] = class2_sha1;
+    roots(new_root, NULL, NULL);
+    bundle("the server also sends an old root with serial 0, self-signed with SHA-1", &cfg, 0);
+    roots(class2_sha1, NULL, NULL);
+    cfg.more[0] = cert_make("new root", KEY_P384, class2_sha1, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    bundle("a root of the table that signed itself with SHA-1", &cfg, 0);
+
+    // SHA-1 is there to read such a root, never to trust a signature made with it
+    cert_t *leaf_sha1 = cert_make("leaf signed with sha1", KEY_P256, root256, "leaf.test", 0, -DAY, 2 * DAY, "SHA1");
+    cfg = server_of(V13, leaf_sha1);
+    roots(root256, NULL, NULL);
+    bundle("a leaf signed with SHA-1", &cfg, VERIFY_BAD_MD);
 }
 
 static void rows_pin(void)

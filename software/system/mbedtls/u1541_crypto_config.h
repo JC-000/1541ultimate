@@ -18,6 +18,10 @@
 #define PSA_WANT_ALG_SHA_256                    1
 #define PSA_WANT_ALG_SHA_384                    1
 #define PSA_WANT_ALG_SHA_512                    1
+/* SHA-1 to parse certificates that are signed with it: trust roots that signed themselves so, and the old roots some
+ * servers still send along (a TLS 1.3 handshake fails on one Mbed TLS 4.1.2 cannot parse, when it comes last). The
+ * verification profile accepts no SHA-1 signature, and the client offers none. */
+#define PSA_WANT_ALG_SHA_1                      1
 
 /* Key derivation: TLS 1.2 PRF, TLS 1.3 HKDF, Finished MAC. */
 #define PSA_WANT_ALG_HMAC                       1

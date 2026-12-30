@@ -15,11 +15,11 @@ static int checks, failures;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
                               printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-// The roots of the list that this library configuration cannot parse, by a name in their subject. They cannot be found
-// as an issuer by the Mbed TLS back end: three are signed with SHA-1, which the configuration leaves out, and one has a
-// secp521r1 key. A change of the list or of the configuration shows here.
+// The roots of the list that this library configuration cannot parse, by a name in their subject. The Mbed TLS back end
+// does not have them as trusted roots: the one has a secp521r1 key. A change of the list or of the configuration shows
+// here.
 static const char *const unparseable[] = {
-    "Certum Trusted Network CA", "TWCA Root Certification Authority", "ACCVRAIZ1", "e-Szigno TLS Root CA 2023",
+    "e-Szigno TLS Root CA 2023",
 };
 #define UNPARSEABLE (sizeof(unparseable) / sizeof(unparseable[0]))
 
