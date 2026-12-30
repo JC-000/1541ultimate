@@ -27,6 +27,9 @@ void send_keepalive();
 #define IDENT_STRING "ESP32 WiFi Bridge V1.19"
 #define IDENT_MAJOR   1
 // 1.19: master's changes (1.15 and 1.16, below) together with this PR's (1.13, below): built with ESP-IDF 6.1.1.
+// 1.18: a request shorter than what its command reads is answered ESP_ERR_INVALID_ARG (or dropped, when it has no
+// header), not run from the stale rest of its buffer.
+// 1.17: preserve UART reception and retry WiFi transmission during short radio stalls.
 // 1.16: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
 // of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
 // 1.15: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame

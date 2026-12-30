@@ -39,6 +39,9 @@ void send_keepalive();
 // 1.25: every random draw of the TLS task holds the entropy gate for that draw (tls_rng_gate), so a radio
 //       start or stop or a read of the voltages cannot switch the random source off in the middle of one;
 //       a draw with no source ends the handshake as NO ENTROPY.
+// 1.26: a request shorter than what its command reads is answered ESP_ERR_INVALID_ARG (or dropped, when it has no
+// header), not run from the stale rest of its buffer.
+// 1.25: preserve UART reception and retry WiFi transmission during short radio stalls.
 // 1.24: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
 // of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
 // 1.23: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame

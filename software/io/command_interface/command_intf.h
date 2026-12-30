@@ -76,7 +76,7 @@ class CommandInterface : public SubSystem
 
     Message incoming_command;
     uint8_t target;    
-    void copy_result(Message *data, Message *status);
+    void copy_result(Message *data, Message *status, uint8_t also = 0);
     void reply_to_command(Message *data, Message *status, bool no_reply);
 
     // A deferred command (see command_defer); pending_target is CMD_TARGET_NONE when there
@@ -97,6 +97,8 @@ class CommandInterface : public SubSystem
 
 public:
 	QueueHandle_t queue; // needed from IRQ
+	volatile uint32_t queue_overflows; // posts the IRQ could not make
+	volatile uint8_t dropped_flags; // their flags; set by the IRQ, taken by the server
 
 	CommandInterface();
     ~CommandInterface();

@@ -17,6 +17,7 @@
 #include "c1541.h"
 #include "endianness.h"
 #include "monitor_init.h"
+#include "launch_path_policy.h"
 #if U64 == 2
 #include "wifi.h"
 #endif
@@ -73,6 +74,50 @@ static const char *x00_load_name(File *f, const char *host_name, char *rendered,
     }
     petscii_to_fat(cbm_name, rendered, size);
     return rendered;
+}
+
+#ifndef RECOVERYAPP
+// A program that loads below the screen memory starts itself: it overwrites the stack or the vectors in
+// page 3 while the KERNAL is still loading it. It can't be copied in by DMA, because the boot cart runs
+// from the stack page and prints through these vectors. Such a program needs a real LOAD.
+#define AUTOSTART_LOAD_LIMIT 0x0400
+
+static bool is_autostart_prg(FileManager *fm, const char *path, const char *filename)
+{
+    File *f = NULL;
+    uint8_t load_address[2];
+    uint32_t transferred = 0;
+
+    if (fm->fopen(path, filename, FA_READ, &f) != FR_OK) {
+        return false;
+    }
+    x00_skip_header(f, filename, NULL);
+    FRESULT res = f->read(load_address, 2, &transferred);
+    fm->fclose(f);
+    return (res == FR_OK) && (transferred == 2) &&
+           ((load_address[0] | (load_address[1] << 8)) < AUTOSTART_LOAD_LIMIT);
+}
+#endif
+
+// Leaves the same traces in the zero page as LOAD"NAME",8,1 does. Some programs load their next part
+// with only a new name, and rely on the secondary address: when it is 0, the KERNAL ignores the load
+// address of the file. Call this before the program is copied, as it may overwrite these locations.
+static void set_load_parameters(const char *name, int length)
+{
+    // BASIC keeps the name at the top of its memory
+    uint16_t name_address = (C64_PEEK(0x37) | (C64_PEEK(0x38) << 8)) - length;
+    for (int i = 0; i < length; i++) {
+        C64_POKE(name_address + i, name[i]);
+    }
+    C64_POKE(0x00B7, length);             // FNLEN
+    C64_POKE(0x00B8, 1);                  // LA, logical file number
+    C64_POKE(0x00B9, 0x60);               // SA, as LOAD leaves it
+    C64_POKE(0x00BB, name_address);       // FNADR
+    C64_POKE(0x00BC, name_address >> 8);
+    uint8_t start_lo = C64_PEEK(0x2B);    // MEMUSS: BASIC passes the start of its program
+    uint8_t start_hi = C64_PEEK(0x2C);
+    C64_POKE(0x00C3, start_lo);
+    C64_POKE(0x00C4, start_hi);
 }
 
 cart_def boot_cart; // static => initialized with all zeros.
@@ -226,6 +271,11 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
     uint8_t *pb;
     SubsysResultCode_e result = SSRET_OK;
 
+    // COPY_UI_PATH: what this command does to the browser's launch directory. Cleared here,
+    // captured at the end, both with the subsystem mutex held, so no other launch can come
+    // between a browser launch and its capture.
+    launch_path_before_command(cmd->functionID);
+
     // Everything below that stops, resumes, resets or restarts the machine, or copies to or from
     // its memory by what freeze() recorded, runs with the ownership lock held from before it looks
     // at the client or isFrozen, so none of it can start between freeze()'s stop and its isFrozen.
@@ -250,6 +300,7 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
         case C64_DMA_BUFFER:
         case C64_DMA_RAW_WRITE:
         case C64_DMA_RAW_READ:
+        case C64_DMA_RAW_READ_STOPPED:
         case C64_STOP_COMMAND:
             if (!c64->lock_ownership(C64::OWNERSHIP_WAIT)) {
                 return SSRET_INTERNAL_ERROR;
@@ -515,7 +566,11 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             if (res == FR_OK) {
                 char shown[52];
                 const char *name = x00_load_name(f, cmd->filename.c_str(), shown, sizeof(shown));
-                if (dma_load(f, NULL, 0, name, cmd->mode, c1541_A->get_current_iec_address()) < 0) {
+                int run_code = cmd->mode;
+                if (is_autostart_prg(fm, cmd->path.c_str(), cmd->filename.c_str())) {
+                    run_code |= RUNCODE_REAL_BIT; // the disk is mounted, let the C64 load it
+                }
+                if (dma_load(f, NULL, 0, name, run_code, c1541_A->get_current_iec_address()) < 0) {
                     result = SSRET_INTERNAL_ERROR;
                 }
                 fm->fclose(f);
@@ -558,7 +613,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             }
             break;
         case C64_DMA_RAW_READ:
-            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1) < 0) {
+        case C64_DMA_RAW_READ_STOPPED:
+            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1,
+                    cmd->functionID == C64_DMA_RAW_READ_STOPPED) < 0) {
                 result = SSRET_INTERNAL_ERROR;
             }
             break;
@@ -650,6 +707,8 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             break;
     }
 
+    launch_path_after_command(cmd->functionID, cmd->user_interface != NULL,
+                              cmd->browser_path.c_str(), result == SSRET_OK);
     if (owned) {
         c64->unlock_ownership();
     }
@@ -678,7 +737,27 @@ int C64_Subsys :: dma_load_raw(File *f)
 	return bytes;
 }
 
-int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw)
+#if U64
+// A read of a running C64 does not stop the 6510 (#1120). The memory window serves each byte by
+// stealing one cycle from it, and nothing longer, as long as the accesses are spaced out. Measured
+// with a CIA timer loop on the C64 on a C64 Ultimate and an Ultimate 64 Elite (the cost per byte on
+// the C64 Ultimate only):
+// - one stolen cycle per byte;
+// - with a pause of wait_10us(1) or wait_10us(2) between the bytes (10 to 15 us and 20 to 25 us:
+//   wait_10us(n) waits 2n+1 counts of 5 us) no halt of 4 cycles or more; with no pause the steals
+//   run together into halts of more than 230 cycles (the meter does not measure longer ones);
+// - an IEC LOAD under polling hung once in 4 trials with the shorter pause and never with the longer.
+// So the pause is essential, and it is the longer one. A 4 KB read takes about 150 ms with it
+// (about 35 us per byte, so 64 KB take about 2.3 s).
+// The bytes are not one snapshot: the machine runs all the time.
+#define READ_BYTE_GAP_10US    2
+// One tick of sleep every READ_BYTES_PER_YIELD bytes, so that tasks of lower priority still run
+// during a 64 KB read: a task of priority 0 gets about one tick per 2048 bytes (about 72 ms).
+#define READ_BYTES_PER_YIELD  2048
+
+#endif
+
+int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw, bool stop_cpu)
 {
     // Must not release the host while frozen, or it would tear down the freeze
     // monitor; the frozen path instead routes through dma_transfer_frozen,
@@ -699,6 +778,31 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
         }
         c64->release_ownership();
     }
+#if U64
+    // Where the memory window reaches the C64's memory by direct DMA (U64, U64-II, C64U), a read of
+    // a running machine needs no stop. A machine that is frozen or was stopped by someone else, a
+    // read that asks for the stop, and every write, take the copy below. The ITU timer that
+    // wait_10us uses is shared with other tasks: the scheduler is suspended around each pause and
+    // the timer is put back afterwards.
+    if (rw && !stop_cpu && !c64->isFrozen && !c64->is_stopped()) {
+        volatile uint8_t *src = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
+        for (int i = 0; i < length; i++) {
+            buffer[i] = src[i];
+            if (i + 1 < length) {
+                vTaskSuspendAll();
+                uint8_t timer = ioRead8(ITU_TIMER);
+                wait_10us(READ_BYTE_GAP_10US);
+                ioWrite8(ITU_TIMER, timer);
+                xTaskResumeAll();
+                if ((i + 1) % READ_BYTES_PER_YIELD == 0) {
+                    vTaskDelay(1);
+                }
+            }
+        }
+        c64->unlock_ownership();
+        return length;
+    }
+#endif
     if(!c64->is_stopped()) {
         c64->stop(false);
         i_stopped_it = true;
@@ -783,6 +887,9 @@ int C64_Subsys :: dma_load(File *f, const uint8_t *buffer, const int bufferSize,
             wait_ms(25);
             printf("_");
             c64->stop(false);
+        }
+        if (!(run_code & RUNCODE_JUMP_BIT)) {
+            set_load_parameters(p, strlen(p));
         }
         if (f) {
         	load_file_dma(f, 0);

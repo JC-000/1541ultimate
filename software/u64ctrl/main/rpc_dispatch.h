@@ -38,6 +38,9 @@ void send_keepalive();
 //       second time after the draw; the entropy gate it holds already keeps the radio from changing. A
 //       refused TLS version is reported as the ServerHello carried it. Above every earlier build, so that
 //       the updater installs it.
+// 1.38: a request shorter than what its command reads is answered ESP_ERR_INVALID_ARG (or dropped, when it has no
+// header), not run from the stale rest of its buffer.
+// 1.37: preserve UART reception and retry WiFi transmission during short radio stalls.
 // 1.36: "WiFi Enabled" is kept in the module's NVS: a stored Disabled leaves the radio off at
 // boot, and the Ultimate's Enable and Disable update the copy. A Disable during a recovery
 // is answered ESP_ERR_INVALID_STATE: the radio stays on, the setting is stored. A failed
@@ -46,6 +49,10 @@ void send_keepalive();
 // read. After a restart of its own (a crash, a watchdog, a brownout) that starts the
 // radio, the module sends EVENT_RESTARTED first, so that an Ultimate with WiFi Disabled asks
 // for the radio off again.
+// 1.34: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
+// of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
+// 1.33: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame
+// instead of delivering a cut or glued frame to the dispatcher.
 // 1.32: CMD_GET_RANDOM, served with the radio off too, from the SAR ADC source; starts and
 // stops the radio through the code it shares with the U64 module.
 // 1.31: built with ESP-IDF 6.1.1; the recovery code uses PSA Crypto (mbedTLS 4).
