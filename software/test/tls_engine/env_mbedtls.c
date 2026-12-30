@@ -268,3 +268,8 @@ int env_verifications(void)
 {
     return -1;
 }
+
+int env_passes_renewed_below_limit(void)
+{
+    return 0;
+}

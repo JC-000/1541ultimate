@@ -636,6 +636,8 @@ typedef struct {
     unsigned char has_skid, has_akid;
     unsigned char usable; // nothing about it would keep it off a path
     unsigned char kept;
+    unsigned char has_path_length;
+    uint16_t path_length;
 } node_t;
 
 static int date_holds(const byte *date, int which);
@@ -686,6 +688,8 @@ static int read_node(const WOLFSSL_BUFFER_INFO *der, node_t *node)
         node->has_skid = cert->extSubjKeyIdSet;
         node->has_akid = cert->extAuthKeyIdSet;
         node->usable = (usable == 1);
+        node->has_path_length = cert->pathLengthSet;
+        node->path_length = cert->pathLength;
         ret = (usable < 0) ? usable : 0;
     }
     wc_FreeDecodedCert(cert);
@@ -749,6 +753,58 @@ static void mark_path(const WOLFSSL_BUFFER_INFO *certs, int count, node_t *nodes
 // Cuts the certificate list that the library holds down to the path, in the
 // order sent. It is the library's own state, reached through its private header:
 // anything not as expected fails the handshake
+static int self_issued(const node_t *node)
+{
+    return XMEMCMP(node->subject, node->issuer, KEYID_SIZE) == 0;
+}
+
+// Whether a way up from the certificate 'at', by names and over kept
+// certificates, goes through a CA that allows fewer CAs below it than there are.
+// 'below' counts those, the server's own certificate and self-issued ones not
+// (RFC 5280). on: the certificates of the way so far
+static int too_deep(const node_t *nodes, int count, const node_t *anchor, int at, unsigned on, int below)
+{
+    if (anchor && anchor->has_path_length && below > anchor->path_length &&
+        names_as_issuer(&nodes[at], anchor, 0)) {
+        return 1;
+    }
+    for (int i = 1; i < count; i++) {
+        if (nodes[i].kept && !(on & (1u << i)) && names_as_issuer(&nodes[at], &nodes[i], 0) &&
+            ((nodes[i].has_path_length && below > nodes[i].path_length) ||
+             too_deep(nodes, count, anchor, i, on | (1u << i), below + !self_issued(&nodes[i])))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The library applies a path length limit to what a CA itself signed, and reads a
+// self-issued CA below it without that limit: the certificates under a renewed key
+// are then not counted. Only such a list is checked here, and more strictly than
+// the library checks (every way by name). 0, WOLF_ECC_CHAIN_PATH_LENGTH or an error
+static int check_path_lengths(const wolf_ecc_anchors_t *anchors, const node_t *nodes, int count)
+{
+    WOLFSSL_BUFFER_INFO der = { (unsigned char *)anchors->anchor, anchors->anchor_len };
+    node_t anchor;
+    int renewed = 0;
+    int ret;
+
+    for (int i = 1; i < count; i++) {
+        renewed |= nodes[i].kept && self_issued(&nodes[i]);
+    }
+    if (!renewed) {
+        return 0;
+    }
+    XMEMSET(&anchor, 0, sizeof(anchor));
+    if (anchors->anchor) {
+        ret = read_node(&der, &anchor);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+    return too_deep(nodes, count, anchors->anchor ? &anchor : NULL, 0, 1u, 0) ? WOLF_ECC_CHAIN_PATH_LENGTH : 0;
+}
+
 static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
 {
     uint32_t bytes = 0;
@@ -759,7 +815,8 @@ static int chain_too_long(const WOLFSSL_BUFFER_INFO *certs, int count)
     return count > WOLF_ECC_CHAIN_MAX_CERTS || bytes > WOLF_ECC_CHAIN_MAX_BYTES;
 }
 
-static int keep_path_only(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, int count)
+static int keep_path_only(WOLFSSL *ssl, const wolf_ecc_anchors_t *anchors, const WOLFSSL_BUFFER_INFO *certs,
+                          int count)
 {
     ProcPeerCertArgs *args = ssl->async ? (ProcPeerCertArgs *)ssl->async->args : NULL;
     node_t *nodes;
@@ -778,8 +835,11 @@ static int keep_path_only(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, int co
         ret = read_node(&certs[i], &nodes[i]);
     }
     if (ret == 0) {
-        int n = 0;
         mark_path(certs, count, nodes);
+        ret = check_path_lengths(anchors, nodes, count);
+    }
+    if (ret == 0) {
+        int n = 0;
         for (int i = 0; i < count; i++) {
             if (nodes[i].kept) {
                 args->certs[n] = args->certs[i];
@@ -813,10 +873,11 @@ static int anchors_then_verify(WOLFSSL *ssl, const WOLFSSL_BUFFER_INFO *certs, i
         anchors->refused = WOLF_ECC_CHAIN_TOO_LONG;
         return CHAIN_VERIFY_CB_E;
     }
-    if (keep_path_only(ssl, certs, count) != 0) {
+    ret = keep_path_only(ssl, anchors, certs, count);
+    if (ret != 0) {
+        anchors->refused = (ret > 0) ? ret : 0;
         return CHAIN_VERIFY_CB_E;
     }
-    ret = 0;
     if (anchors->choose) {
         // certs[] is the path now, and shorter
         ProcPeerCertArgs *args = (ProcPeerCertArgs *)ssl->async->args;

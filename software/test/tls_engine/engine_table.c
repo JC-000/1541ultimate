@@ -2884,6 +2884,41 @@ static void rows_table_entry_no_ca(void)
     }
 }
 
+// A CA's path length holds for what stands below it, a certificate of its own name with a renewed key included: that
+// one is not counted, but does not end the limit
+static cert_t *with_ids(const char *cn, int slot, const cert_t *issuer, const char *constraints, const char *san)
+{
+    cert_next_key_slot(slot);
+    cert_next_key_ids(NULL);
+    if (constraints) {
+        SHAPE(.constraints = constraints);
+    }
+    return cert_make(cn, KEY_P256, issuer, san, !san, -DAY, 2 * DAY, "SHA256");
+}
+
+static void rows_path_length(void)
+{
+    cert_t *root = with_ids("length root", 1, NULL, NULL, NULL);
+    cert_t *s = with_ids("limited", 2, root, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *renewed = with_ids("limited", 3, s, NULL, NULL);
+    cert_t *x = with_ids("length x", 4, renewed, NULL, NULL);
+    cert_t *y = with_ids("length y", 5, x, NULL, NULL);
+    server_cfg_t cfg = { .leaf = with_ids("length leaf", 6, x, NULL, "leaf.test"), .more = { x, renewed, s } };
+    roots(root, NULL, NULL);
+    bundle("one CA below a renewed key below path length 1", &cfg,
+           env_passes_renewed_below_limit() ? 0 : VERIFY_NOT_TRUSTED);
+    cfg = (server_cfg_t){ .leaf = with_ids("length leaf", 6, y, NULL, "leaf.test"), .more = { y, x, renewed, s } };
+    bundle("two CAs below a renewed key below path length 1", &cfg, VERIFY_NOT_TRUSTED);
+    refused("two CAs below a renewed key below path length 1", &cfg, root, VERIFY_NOT_TRUSTED);
+    // The limit is the uploaded CA's own
+    cert_t *anchor = with_ids("limited", 2, NULL, "critical,CA:TRUE,pathlen:1", NULL);
+    cert_t *next = with_ids("limited", 3, anchor, NULL, NULL);
+    x = with_ids("length x", 4, next, NULL, NULL);
+    y = with_ids("length y", 5, x, NULL, NULL);
+    cfg = (server_cfg_t){ .leaf = with_ids("length leaf", 6, y, NULL, "leaf.test"), .more = { y, x, next } };
+    refused("two CAs below a renewed key of an uploaded CA of path length 1", &cfg, anchor, VERIFY_NOT_TRUSTED);
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2932,6 +2967,7 @@ int main(void)
     GROUP(rows_size);
     GROUP(rows_undecodable);
     GROUP(rows_table_entry_no_ca);
+    GROUP(rows_path_length);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

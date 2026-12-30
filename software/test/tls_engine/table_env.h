@@ -74,6 +74,9 @@ int env_caps_chain(void);
 void env_count_verifications(void);
 int env_verifications(void);
 
+// Whether a certificate of a CA's own name is left out of the CAs counted against that CA's path length
+int env_passes_renewed_below_limit(void);
+
 #ifdef __cplusplus
 }
 #endif
