@@ -176,6 +176,8 @@ void field_engine_io_write(uint32_t offset, uint32_t value) { (void)offset; (voi
 
 // ---- the libraries ----------------------------------------------------------------
 static psa_status_t psa_init_result, wiring_result, reseed_result;
+static int reseed_memory; // the reseed fails inside the library, not for want of entropy
+static uint32_t refusals;
 static int enable_fails, register_fails, wolf_init_fails, wolf_refs, make_up_result;
 // the drivers' engines: enabled, and faulted since
 static int mb_enabled, mb_faulted, wolf_registered, wolf_faulted;
@@ -246,6 +248,9 @@ psa_status_t psa_crypto_init(void)
         rng_made[i] = (alt_init(&rng_mutex[i]) == 0);
     }
     psa_up = 1;
+    if (psa_init_result == PSA_ERROR_INSUFFICIENT_ENTROPY && !reseed_memory) {
+        refusals++;
+    }
     if (psa_init_result != PSA_SUCCESS) {
         psa_drop(); // the library frees what it had
     }
@@ -255,8 +260,12 @@ psa_status_t psa_random_reseed(const uint8_t *perso, size_t size)
 {
     CHECK(perso == NULL && size == 0);
     event("reseed");
+    if (reseed_result == PSA_ERROR_INSUFFICIENT_ENTROPY && !reseed_memory) {
+        refusals++; // as the callback counts
+    }
     return reseed_result;
 }
+uint32_t trng_mbedtls_failures(void) { return refusals; }
 int trng_mbedtls_make_up_second_source(void (*reseed)(void))
 {
     event("make_up");
@@ -441,6 +450,8 @@ static void reseed_each_handshake(void)
     CHECK(count("reseed") == 2);
     reseed_result = PSA_ERROR_INSUFFICIENT_ENTROPY; // the TRNG died inside the reseed
     CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_ENTROPY_LOST);
+    reseed_memory = 1; // the library says the same when it has no memory: not for want of entropy
+    CHECK(tls_soft_before_handshake(MB) == TLS_SOFT_FAILED);
 }
 static void handshake_without_start(void)
 {

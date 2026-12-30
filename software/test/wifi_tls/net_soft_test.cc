@@ -3,6 +3,8 @@
  * server (test/tls_engine/table_server.c). Where a row also runs over the offload (net_world's pretend module told to
  * answer the same case), both must answer the same status, byte for byte. Run: run_soft.sh */
 #include <errno.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +64,25 @@ static void check(bool condition, const char *what, ...)
     checks++;
     failures += !condition;
     printf("  %s  %s\n", condition ? "ok  " : "FAIL", line);
+}
+
+// --- one allocation that fails ----------------------------------------------------------
+
+// The firmware's and the library's calloc: the program's own definition. The server (OpenSSL, table_server.c) is left out.
+static long alloc_count, alloc_fails_at; // 0: never
+static int alloc_off;
+static void *(*volatile zero)(void *, int, size_t) = memset; // or the compiler makes a calloc() of the two calls
+
+extern "C" void *calloc(size_t n, size_t size)
+{
+    if (alloc_fails_at && !alloc_off && ++alloc_count == alloc_fails_at) {
+        return NULL;
+    }
+    void *p = malloc(n * size);
+    if (p) {
+        zero(p, 0, n * size);
+    }
+    return p;
 }
 
 // --- what the firmware's side of the start-up needs ----------------------------------
@@ -201,7 +222,16 @@ static void flush(int s)
 
 static int peer_socket; // of the last delivery
 
+static void serve(int s, const uint8_t *data, size_t size);
+
 static void peer(int s, const uint8_t *data, size_t size)
+{
+    alloc_off++;
+    serve(s, data, size);
+    alloc_off--;
+}
+
+static void serve(int s, const uint8_t *data, size_t size)
 {
     peer_socket = s;
     Peer &p = peers[s];
@@ -901,6 +931,89 @@ static void test_entropy_counts(void)
     close_cmd(h);
 }
 
+// --- an allocation that fails, anywhere in an OPEN ---------------------------------------
+
+// One OPEN with the nth allocation failing, then one without a failure, which has to succeed. Returns 0 when the first
+// OPEN made fewer than n allocations, 1 when all is well, 2 when something is not
+static int oom_at(long n, int version)
+{
+    fresh(2);
+    script.cfg.version_min = script.cfg.version_max = version;
+    alloc_count = 0;
+    alloc_fails_at = n;
+    Res r = open_tls();
+    bool reached = alloc_count >= n;
+    alloc_fails_at = 0;
+    if (handle(r) >= 0) {
+        close_cmd(handle(r));
+    }
+    reset_c64();
+    bool left = tls_sessions_open() || world_open_sockets() || locks_held;
+    script_default();
+    script.cfg.version_min = script.cfg.version_max = version;
+    Res again = open_tls();
+    bool works = handle(again) >= 0;
+    if (works) {
+        close_cmd(handle(again));
+    }
+    reset_c64();
+    // memory is not entropy: 87 would name the wrong cause (and the module answers 17)
+    bool blamed = r.status == "87,NO ENTROPY SOURCE";
+    if (left || !works || blamed) {
+        printf("  FAIL  allocation %ld, %04x: \"%s\", then \"%s\"%s\n", n, version, r.status.c_str(),
+               again.status.c_str(), left ? ", something left" : "");
+        return 2;
+    }
+    return reached ? 1 : 0;
+}
+
+// The first OPEN since power-on: every allocation of the start-up and of the handshake behind it, each in a process of
+// its own, since the library starts once. Runs before anything else has opened a session.
+static void test_oom_start(void)
+{
+    printf("An allocation that fails at the first OPEN\n");
+    int bad = 0;
+    long n = 1;
+    for (; n < 4000; n++) {
+        fflush(stdout);
+        pid_t child = fork();
+        if (child == 0) {
+            _exit(oom_at(n, 0x0304));
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        int code = WIFEXITED(status) ? WEXITSTATUS(status) : 3;
+        if (code == 0) {
+            break;
+        }
+        if (code != 1 && ++bad <= 5) {
+            printf("  note  allocation %ld of the first OPEN: exit %d, status 0x%x\n", n, code, status);
+        }
+    }
+    check(!bad && n > 20 && n < 4000, "%ld allocations of the first OPEN: %d leave the interface broken", n - 1, bad);
+}
+
+static void test_oom(void)
+{
+    printf("An allocation that fails in an OPEN, the library up\n");
+    warm_up();
+    for (int version = 0x0303; version <= 0x0304; version++) {
+        int bad = 0;
+        long n = 1;
+        for (; n < 4000; n++) {
+            int got = oom_at(n, version);
+            if (got == 0) {
+                break;
+            }
+            if (got == 2 && ++bad >= 3) {
+                break;
+            }
+        }
+        check(!bad && n > 20 && n < 4000, "%04x: %ld allocations of an OPEN, each failing once: %d bad", version, n - 1,
+              bad);
+    }
+}
+
 // --- what a server can make one handshake cost ------------------------------------------
 
 static std::vector<const cert_t *> extra_certs;
@@ -1052,6 +1165,8 @@ int main(void)
     fem_init(32, 4);
     make_certs();
     net.worker = (TaskHandle_t)&world_wake_task;
+    test_oom_start();
+    test_oom();
     test_rows();
     test_late_entropy_13();
     test_slow_engine();

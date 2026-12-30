@@ -24,7 +24,7 @@ typedef struct {
     int (*wiring_check)(void);
     // NULL, or what takes init() and engine_enable() back after a failure
     void (*unwind)(void);
-    // NULL, or what to do before each handshake. 0 on success; else there is no entropy
+    // NULL, or what to do before each handshake. 0 on success; TLS_SOFT_FAILED, or anything else for no entropy
     int (*before_handshake)(void);
     // Non zero while the library's driver has a working engine
     int (*usable)(void);

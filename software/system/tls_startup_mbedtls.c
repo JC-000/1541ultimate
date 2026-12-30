@@ -27,6 +27,7 @@ static tls_soft_result_t init(void)
     // The first seed is the TRNG's alone: a module that does not answer would be
     // waited for twice. before_handshake() adds its bytes.
     trng_mbedtls_hold_second_source(1);
+    uint32_t refused = trng_mbedtls_failures();
     psa_status_t status = psa_crypto_init();
     trng_mbedtls_hold_second_source(0);
     int missing = tls_platform_mbedtls_mutex_missing();
@@ -40,7 +41,9 @@ static tls_soft_result_t init(void)
     if (missing) {
         return TLS_SOFT_FAILED; // whatever the library made of it
     }
-    return (status == PSA_ERROR_INSUFFICIENT_ENTROPY) ? TLS_SOFT_NO_ENTROPY : TLS_SOFT_FAILED;
+    // as in before_handshake(): no memory in the first seed reads as no entropy
+    return (status == PSA_ERROR_INSUFFICIENT_ENTROPY && trng_mbedtls_failures() != refused) ? TLS_SOFT_NO_ENTROPY
+                                                                                            : TLS_SOFT_FAILED;
 }
 
 static int engine_enable(int available)
@@ -58,7 +61,12 @@ static int wiring_check(void)
 // (tls_drbg_check.c). A failed reseed leaves the generator usable.
 static int before_handshake(void)
 {
-    return (psa_random_reseed(NULL, 0) == PSA_SUCCESS) ? 0 : -1;
+    uint32_t refused = trng_mbedtls_failures();
+    if (psa_random_reseed(NULL, 0) == PSA_SUCCESS) {
+        return TLS_SOFT_OK;
+    }
+    // The library blames the entropy whatever went wrong; only the callback knows whether it was that
+    return (trng_mbedtls_failures() != refused) ? TLS_SOFT_ENTROPY_LOST : TLS_SOFT_FAILED;
 }
 
 // As at the start: the enable runs the known answer test

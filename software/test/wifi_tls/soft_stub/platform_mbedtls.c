@@ -36,6 +36,9 @@ int tls_platform_mbedtls_locks(void)
 {
     if (!driver_mutex) {
         driver_mutex = xSemaphoreCreateMutex();
+        if (!driver_mutex) {
+            return -1; // as the firmware's file
+        }
         mbedtls_threading_set_alt(mutex_init, mutex_destroy, mutex_lock, mutex_unlock, condition_nothing,
                                   condition_destroy, condition_nothing, condition_nothing, condition_wait);
     }

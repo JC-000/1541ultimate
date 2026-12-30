@@ -33,6 +33,20 @@ INSERTIONS = [
 ]
 
 
+# A library fix, not part of the driver. mbedtls_entropy_func() frees its hash and makes a new one; when that
+# allocation fails, the old mark "started" stays and the next call hashes into a context that has no memory: a write
+# through a null pointer. So the mark goes with the hash and comes back with it.
+ENTROPY = 'drivers/builtin/src/entropy.c'
+ENTROPY_FIXES = [
+    ('    mbedtls_md_free(&ctx->accumulator);\n    mbedtls_md_init(&ctx->accumulator);\n    ret = mbedtls_md_setup(',
+     '    ctx->accumulator_started = 0;\n    mbedtls_md_free(&ctx->accumulator);\n    mbedtls_md_init(&ctx->accumulator);\n'
+     '    ret = mbedtls_md_setup('),
+    ('    ret = mbedtls_md_starts(&ctx->accumulator);\n    if (ret != 0) {\n        goto exit;\n    }\n',
+     '    ret = mbedtls_md_starts(&ctx->accumulator);\n    if (ret != 0) {\n        goto exit;\n    }\n'
+     '    ctx->accumulator_started = 1;\n'),
+]
+
+
 class Refused(Exception):
     pass
 
@@ -101,7 +115,13 @@ def register(root):
         raise Refused('driverlist.json: not the list expected')
     listing = listing.replace(end, '"p256_transparent_driver.json","%s"]' % DRIVER_JSON)
 
-    for name, content in [(TEMPLATE, ''.join(template)),
+    entropy = read(os.path.join(root, ENTROPY))
+    for old, new in ENTROPY_FIXES:
+        if entropy.count(old) != 1:
+            raise Refused('%s: not the code expected' % ENTROPY)
+        entropy = entropy.replace(old, new)
+
+    for name, content in [(TEMPLATE, ''.join(template)), (ENTROPY, entropy),
                           (JSONS + 'driverlist.json', listing),
                           (JSONS + DRIVER_JSON, read(os.path.join(HERE, DRIVER_JSON)))]:
         with open(os.path.join(root, name), 'w', encoding='utf-8', newline='') as f:

@@ -26,3 +26,5 @@ efb039613b4cc356427cdb2a9445983f43b5b42cb42e8dcbd48b3a765da9b716  tf-psa-crypto/
 e4f587954c245789f2659c6f87a50cff2ec00c30f6d3481e6fe4e9db37282fc7  library/x509_crt.c
 99f02f9fd9311ccfae61869c19686b77a6e1883a1f647748af833206f1d36823  library/ssl_tls13_generic.c
 12333367a022ecdfef1d56b29cebdea91372121e3c0494e87b7efcdbde8fed52  library/ssl_tls12_client.c
+# A fix of ours goes into it (apply.py, "ENTROPY")
+d5c9118b971fee3ee4bca3f1c9ec11f7a334899c8572d9959f4d08fe6d4c557a  tf-psa-crypto/drivers/builtin/src/entropy.c

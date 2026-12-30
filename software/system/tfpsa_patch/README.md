@@ -16,7 +16,9 @@ The second script then:
 2. It copies TF-PSA-Crypto to a new directory beside the output, and `apply.py
    insert` puts in our code. Nothing is located by line number: each call goes in
    front of an anchor line that must stand exactly once inside the named wrapper
-   function.
+   function. It also makes one library fix, in `drivers/builtin/src/entropy.c`
+   (see "ENTROPY" in `apply.py`): an allocation that failed in a reseed left the
+   next one writing through a null pointer. To be reported upstream.
 3. The library's generator writes `core/psa_crypto_driver_wrappers.h` and
    `psa_crypto_driver_wrappers_no_static.c` (python3 with jinja2 and jsonschema).
 4. `check_wrappers.py` checks that each of the five entry points is called once,
