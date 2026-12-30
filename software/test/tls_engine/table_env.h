@@ -43,6 +43,12 @@ int env_parses_unknown_critical(void);
 int env_names_ca_fault(void);
 // Whether a certificate the chain does not need, signed under the name of an anchor but not by it, is passed over
 int env_passes_over_stray_signature(void);
+// Seeds that the entropy callback has given or refused to give a generator, since the start
+uint32_t env_seeds(void);
+// The entropy source dies once it has given one more seed. env_entropy(1) brings it back
+void env_entropy_dies_after_next_seed(void);
+// Whether every draw of an open session reseeds (else: one seed for a handshake, later draws only check the source)
+int env_reseeds_per_draw(void);
 // Whether trust mode BUNDLE verifies against anything in this build
 int env_has_bundle(void);
 // The roots BUNDLE verifies against from now on (DER, copied), in place of the shipped table. No session may be open.

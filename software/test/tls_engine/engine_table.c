@@ -1825,6 +1825,47 @@ static void rows_entropy_mid_handshake(void)
             }
         }
     }
+    // A handshake costs one seed after OPEN, however much it draws
+    static const char *asked[] = { NULL, "P-256", "P-384" };
+    for (int i = 0; i < 3; i++) {
+        for (int v = V12; v <= V13; v++) {
+            for (int pinned = 0; pinned < 2; pinned++) {
+                ROW("seeds of a handshake, group %s, 0x%04x%s", asked[i] ? asked[i] : "default", v,
+                    pinned ? ", PIN" : "");
+                set_ca(root256, 7);
+                open_t o = { .trust = pinned ? TLS_TRUST_PIN : TLS_TRUST_CUSTOM, .ca_tag = 7, .pin = pin,
+                             .sni = "leaf.test" };
+                server_cfg_t cfg = server_of(v, leaf256);
+                cfg.groups = asked[i];
+                conn_t *c = start(&cfg, &o, PEER_NORMAL);
+                uint32_t before = env_seeds();
+                pump(c);
+                CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d", c->r.state, c->ret);
+                exchange(c);
+                uint32_t seeds = env_seeds() - before;
+                // Where the key share offered at OPEN is the one taken, one draw follows OPEN; else there are more
+                int more = (v == V12) || asked[i];
+                CHECK(env_reseeds_per_draw() || (seeds == 1), "%u seeds", (unsigned)seeds);
+                {
+                    // The source dies as the handshake's seed has been given: what draws later must notice it
+                    set_ca(root256, 7);
+                    c = start(&cfg, &o, PEER_NORMAL);
+                    env_entropy_dies_after_next_seed();
+                    pump(c);
+                    env_entropy(1);
+                    // (a handshake with one draw only has nothing left to notice it with)
+                    if (c->r.state == TLS_STATE_ESTABLISHED) {
+                        CHECK(!env_reseeds_per_draw() && !more, "established");
+                        drop(c);
+                    } else {
+                        expect_failed(c, TLS_FAIL_NO_ENTROPY);
+                    }
+                }
+                tls_close_all();
+            }
+        }
+    }
+
     // A server that asks for another group: the second key share is a draw after OPEN
     static const char *groups[] = { "P-256", "P-384" };
     for (int i = 0; i < 2; i++) {

@@ -7,6 +7,7 @@
 #define WOLF_ECC_ALLOW_DIRECT_CALLS // the wrappers are here
 #include "wolf_ecc_cb.h"
 #include <wolfssl/wolfcrypt/random.h>
+#include "trng.h"
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/curve25519.h>
@@ -335,18 +336,49 @@ static int rsa_key_allowed(RsaKey *key)
 #endif
 
 // A connection's generator is seeded once, when the object is made, and would go on from that seed when the TRNG has
-// stopped. So it is reseeded before every draw (prediction resistance), and the draw fails when that cannot be done.
-// The library sends each draw here first; unavailable: the generator then makes the bytes itself
+// stopped. So the first draw of the handshake after that reseeds it, and every later draw checks that the TRNG still
+// gives words; a draw fails when its check or reseed does. The library sends each draw here first; unavailable: the
+// generator then makes the bytes itself
 #define RESEED_BYTES 32
-static int reseed_before_draw(WC_RNG *rng)
+#define RESEEDS_OWED 8 // more than the connections a client of this device holds; a full list drops the oldest
+static const WC_RNG *reseed_owed[RESEEDS_OWED];
+static unsigned reseed_next;
+
+static void owe_reseed(const WC_RNG *rng)
+{
+    for (int i = 0; i < RESEEDS_OWED; i++) {
+        if (reseed_owed[i] == rng) {
+            return; // of a connection that is gone, at this address
+        }
+    }
+    reseed_owed[reseed_next] = rng;
+    reseed_next = (reseed_next + 1) % RESEEDS_OWED;
+}
+
+static int check_before_draw(WC_RNG *rng)
 {
     byte seed[RESEED_BYTES];
-    int ret = wolf_glue_seed(seed, sizeof(seed));
+    int owed = -1;
 
+    for (int i = 0; i < RESEEDS_OWED; i++) {
+        if (reseed_owed[i] == rng) {
+            owed = i;
+        }
+    }
+    // The health check: one word of the TRNG, the second source is not asked. Without one the reseed below is tried,
+    // which fails and is counted as a refusal of the entropy source
+    if (owed < 0 && trng_read(seed, 2) == TRNG_OK) {
+        wc_ForceZero(seed, sizeof(seed));
+        return CRYPTOCB_UNAVAILABLE;
+    }
+    int ret = wolf_glue_seed(seed, sizeof(seed));
     if (ret == 0) {
         ret = wc_RNG_DRBG_Reseed(rng, seed, sizeof(seed));
     }
     wc_ForceZero(seed, sizeof(seed));
+    if (ret == 0 && owed >= 0) {
+        reseed_owed[owed] = NULL;
+    }
     return (ret == 0) ? CRYPTOCB_UNAVAILABLE : RNG_FAILURE_E;
 }
 
@@ -365,7 +397,7 @@ int wolf_ecc_cb(int devId, wc_CryptoInfo *info, void *ctx)
         return ret;
     }
     if (info->algo_type == WC_ALGO_TYPE_RNG) {
-        return reseed_before_draw(info->rng.rng);
+        return check_before_draw(info->rng.rng);
     }
     if (info->algo_type != WC_ALGO_TYPE_PK) {
         return CRYPTOCB_UNAVAILABLE; // hashes, other ciphers and the seed stay in software
@@ -882,6 +914,8 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl)
     if (ret != 0) {
         wolfSSL_free(*ssl);
         *ssl = NULL;
+    } else {
+        owe_reseed(wolfSSL_GetRNG(*ssl)); // after the draws of OPEN, which follow the seed
     }
     // Key generation outside the connect wrapper: cleared like its stack
     wolf_ecc_scrub_stack();

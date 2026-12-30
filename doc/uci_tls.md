@@ -277,6 +277,7 @@ differs from the module's:
   curve to the groups offered.
 - Every random draw reseeds the library's generator from the TRNG, so a TRNG that stops is noticed by the next step
   that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A connection that is already up draws nothing.
+  The wolfSSL build reseeds once in a handshake and checks before every later draw that the TRNG still gives words.
 - A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
   4.1.1.
 - In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and

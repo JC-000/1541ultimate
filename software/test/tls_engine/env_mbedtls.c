@@ -14,6 +14,7 @@
 #include "psa/crypto.h"
 #include "tls_port.h"
 #include "trng.h"
+#include "trng_mbedtls.h"
 #include "table_env.h"
 #include "mbedtls/x509_crt.h"
 #include "root_table.h"
@@ -83,9 +84,42 @@ void env_init(void)
 }
 
 // Only the TRNG: what notices its loss is the product's own setting (tls_port_psa_ready())
+// The second source of the entropy callback, used to tell when a seed has just been given: fetch() runs after the
+// TRNG has been read
+static int source_yes(void)
+{
+    return 1;
+}
+
+static int source_then_dead(uint8_t *buf, size_t len)
+{
+    (void)buf;
+    (void)len;
+    dead_trng = 1;
+    return 0; // nothing of it is used
+}
+
 void env_entropy(int alive)
 {
+    trng_mbedtls_set_second_source(NULL);
     dead_trng = !alive;
+}
+
+void env_entropy_dies_after_next_seed(void)
+{
+    static const trng_second_source_t dies = { source_yes, source_yes, source_then_dead };
+    trng_mbedtls_set_second_source(&dies);
+}
+
+uint32_t env_seeds(void)
+{
+    const trng_second_stats_t *s = trng_mbedtls_second_stats();
+    return s->mixed + s->absent + s->no_wait + s->failed + s->short_read + s->empty + trng_mbedtls_failures();
+}
+
+int env_reseeds_per_draw(void)
+{
+    return 1;
 }
 
 // The table BUNDLE looks roots up in: tls_port_roots.c gives the shipped one in the firmware, this one the rows' own
