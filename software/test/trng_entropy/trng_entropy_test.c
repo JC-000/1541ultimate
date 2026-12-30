@@ -11,7 +11,9 @@ static int checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 // ---- the seed CSR -------------------------------------------------------------
-typedef enum { RNG_GOOD, RNG_SILENT, RNG_DEAD } rng_mode_t;
+typedef enum { RNG_GOOD, RNG_SILENT, RNG_DEAD, RNG_PATTERN } rng_mode_t;
+static uint16_t (*pattern)(long i); // RNG_PATTERN: the i-th word
+static long pattern_at;
 static rng_mode_t rng_mode;
 static int words_left = -1;           // then 'rng_mode' becomes RNG_DEAD; -1: never
 static uint32_t prng = 1;
@@ -43,8 +45,11 @@ uint32_t trng_read_seed(void)
     prng ^= prng << 13;
     prng ^= prng >> 17;
     prng ^= prng << 5;
-    given[given_count++] = (uint16_t)prng;
-    return ((uint32_t)TRNG_ES16 << 30) | (uint16_t)prng;
+    uint16_t word = (rng_mode == RNG_PATTERN) ? pattern(pattern_at++) : (uint16_t)prng;
+    if (given_count < (int)(sizeof(given) / sizeof(given[0]))) {
+        given[given_count++] = word;
+    }
+    return ((uint32_t)TRNG_ES16 << 30) | word;
 }
 
 // What the callback makes of the words handed out, for an output of 'len' bytes
@@ -235,6 +240,10 @@ static void test_second_source(void)
     size_t bits;
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0); // the TRNG goes on
     CHECK(memcmp(first, out, 128) != 0);
+    // ... and they are not mixed in: an answer of one repeated byte is no answer
+    reset_source(SRC_CONSTANT);
+    run(128, out, x, &d);
+    CHECK(all_zero(x, 128) && d.empty == 1 && d.mixed == 0); // the TRNG's words and nothing else
 
     // The TRNG's own bytes cancel: the output is zero. That is what XOR does with
     // correlated sources. The module cannot produce this: it is sent a length
@@ -465,11 +474,114 @@ static void test_flags(void)
     CHECK(given_count == 0);
 }
 
+// ---- health tests on the words (NIST SP 800-90B 4.4, and two on blocks) ----------
+static uint16_t at_zero(long i) { (void)i; return 0; }
+static uint16_t at_one(long i) { (void)i; return 0xFFFF; }
+static uint16_t one_word(long i) { (void)i; return 0xA5C3; }
+static uint16_t two_words(long i) { return (i & 1) ? 0x1234 : 0xBEEF; }
+static uint16_t counter(long i) { return (uint16_t)(100 + i); }
+static uint16_t counter_3(long i) { return (uint16_t)(100 + i / 3); }
+static uint16_t counter_16(long i) { return (uint16_t)(100 + i / 16); }
+static uint16_t mixed_word(uint32_t x)
+{
+    x *= 0x9E3779B1u;
+    x ^= x >> 15;
+    x *= 0x85EBCA77u;
+    return (uint16_t)(x >> 8);
+}
+// healthy words that a 128-byte callback folds to nothing: its four passes of 64 words are the same 64
+static uint16_t folds_to_zero(long i) { return mixed_word((uint32_t)(i % 64)); }
+// ... to all ones: the last pass is the others' complement
+static uint16_t folds_to_ones(long i)
+{
+    uint16_t w = mixed_word((uint32_t)(i % 64));
+    return (i % 256) >= 192 ? (uint16_t)~w : w;
+}
+// a source at the assumed limit: 4 bits of min-entropy, 16 values
+static uint16_t four_bits(long i) { return (uint16_t)(0x1111 * (mixed_word((uint32_t)i) >> 12)); }
+
+static void health_row(const char *name, uint16_t (*p)(long))
+{
+    uint8_t out[128];
+    size_t bits = 999;
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_PATTERN);
+    pattern = p;
+    pattern_at = 0;
+    uint32_t before = trng_mbedtls_failures();
+    int rc = mbedtls_platform_get_entropy(0, &bits, out, sizeof(out));
+    checks++;
+    if (rc != TRNG_ENTROPY_INSUFFICIENT || bits != 0 || !all_zero(out, sizeof(out)) || trng_mbedtls_failures() == before) {
+        failures++;
+        printf("FAIL health row, seed: %s (%d, %zu bits)\n", name, rc, bits);
+    }
+    // the draw check, one word at a time, from a fresh start
+    trng_mbedtls_health_reset();
+    pattern_at = 0;
+    int draws = 0;
+    while (draws < 600 && trng_mbedtls_health() == 0) {
+        draws++;
+    }
+    checks++;
+    if (p != folds_to_zero && p != folds_to_ones && draws >= 64) {
+        failures++;
+        printf("FAIL health row, draw check: %s passed %d draws\n", name, draws);
+    }
+}
+
+static void test_health(void)
+{
+    uint8_t out[128];
+    size_t bits = 0;
+    health_row("stuck at zero", at_zero);
+    health_row("stuck at one", at_one);
+    health_row("one repeated word", one_word);
+    health_row("two words in turn", two_words);
+    health_row("a counter", counter);
+    health_row("a counter that steps every 3 words", counter_3);
+    health_row("a counter that steps every 16 words", counter_16);
+    health_row("output of all zeros", folds_to_zero);
+    health_row("output of all ones", folds_to_ones);
+
+    // a failure stays until reset, whatever the source does next
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_PATTERN);
+    pattern = one_word;
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(trng_mbedtls_health_failed());
+    reset_rng(RNG_GOOD);
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(trng_mbedtls_health() == TRNG_ENTROPY_INSUFFICIENT);
+
+    // good sources pass: 4 million words through the callback, 100,000 draws, and one at the assumed limit
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_GOOD);
+    int bad = 0;
+    for (int i = 0; i < 16000; i++) {
+        bad += mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) != 0;
+    }
+    for (int i = 0; i < 100000; i++) {
+        bad += trng_mbedtls_health() != 0;
+    }
+    CHECK(bad == 0 && !trng_mbedtls_health_failed());
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_PATTERN);
+    pattern = four_bits;
+    pattern_at = 0;
+    for (int i = 0; i < 4000; i++) {
+        bad += mbedtls_platform_get_entropy(0, &bits, out, sizeof(out)) != 0;
+    }
+    CHECK(bad == 0);
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_GOOD);
+}
+
 int main(void)
 {
     test_trng_alone();
     test_trng_fails();
     test_flags();
+    test_health();
     test_wipes();
     test_second_source(); // from here on a source is registered
     test_make_up();

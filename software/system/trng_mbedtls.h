@@ -110,6 +110,11 @@ uint32_t trng_mbedtls_health_checks(void);
 // A failed reseed leaves the generator usable.
 int trng_mbedtls_make_up_second_source(void (*reseed)(void));
 
+// Health tests of the words used for seeding and for the draw check (trng_mbedtls.c). A failure stays until the next
+// start of the machine; every callback and draw check then fails.
+int trng_mbedtls_health_failed(void);
+void trng_mbedtls_health_reset(void); // for the host tests
+
 // The library's generator is gone (a failed psa_crypto_init() frees it, and so does
 // mbedtls_psa_crypto_free()): the next one holds no byte of the source, so the
 // make-up is owed again.

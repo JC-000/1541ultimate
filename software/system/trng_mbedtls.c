@@ -28,6 +28,103 @@ static uint32_t health_checks;
 static uint8_t holds_second;
 static uint8_t held; // the second source is left alone
 
+// ---- health tests -------------------------------------------------------------
+// The hardware tests its raw bits (trng.vhd); these test the words that come out of
+// the CSR, so that a fault behind those tests, or a core that wires the CSR wrongly,
+// does not seed the generator with a constant.
+//
+// Assumption: at least 4 bits of min-entropy per 16-bit word. The entropy of the
+// words has not been measured (only the designer has characterised the source), and
+// this is the least with which the callback's own claim holds at all (4 words are
+// XORed into 16 bits claimed, TRNG_WORDS_PER_OUTPUT_WORD). A source that meets it
+// fails one of the tests below with a probability of about 2^-40 per word at most:
+// with 300 words or so for a handshake, under 1 in 10^9 handshakes.
+//
+// Repetition count test (SP 800-90B 4.4.1): 1 + ceil(40 / 4) equal words in a row.
+#define RCT_CUTOFF 11
+// Adaptive proportion test (4.4.2): the first word of a window of 512 found this
+// often in it; P(Binomial(511, 1/16) >= 78) is 4.5e-13.
+#define APT_WINDOW 512
+#define APT_CUTOFF 79
+// The two above pass a source that goes through a few values. In every block of 32
+// words there have to be 5 different words, and 5 different differences between one
+// word and the next (which a counter does not have). At the assumed entropy:
+// P <= C(32,4) (4/16)^28 = 5e-13, and C(31,4) (4/16)^27 = 2e-12.
+#define BLOCK_WORDS 32
+#define BLOCK_DISTINCT 5
+
+static struct {
+    uint16_t block[BLOCK_WORDS], steps[BLOCK_WORDS];
+    uint16_t last, apt_word, apt_hits, apt_seen;
+    uint8_t run, filled, failed;
+} health;
+
+static int distinct(const uint16_t *words)
+{
+    int n = 0;
+    for (int i = 0; i < BLOCK_WORDS; i++) {
+        int j = 0;
+        while (j < i && words[j] != words[i]) {
+            j++;
+        }
+        n += (j == i);
+    }
+    return n;
+}
+
+static void health_word(uint16_t word)
+{
+    health.run = (health.run && word == health.last) ? (uint8_t)(health.run + 1) : 1;
+    if (health.apt_seen == 0) {
+        health.apt_word = word;
+        health.apt_hits = 0;
+    }
+    health.apt_hits += (word == health.apt_word);
+    health.apt_seen = (uint16_t)((health.apt_seen + 1) % APT_WINDOW);
+    if (health.run >= RCT_CUTOFF || health.apt_hits >= APT_CUTOFF) {
+        health.failed = 1;
+    }
+    health.block[health.filled] = word;
+    health.steps[health.filled] = (uint16_t)(word - health.last);
+    health.last = word;
+    if (++health.filled == BLOCK_WORDS) {
+        health.filled = 0;
+        if (distinct(health.block) < BLOCK_DISTINCT || distinct(health.steps) < BLOCK_DISTINCT) {
+            health.failed = 1;
+        }
+    }
+}
+
+// Takes the words of a read of the TRNG. 0 when the source has failed a test, now or before.
+static int healthy(const uint8_t *bytes, size_t length)
+{
+    for (size_t i = 0; i + 1 < length; i += 2) {
+        health_word((uint16_t)(bytes[i] | (bytes[i + 1] << 8)));
+    }
+    return !health.failed;
+}
+
+int trng_mbedtls_health_failed(void)
+{
+    return health.failed;
+}
+
+void trng_mbedtls_health_reset(void)
+{
+    memset(&health, 0, sizeof(health));
+}
+
+// Every byte of it the same
+static int one_value(const uint8_t *p, size_t length)
+{
+    for (size_t i = 1; i < length; i++) {
+        if (p[i] != p[0]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 // The words must not stay on the stack
 static void wipe(void *buffer, size_t length)
 {
@@ -80,7 +177,7 @@ int trng_mbedtls_health(void)
 
     health_checks++;
     // the same answer to a dead TRNG as the callback's: see its decision point
-    if (trng_read(word, sizeof(word)) != TRNG_OK) {
+    if (trng_read(word, sizeof(word)) != TRNG_OK || !healthy(word, sizeof(word))) {
         failures++;
         return TRNG_ENTROPY_INSUFFICIENT;
     }
@@ -127,17 +224,16 @@ static void mix_second_source(uint8_t *output, size_t output_size)
     memset(bytes, 0, sizeof(bytes));
     int got = source->fetch(bytes, n);
     if (got == (int)n) {
-        uint8_t any = 0;
-        for (size_t i = 0; i < n; i++) {
-            any |= bytes[i];
-            output[i] ^= bytes[i];
-        }
-        // All zeros is a source that wrote nothing: it added nothing
-        if (any) {
+        // One byte over and over is a source that wrote nothing, or a stuck one:
+        // it is not mixed in, and does not count as held
+        if (n >= 16 && one_value(bytes, n)) {
+            stats.empty++;
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                output[i] ^= bytes[i];
+            }
             holds_second = 1;
             stats.mixed++;
-        } else {
-            stats.empty++;
         }
     } else if (got < 0) {
         stats.failed++;
@@ -161,7 +257,7 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
     for (int pass = 0; pass < TRNG_WORDS_PER_OUTPUT_WORD; pass++) {
         for (size_t done = 0; done < output_size; done += CHUNK) {
             size_t n = (output_size - done < CHUNK) ? output_size - done : CHUNK;
-            if (trng_read(words, n) != TRNG_OK) {
+            if (trng_read(words, n) != TRNG_OK || !healthy(words, n)) {
                 // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
                 // The callback FAILS. The second source is not asked and cannot
                 // stand in for the TRNG: its entropy is not counted.
@@ -182,6 +278,13 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
         }
     }
     wipe(words, sizeof(words));
+    // Words that pass and still fold to all zeros or all ones: no seed (2^-127 by chance)
+    if (output_size >= 16 && (output[0] == 0x00 || output[0] == 0xFF) && one_value(output, output_size)) {
+        memset(output, 0, output_size);
+        holds_second = 0;
+        failures++;
+        return TRNG_ENTROPY_INSUFFICIENT;
+    }
     mix_second_source(output, output_size);
     // From the TRNG alone
     *estimate_bits = 8 * output_size;
