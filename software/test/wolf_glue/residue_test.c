@@ -14,6 +14,8 @@
  *
  *   residue_test <test_server> <certificate directory> <tls12_server>
  */
+// The second wolfSSL_UseKeyShare() of the ML-KEM case
+#define WOLF_ECC_ALLOW_DIRECT_CALLS
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -500,8 +502,15 @@ static void aes_in_a_connection(const char *suite)
 #if !defined(WOLF_GLUE_NO_TLS12) && defined(WC_AES_BITSLICED)
 #define RESIDUE12
 #endif
+// The ML-KEM private key, which needs the heap as well
+#if !defined(WOLF_GLUE_NO_PQ) && defined(WC_AES_BITSLICED)
+#define RESIDUE_KEM
+#endif
+#if defined(RESIDUE12) || defined(RESIDUE_KEM)
+#define RESIDUE_HEAP
+#endif
 
-#ifdef RESIDUE12
+#ifdef RESIDUE_HEAP
 // The heap of the library: the blocks in use, and a copy of everything that was
 // given back while 'recording'
 #define BLOCKS 2048
@@ -561,7 +570,7 @@ static void *heap_change(void *ptr, size_t n)
     return q;
 }
 
-static void copy_live(void)
+static __attribute__((unused)) void copy_live(void)
 {
     for (int i = 0; i < BLOCKS; i++) {
         if (block[i] && live_used + *block[i] <= ARENA) {
@@ -573,6 +582,9 @@ static void copy_live(void)
     }
 }
 
+#endif
+
+#ifdef RESIDUE12
 // The premaster secret, from the device that computes it
 static byte premaster[48];
 static int premaster_size;
@@ -858,6 +870,43 @@ static void tls12_connection(const char *suite, const char *group, int bits, int
     wolfSSL_CTX_free(ctx);
 }
 
+// Each wrapper wipes the master secret by itself: wolf_ecc_write() and
+// wolf_ecc_read() do a handshake that is still owed, and nothing else may be
+// called after it. 'records': what the server's handshake is, so that the read
+// returns when it is done
+static void tls12_one_wrapper(void (*call)(void), int records, const char *name)
+{
+    static byte root[8192];
+    char report_path[700], where[80];
+    const char *suite = "ECDHE-ECDSA-AES128-GCM-SHA256";
+    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+
+    if (f) {
+        fclose(f);
+    }
+    snprintf(report_path, sizeof(report_path), "%s/residue12.report", certs);
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLS_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0 && wolf_ecc_load_root(ctx, root, size) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    live_used = 0;
+    premaster_size = 0;
+    pid_t child = serve12(ctx, suite, "X25519", report_path);
+    records_left = records;
+    on_own_stack(call);
+    records_left = -1;
+    CHECK(wolfSSL_is_init_finished(connection), "%s: no handshake (%d, error %d)", name, call_result,
+          wolfSSL_get_error(connection, call_result));
+    copy_live();
+    await_report(report_path);
+    hang_up(child);
+    secrets_of_12(report_path, 128, 0, 0);
+    snprintf(where, sizeof(where), "in the heap after %s alone", name);
+    nothing_in(live, live_used, 1, where, suite);
+    wolfSSL_CTX_free(ctx);
+}
+
 static void tls12_residue(void)
 {
     // What the search is worth: a block given back with a secret in it
@@ -881,6 +930,10 @@ static void tls12_residue(void)
     tls12_connection("ECDHE-ECDSA-CHACHA20-POLY1305", "P-256", 256, 0, 1, NULL);
     tls12_connection("ECDHE-ECDSA-AES256-GCM-SHA384", "X25519", 256, 1, 0, call_write);
     tls12_connection("ECDHE-ECDSA-AES128-GCM-SHA256", "X25519", 128, 0, 0, call_read);
+    tls12_one_wrapper(call_connect, -1, "wolf_ecc_connect()");
+    tls12_one_wrapper(call_write, -1, "wolf_ecc_write()");
+    // ServerHello to ServerHelloDone, ChangeCipherSpec and Finished
+    tls12_one_wrapper(call_read, 6, "wolf_ecc_read()");
     wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
     CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, wolf_ecc_cb, NULL) == 0, "device");
 }
@@ -957,6 +1010,94 @@ static void shares_on_the_stack(void)
     wolfSSL_CTX_free(share_ctx);
 }
 
+#ifdef RESIDUE_KEM
+// The entry of the hybrid among the key shares of the connection
+static KeyShareEntry *hybrid_share(WOLFSSL *ssl)
+{
+    for (TLSX *x = ssl->extensions; x; x = x->next) {
+        for (KeyShareEntry *e = x->type == TLSX_KEY_SHARE ? (KeyShareEntry *)x->data : NULL; e; e = e->next) {
+            if (e->group == WOLFSSL_X25519MLKEM768) {
+                return e;
+            }
+        }
+    }
+    return NULL;
+}
+
+// The ML-KEM-768 private key of the hybrid share, encoded as s (1152 bytes), the
+// public key, its hash and z: s and z are secret. The library has to wipe it,
+// when the share is taken, when it is not, and when the object is freed before
+// the server has answered. 'group': the only one test_server takes, or NULL for
+// no handshake at all
+static void mlkem_key_wiped(const char *group)
+{
+    static byte root[8192], s[64], z[32];
+    const char *name = group ? group : "freed at once";
+    FILE *f = fopen(in_certs("p256-root", ".der"), "rb");
+    long size = f ? (long)fread(root, 1, sizeof(root), f) : 0;
+    int pair[2], status;
+    pid_t child = 0;
+
+    if (f) {
+        fclose(f);
+    }
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
+    CHECK(ctx && wolf_ecc_ctx_configure(ctx) == 0 && wolf_ecc_load_root(ctx, root, size) == 0, "context");
+    wolfSSL_CTX_SetIORecv(ctx, receive);
+    wolfSSL_CTX_SetIOSend(ctx, transmit);
+    if (group) {
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+            abort();
+        }
+        child = fork();
+        if (child == 0) {
+            close(pair[0]);
+            dup2(pair[1], 0);
+            execl(server_path, server_path, in_certs("p256-chain", ".pem"), in_certs("p256-leaf", ".key"), group,
+                  (char *)NULL);
+            _exit(2);
+        }
+        close(pair[1]);
+        sock = pair[0];
+        records_left = -1;
+    }
+    arena_used = 0;
+    recording = 1;
+    CHECK(wolf_ecc_connection_new(ctx, &connection) == 0, "%s: connection", name);
+    KeyShareEntry *share = hybrid_share(connection);
+    CHECK(share && share->privKey && share->privKeyLen == 2400, "%s: no hybrid share", name);
+    if (share && share->privKey) {
+        memcpy(s, share->privKey, sizeof(s));
+        memcpy(z, share->privKey + 2400 - 32, sizeof(z));
+        // A second call for a group that has its share makes no key and changes
+        // nothing: there is no first key to lose
+        const byte *first = share->privKey;
+        uint32_t keys = wolf_ecc_stats()->x25519_keygen;
+        CHECK(wolfSSL_UseKeyShare(connection, WOLFSSL_X25519MLKEM768) == WOLFSSL_SUCCESS &&
+                  wolfSSL_UseKeyShare(connection, WOLFSSL_ECC_X25519) == WOLFSSL_SUCCESS,
+              "%s: second UseKeyShare", name);
+        share = hybrid_share(connection);
+        CHECK(share && share->privKey == first && !memcmp(share->privKey, s, sizeof(s)) &&
+                  wolf_ecc_stats()->x25519_keygen == keys, "%s: a second UseKeyShare made a key", name);
+    }
+    if (group) {
+        CHECK(wolf_ecc_connect(connection) == WOLFSSL_SUCCESS, "%s: connect %d", name,
+              wolfSSL_get_error(connection, 0));
+    }
+    copy_live();
+    wolfSSL_free(connection);
+    recording = 0;
+    CHECK(!lost, "%d blocks lost", lost);
+    CHECK(!found_in(arena, arena_used, s, sizeof(s)) && !found_in(arena, arena_used, z, sizeof(z)),
+          "%s: the ML-KEM private key is in a block the library has given back", name);
+    if (group) {
+        close(sock);
+        waitpid(child, &status, 0);
+    }
+    wolfSSL_CTX_free(ctx);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static const struct { int id, bytes; const char *name; } curves[] = {
@@ -978,6 +1119,8 @@ int main(int argc, char **argv)
     certs = argv[2];
 #ifdef RESIDUE12
     server12_path = argv[3];
+#endif
+#ifdef RESIDUE_HEAP
     CHECK(wolfSSL_SetAllocators(heap_take, heap_give, heap_change) == 0, "allocators");
 #endif
     signal(SIGPIPE, SIG_IGN);
@@ -1072,6 +1215,11 @@ int main(int argc, char **argv)
     aes_on_the_device();
     aes_in_a_connection("TLS13-AES128-GCM-SHA256");
     aes_in_a_connection("TLS13-AES256-GCM-SHA384");
+#endif
+#ifdef RESIDUE_KEM
+    mlkem_key_wiped(NULL);
+    mlkem_key_wiped("x25519"); // the hybrid is not taken
+    mlkem_key_wiped("hybrid");
 #endif
 #ifdef RESIDUE12
     tls12_residue();
