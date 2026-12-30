@@ -835,6 +835,9 @@ static void tls12_residue(void)
     heap_give(p);
     recording = 0;
     CHECK(found_in(arena, arena_used, planted_secret, 48), "the search does not find a secret given back");
+    planted = planted_secret;
+    on_own_stack(plant);
+    CHECK(found_in(stack, sizeof(stack), planted_secret, 32), "the search does not find one on the stack");
 
     wc_CryptoCb_UnRegisterDevice(WOLF_ECC_DEVID);
     CHECK(wc_CryptoCb_RegisterDevice(WOLF_ECC_DEVID, keep_shared, NULL) == 0, "keeping device");

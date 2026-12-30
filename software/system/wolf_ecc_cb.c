@@ -637,9 +637,24 @@ __attribute__((noinline)) void wolf_ecc_scrub_stack(void)
     wc_ForceZero(below, sizeof(below));
 }
 
+// The library leaves the TLS 1.2 master secret in the session object until the
+// object is freed, for resumption and renegotiation, which this client does not
+// do. The record keys are derived by the time the handshake is done
+static void forget_master_secret(WOLFSSL *ssl)
+{
+#ifndef WOLFSSL_NO_TLS12
+    if (ssl && ssl->options.handShakeDone && !ssl->options.tls1_3 && ssl->session) {
+        wc_ForceZero(ssl->session->masterSecret, sizeof(ssl->session->masterSecret));
+    }
+#else
+    (void)ssl;
+#endif
+}
+
 int wolf_ecc_connect(WOLFSSL *ssl)
 {
     int ret = wolfSSL_connect(ssl);
+    forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
 }
@@ -647,6 +662,7 @@ int wolf_ecc_connect(WOLFSSL *ssl)
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 {
     int ret = wolfSSL_read(ssl, data, size);
+    forget_master_secret(ssl); // these two do a handshake that is still owed
     wolf_ecc_scrub_stack();
     return ret;
 }
@@ -654,6 +670,7 @@ int wolf_ecc_read(WOLFSSL *ssl, void *data, int size)
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size)
 {
     int ret = wolfSSL_write(ssl, data, size);
+    forget_master_secret(ssl);
     wolf_ecc_scrub_stack();
     return ret;
 }

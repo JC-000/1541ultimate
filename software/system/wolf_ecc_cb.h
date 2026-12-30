@@ -112,7 +112,8 @@ int wolf_ecc_connection_new(WOLFSSL_CTX *ctx, WOLFSSL **ssl);
 // GHASH key and round keys on the stack; these clear it on the way out. The task
 // needs 4.5 KB of stack below the call. After another call that derives
 // keys, wolfSSL_update_keys() for one, call wolf_ecc_scrub_stack() from the same
-// function.
+// function. These also wipe the TLS 1.2 master secret that the library would keep
+// in the session object once a handshake is done.
 int wolf_ecc_connect(WOLFSSL *ssl);
 int wolf_ecc_read(WOLFSSL *ssl, void *data, int size);
 int wolf_ecc_write(WOLFSSL *ssl, const void *data, int size);
