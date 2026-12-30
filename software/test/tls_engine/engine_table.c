@@ -2861,6 +2861,29 @@ static void rows_undecodable(void)
     refused("an Ed25519 certificate sent along", &cfg, root256, 0xFFFFFFFFu);
 }
 
+// BUNDLE takes no entry of the table that is no CA, whatever the table says (the generator refuses to emit one)
+static void rows_table_entry_no_ca(void)
+{
+    static const struct { const char *name; cert_shape_t shape; } entry[] = {
+        { "CA:FALSE", { .constraints = "critical,CA:FALSE" } },
+        { "CA:FALSE with keyCertSign", { .constraints = "critical,CA:FALSE",
+                                         .key_usage = "critical,digitalSignature,keyCertSign" } },
+        { "without basicConstraints", { .constraints = "" } },
+        { "without keyCertSign", { .key_usage = "critical,digitalSignature" } },
+    };
+    for (unsigned i = 0; i < sizeof(entry) / sizeof(entry[0]); i++) {
+        cert_next_shape(&entry[i].shape);
+        cert_next_key_slot(2);
+        cert_t *root = cert_make("no ca entry", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t cfg = server_of(V13, cert_make("under no ca", KEY_P256, root, "leaf.test", 0, -DAY, 2 * DAY,
+                                                    "SHA256"));
+        roots(root, NULL, NULL);
+        char what[80];
+        snprintf(what, sizeof(what), "a table entry %s", entry[i].name);
+        bundle(what, &cfg, VERIFY_NOT_TRUSTED);
+    }
+}
+
 // One group of rows, with what it counted
 #define GROUP(rows) do { int c0 = checks, f0 = failures; rows(); \
                          printf("group %-28s %4d checks, %d failures\n", #rows, checks - c0, failures - f0); } while (0)
@@ -2908,6 +2931,7 @@ int main(void)
     GROUP(rows_unneeded);
     GROUP(rows_size);
     GROUP(rows_undecodable);
+    GROUP(rows_table_entry_no_ca);
     tls_close_all();
     for (int i = 0; i < 2; i++) {
         server_free(conns[i].srv);

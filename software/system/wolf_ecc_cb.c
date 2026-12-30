@@ -606,7 +606,15 @@ int wolf_ecc_add_anchor(const unsigned char *der, long size)
 {
     // Nothing to forget: wolf_ecc_connection_new() has done that, and the connection
     // has not verified a certificate yet
-    return choosing ? load_anchor(choosing, der, size, 0) : BAD_STATE_E;
+    if (!choosing) {
+        return BAD_STATE_E;
+    }
+    // The library takes any certificate as an anchor, a server's own included
+    int ca = wolf_ecc_ca_check(der, (unsigned int)size);
+    if (ca != WOLF_ECC_CA_OK) {
+        return (ca < 0) ? ca : ASN_PARSE_E;
+    }
+    return load_anchor(choosing, der, size, 0);
 }
 
 // ---- which certificates the library is given ----

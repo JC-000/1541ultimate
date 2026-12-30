@@ -10,10 +10,13 @@ depends on the set of certificates alone: not on their order, the comments, the 
 import base64
 import binascii
 import re
+import hashlib
 import sys
 
 ENTRY_BYTES = 16  # sizeof(root_entry_t), root_table.h
 SKID_OID = b"\x55\x1d\x0e"
+BASIC_CONSTRAINTS_OID = bytes((0x55, 0x1D, 0x13))
+KEY_USAGE_OID = bytes((0x55, 0x1D, 0x0F))
 
 
 class Bad(Exception):
@@ -78,6 +81,41 @@ def fields(der):
     return subject, subject_len, skid, skid_len
 
 
+def not_a_ca(der):
+    """Why a certificate is no CA, or None. An X.509 v1 root has no extensions to say it, and is taken."""
+    _, pos, end = tlv(der, 0, len(der), 0x30)
+    _, pos, tbs_end = tlv(der, pos, end, 0x30)
+    if der[pos] != 0xA0:
+        return None
+    _, v, v_end = tlv(der, pos, tbs_end)
+    _, v, v_end = tlv(der, v, v_end, 0x02)
+    if der[v:v_end] != b"\x02":
+        return None
+    ca = False
+    while pos < tbs_end:
+        tag, val, pos = tlv(der, pos, tbs_end)
+        if tag != 0xA3:
+            continue
+        _, ext, exts_end = tlv(der, val, pos, 0x30)
+        while ext < exts_end:
+            _, item, ext = tlv(der, ext, exts_end, 0x30)
+            _, oid, item = tlv(der, item, ext, 0x06)
+            name = der[oid:item]
+            tag, v, v_end = tlv(der, item, ext)
+            if tag == 0x01:
+                tag, v, v_end = tlv(der, v_end, ext)
+            if name == BASIC_CONSTRAINTS_OID:
+                _, v, v_end = tlv(der, v, v_end, 0x30)
+                if v < v_end:
+                    tag, flag, flag_end = tlv(der, v, v_end)
+                    ca = tag == 0x01 and der[flag:flag_end] != b"\x00"
+            elif name == KEY_USAGE_OID:
+                _, v, v_end = tlv(der, v, v_end, 0x03)
+                if v_end - v < 2 or not der[v + 1] & 0x04:
+                    return "key usage without keyCertSign"
+    return None if ca else "basicConstraints does not say CA"
+
+
 def certificates(text):
     """The DER certificates of a PEM file that holds nothing else but comments."""
     ders, body = [], None
@@ -117,6 +155,9 @@ def roots(pem_path):
     for der, _ in out:
         if len(der) > 0xFFFF:
             raise Bad("certificate over 65535 bytes")
+        why = not_a_ca(der)
+        if why:
+            raise Bad("certificate %s is no CA: %s" % (hashlib.sha256(der).hexdigest()[:16], why))
     out.sort(key=lambda r: (r[0][r[1][0]:r[1][0] + r[1][1]], r[0]))
     return out
 
