@@ -62,7 +62,7 @@ sys.path.insert(0, bootstrap.directory("e2e", "io", "command_interface"))
 import net_tls_fixture as fx  # noqa: E402
 from net_tls_proto import (  # noqa: E402
     BOUND_OPEN, CA_CHUNK, GROUPS, HANDLE_RANGE, INFO_CAPABILITY,
-    INFO_CAPABILITY_BYTES, INFO_HANDLE_BYTES, NET_CMD_TLS_INFO, NET_CMD_TLS_RELEASE,
+    INFO_CAPABILITY_BYTES, INFO_DIAGNOSTIC_BYTES, INFO_HANDLE_BYTES, NET_CMD_TLS_INFO, NET_CMD_TLS_RELEASE,
     OPEN_REPLY_BYTES, STATUS_CLOSE_UNOWNED, STATUS_HS_TIMEOUT, STATUS_INVALID_PARAMS,
     STATUS_NO_CUSTOM_CA, STATUS_NO_DATA_GONE, STATUS_NO_DATA_IDLE, STATUS_NO_NOTIFY, STATUS_OK,
     STATUS_OUT_OF_RANGE, STATUS_PEER_CLOSED, STATUS_PIN_MISMATCH, STATUS_TLS_IN_USE,
@@ -190,9 +190,11 @@ class Ctx:
     def info_ff(self) -> Capability:
         r = self.cmd(info_command(INFO_CAPABILITY))
         self.expect(r, STATUS_OK, "TLS_INFO $FF")
-        if len(r.data) != INFO_CAPABILITY_BYTES:
+        # a back end on the Ultimate's processor (byte 15 not 0) appends diagnostic bytes
+        appended = len(r.data) == INFO_CAPABILITY_BYTES + INFO_DIAGNOSTIC_BYTES and r.data[15] != 0
+        if len(r.data) != INFO_CAPABILITY_BYTES and not appended:
             raise Failure(f"TLS_INFO $FF answered {len(r.data)} bytes, not 16")
-        return Capability(r.data)
+        return Capability(r.data[:INFO_CAPABILITY_BYTES])
 
     def info(self, handle: int) -> HandleInfo:
         r = self.cmd(info_command(handle))

@@ -15,4 +15,5 @@ const tls_backend_t tls_backend_offload = {
     wifi_tls_stats,
     wifi_tls_close_all,
     wifi_tls_set_ca,
+    nullptr, // no diagnostics: the reply of $23 $FF has its 16 bytes
 };

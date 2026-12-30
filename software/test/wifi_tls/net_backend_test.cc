@@ -143,7 +143,7 @@ static int f_set_ca(const uint8_t *der, uint16_t len, uint16_t tag, int *err, ui
 }
 
 #define FAKE_TABLE(id, name, N) { id, name, f_available<N>, f_version<N>, f_generation<N>, f_open<N>, f_step<N>, \
-    f_close<N>, f_close_send<N>, f_stats<N>, f_close_all<N>, f_set_ca<N> }
+    f_close<N>, f_close_send<N>, f_stats<N>, f_close_all<N>, f_set_ca<N>, NULL }
 const tls_backend_t fake_backend_a = FAKE_TABLE(FAKE_A_ID, "fake a", 0);
 const tls_backend_t fake_backend_b = FAKE_TABLE(FAKE_B_ID, "fake b", 1);
 

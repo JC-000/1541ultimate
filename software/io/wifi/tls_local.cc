@@ -91,17 +91,29 @@ static bool local_available(void)
     return engine_available() != 0;
 }
 
-// $23 $FF bytes 6-8 are the module application's version, and there is no module application behind this back end.
-// They say here how the generator was last seeded (doc/uci_tls.md): byte 6 whether it holds bytes of the second source
-// (bit 7) and the refusals by a health test (bits 0-6), byte 7 the TRNG words / 32, byte 8 the second source's bytes.
+// $23 $FF bytes 6-8 are a version, and there is no module application behind this back end: it gives its own, in the
+// same form. 0.0 would say that nothing has been detected.
+#define TLS_LOCAL_VERSION_MAJOR 0
+#define TLS_LOCAL_VERSION_MINOR 1
+
 static void local_version(uint16_t *major, uint16_t *minor)
+{
+    *major = TLS_LOCAL_VERSION_MAJOR;
+    *minor = TLS_LOCAL_VERSION_MINOR;
+}
+
+// $23 $FF bytes 16-18, appended for a back end on this processor only: how the generator was last seeded
+// (doc/uci_tls.md). Byte 16: whether it holds bytes of the second source (bit 7) and the refusals by a health test
+// (bits 0-6); byte 17: the TRNG words / 32; byte 18: the second source's bytes.
+static void local_diagnostics(uint8_t *out)
 {
     trng_seed_status_t seed;
     trng_mbedtls_seed_status(&seed);
     uint32_t refusals = (seed.health_refusals > 127) ? 127 : seed.health_refusals;
     uint32_t words = seed.words >> 5;
-    *major = (uint16_t)((seed.holds_second ? 0x80 : 0) | refusals);
-    *minor = (uint16_t)(((words > 255) ? 255 : words) | (seed.second_bytes << 8));
+    out[0] = (uint8_t)((seed.holds_second ? 0x80 : 0) | refusals);
+    out[1] = (uint8_t)((words > 255) ? 255 : words);
+    out[2] = seed.second_bytes;
 }
 
 // Sessions and the CA are never lost behind the network target's back
@@ -302,5 +314,5 @@ static int local_set_ca(const uint8_t *der, uint16_t der_len, uint16_t ca_tag, i
 
 extern const tls_backend_t TLS_LOCAL_TABLE = {
     TLS_LOCAL_ID, TLS_LOCAL_NAME, local_available, local_version, local_generation, local_open, local_step,
-    local_close, local_close_send, local_stats, local_close_all, local_set_ca
+    local_close, local_close_send, local_stats, local_close_all, local_set_ca, local_diagnostics
 };

@@ -12,6 +12,8 @@
 #define TLS_BACKEND_ID_MBEDTLS 1
 #define TLS_BACKEND_ID_WOLFSSL 2
 
+#define TLS_BACKEND_DIAGNOSTIC_BYTES 3
+
 // What can reach a back end before its first open(), and so before a back end on this processor has started up
 // (tls_soft_gate.h):
 //   available()     before every network command ($21-$25 and all others). It must answer from what the FPGA has
@@ -27,7 +29,7 @@ struct tls_backend_t {
     uint8_t id;
     const char *name;
     bool (*available)(void);                             // false: TLS commands answer 90, and nothing is called
-    void (*version)(uint16_t *major, uint16_t *minor);   // $23 $FF bytes 6-8
+    void (*version)(uint16_t *major, uint16_t *minor);   // $23 $FF bytes 6-8, a version
     uint32_t (*generation)(void);                        // a change says that every session and the CA are gone
     int (*open)(const wifi_tls_open_t *open, uint32_t timeout_ms, const wifi_tls_cancel_t *cancel, int *esp_err,
                 uint8_t *reason);
@@ -41,6 +43,8 @@ struct tls_backend_t {
     int (*close_all)(int *esp_err, uint32_t timeout_ms);
     int (*set_ca)(const uint8_t *der, uint16_t der_len, uint16_t ca_tag, int *esp_err, uint8_t *reject,
                   uint32_t timeout_ms, const wifi_tls_cancel_t *cancel);
+    // NULL, or writes the TLS_BACKEND_DIAGNOSTIC_BYTES that $23 $FF appends to its record. No start-up
+    void (*diagnostics)(uint8_t *out);
 };
 
 extern const tls_backend_t tls_backend_offload; // the WiFi module (io/wifi/tls_backend_offload.cc)

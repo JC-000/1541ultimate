@@ -102,7 +102,7 @@ Any other network target command while an upload is pending cancels it. An ABORT
 
 `[2]` handle. The command must be exactly 3 bytes, else 81.
 
-Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STATS call, waited for at most 1 s:
+Handle `$FF`, the capability record, 16 bytes, `00,OK` (19 with a back end on this processor, see byte 16). It makes one module STATS call, waited for at most 1 s:
 
 | Byte | Content |
 |---|---|
@@ -112,16 +112,17 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 | 3 | trust modes: bit 0 BUNDLE, bit 1 CUSTOM, bit 2 PIN (always `07`) |
 | 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time (SNTP time not before 2025-01-01, or the module's clock while bit 0); bit 3 custom CA LOADED |
 | 5 | versions: bit 0 TLS 1.2, bit 1 TLS 1.3 (always `03`) |
-| 6 | module major version (0 with no module). With a back end on this processor (byte 15 not 0) bytes 6..8 are no version, see [the back end on this processor](#the-back-end-on-this-processor) |
+| 6 | module major version (0 with no module). With a back end on this processor bytes 6..8 are that back end's own version in the same form, 0.1; it says nothing about a module or its features |
 | 7..8 | module minor version (LE). 0 while no module application is detected, and on builds without TLS |
 | 9..11 | `FF FF FF` while bit 0 of byte 4 is set (a bundle is present, the date is unknown; not a date), else 0 |
 | 12..13 | the longest the module's dispatcher was blocked since boot, ms (LE); 0 while bit 0 is clear |
 | 14 | entries not yet claimed (0 or 1; what `$25` would close) |
 | 15 | the TLS back end, for diagnostics only: 0 the WiFi module (1 Mbed TLS, 2 wolfSSL on this processor, in bench builds) |
+| 16..18 | only when byte 15 is not 0: how the random generator was seeded, for diagnostics only, see [the back end on this processor](#the-back-end-on-this-processor). The WiFi module's back end sends 16 bytes |
 
 Bytes 2 and 14 are the Ultimate's own bookkeeping of its entries, not counts the module reported. A session whose CLOSE was sent and not answered (the cleanup after an abort, a CLOSE whose wait ended on an abort or a reset or timed out) is booked as freed, and the module may hold it until the next OPEN, which takes that slot first, or until a C64 reset.
 
-A program sees the same commands and status codes whichever back end byte 15 names. One back end serves all handles: a change of back end takes effect only while no TLS entry is in use, and drops the custom CA. The command at which the change takes effect (`$21`, `$24`, the start of a `$22` upload, or `$23 $FF`) first tells the old back end to close everything, which adds up to 0.5 s to it, about 1 s if that request cannot be sent.
+A program reads the first 16 bytes and leaves what follows. A program sees the same commands and status codes whichever back end byte 15 names. One back end serves all handles: a change of back end takes effect only while no TLS entry is in use, and drops the custom CA. The command at which the change takes effect (`$21`, `$24`, the start of a `$22` upload, or `$23 $FF`) first tells the old back end to close everything, which adds up to 0.5 s to it, about 1 s if that request cannot be sent.
 
 Bytes 3 and 5 do not say whether a device has TLS: test bit 0 of byte 4. A device where it never sets has none.
 
@@ -330,18 +331,18 @@ Times and codes:
 
 Random numbers (`software/system/trng_mbedtls.c`):
 
-- The raw words of the TRNG are hashed with SHA-512, never combined otherwise, then go through the library's SHA-512
+- The words of the TRNG are hashed with SHA-512, never combined otherwise, then go through the library's SHA-512
   entropy accumulator and its AES-256 CTR_DRBG.
 - The first seed after power-on hashes 3,200 words (about 131 ms): 256 bits even at 0.1 bit of entropy per word.
   Before each handshake the generator is reseeded from 256 words (about 10 ms), which adds to its state.
 - The WiFi module's random bytes, when it can be asked, are hashed in with the words. They are not counted: without
-  them a handshake goes on and answers `00,OK`. `$23 $FF` shows what happened:
+  them a handshake goes on and answers `00,OK`. Bytes 16..18 of `$23 $FF` show what happened:
 
 | Byte of `$23 $FF` | Back end on this processor |
 |---|---|
-| 6 | bit 7: the generator holds bytes of the module; bits 0..6: refusals by a health test since power-on (127: or more) |
-| 7 | TRNG words of the last seed or reseed, divided by 32 (8: a handshake's 256; 100: the first seed's 3,200) |
-| 8 | bytes of the module in that seed or reseed (128, or 0 when the module was not there, busy or failed) |
+| 16 | bit 7: the generator holds bytes of the module; bits 0..6: refusals by a health test since power-on (127: or more) |
+| 17 | TRNG words of the last seed or reseed, divided by 32 (8: a handshake's 256; 100: the first seed's 3,200) |
+| 18 | bytes of the module in that seed or reseed (128, or 0 when the module was not there, busy or failed) |
 
 All three are 0 before the first seed.
 
@@ -354,7 +355,8 @@ Other differences:
   TRNG that stops is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A
   connection that is already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG
   that stops after that is not noticed by it.
-- `$23 $FF` bytes 6-8 are not a version: there is no module application behind this back end (see the table above).
+- `$23 $FF` bytes 6-8 are 0.1, this back end's own version: there is no module application behind it. A test that
+  expects a given module version does not apply to it.
   Bytes 12..13 are the longest single call of the engine since boot, ms, the start-up's test and the reseed included.
 - A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
   4.1.1.

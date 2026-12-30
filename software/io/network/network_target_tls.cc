@@ -1296,6 +1296,10 @@ void NetworkTarget :: tls_info(Message *command, Message **reply, Message **stat
         m[14] = (uint8_t)tls_in_use(true);
         m[15] = tls_be->id; // diagnostics only
         data_message.length = 16;
+        if (tls_be->diagnostics) {
+            tls_be->diagnostics(m + 16);
+            data_message.length += TLS_BACKEND_DIAGNOSTIC_BYTES;
+        }
         data_message.last_part = true;
         *reply = &data_message;
         *status = &c_status_ok;

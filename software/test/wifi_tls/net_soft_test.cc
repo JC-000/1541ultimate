@@ -630,11 +630,16 @@ static void test_open(void)
     printf("OPEN and START_TLS: the reply, TLS_INFO, the trust modes\n");
     fresh(2);
     Res r = info(0xFF);
-    check(r.status == "00,OK" && r.data.size() == 16 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == 1,
-          "info $FF: ready, entropy and time bits, back end 1 (got %02x, %d)", r.data.size() == 16 ? r.data[4] : 0,
-          r.data.size() == 16 ? r.data[15] : -1);
-    // a deliberate difference: there is no module application, so bytes 6-8 say how the generator was seeded
-    // (test_first_commands)
+    check(r.status == "00,OK" && r.data.size() == 19 && (r.data[4] & 0x07) == 0x07 && r.data[5] == 3 && r.data[15] == 1,
+          "info $FF: ready, entropy and time bits, back end 1 (got %02x, %d)", r.data.size() == 19 ? r.data[4] : 0,
+          r.data.size() == 19 ? r.data[15] : -1);
+    check(r.data.size() == 19 && r.data[6] == 0 && r.data[7] == 1 && r.data[8] == 0,
+          "info $FF: bytes 6-8 are a version, 0.1, on the soft back end");
+    fresh(1);
+    r = info(0xFF);
+    check(r.status == "00,OK" && r.data.size() == 16 && r.data[15] == 0,
+          "info $FF on the offload: 16 bytes, nothing appended (%zu)", r.data.size());
+    fresh(2);
 
     struct { const char *name; int version; uint8_t ems_bit; int no_ems; } cases[] = {
         { "TLS 1.3", 0x0304, 0, 0 }, { "TLS 1.2", 0x0303, 1, 0 }, { "TLS 1.2 without EMS", 0x0303, 0, 1 } };
@@ -947,8 +952,8 @@ static void test_entropy_counts(void)
     script.on_hello = []() { in_engine_hook = []() { world_advance(400); }; };
     int h = handle(open_tls());
     Res r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[12] | (r.data[13] << 8)) >= 2000, "info $FF: block_max is the engine call (%d ms)",
-          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+    check(r.data.size() == 19 && (r.data[12] | (r.data[13] << 8)) >= 2000, "info $FF: block_max is the engine call (%d ms)",
+          r.data.size() == 19 ? r.data[12] | (r.data[13] << 8) : -1);
     close_cmd(h);
 }
 
@@ -1068,14 +1073,19 @@ static int module_fetch(uint8_t *bytes_out, size_t n)
 }
 static const trng_second_source_t module_source = { module_ready, module_may_wait, module_fetch };
 
-// $23 $FF bytes 6-8 with a back end here: how the generator was last seeded (doc/uci_tls.md)
+// $23 $FF with a back end here: bytes 6-8 are a version as on the module (0.1), and bytes 16-18, which only such a
+// back end appends, say how the generator was last seeded (doc/uci_tls.md)
 static void seeded_as(const char *what, int held, int words, int module_bytes)
 {
     Res r = info(0xFF);
-    check(r.status == "00,OK" && r.data.size() == 16 && (r.data[6] >> 7) == held && (r.data[6] & 0x7F) == 0 &&
-          r.data[7] == words / 32 && r.data[8] == module_bytes,
-          "$23 $FF %s: holds %d, %d words, %d module bytes (%02x %02x %02x)", what, held, words, module_bytes,
-          r.data.size() == 16 ? r.data[6] : 0, r.data.size() == 16 ? r.data[7] : 0, r.data.size() == 16 ? r.data[8] : 0);
+    bool long_enough = r.data.size() == 19;
+    check(r.status == "00,OK" && long_enough && r.data[6] == 0 && r.data[7] == 1 && r.data[8] == 0,
+          "$23 $FF %s: 19 bytes, version 0.1 (%zu bytes, %d, %d, %d)", what, r.data.size(),
+          long_enough ? r.data[6] : -1, long_enough ? r.data[7] : -1, long_enough ? r.data[8] : -1);
+    check(long_enough && (r.data[16] >> 7) == held && (r.data[16] & 0x7F) == 0 && r.data[17] == words / 32 &&
+          r.data[18] == module_bytes, "$23 $FF %s: holds %d, %d words, %d module bytes (%02x %02x %02x)", what, held,
+          words, module_bytes, long_enough ? r.data[16] : 0, long_enough ? r.data[17] : 0,
+          long_enough ? r.data[18] : 0);
 }
 
 static void open_and_close(const char *what)
@@ -1144,8 +1154,8 @@ static int no_engine(void)
     no_trng = 1;
     fresh(2);
     Res r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[4] & 0x01) == 0, "no engine: $23 $FF does not say ready (%02x)",
-          r.data.size() == 16 ? r.data[4] : 0);
+    check(r.data.size() == 19 && (r.data[4] & 0x01) == 0, "no engine: $23 $FF does not say ready (%02x)",
+          r.data.size() == 19 ? r.data[4] : 0);
     r = open_tls();
     check(r.status == "90,TLS NOT AVAILABLE", "no engine: $21 answers 90 (%s)", r.status.c_str());
     check(upload(der_of(ca)).status == "90,TLS NOT AVAILABLE", "no engine: $22 answers 90");
@@ -1169,10 +1179,10 @@ static int stuck_at_start(void)
     stuck_trng = 0; // the failure stays until the next start
     check(open_tls().status == "87,NO ENTROPY SOURCE", "... and stays");
     r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[4] & 0x02) == 0, "... and $23 $FF has no entropy bit (%02x)",
-          r.data.size() == 16 ? r.data[4] : 0);
-    check(r.data.size() == 16 && (r.data[6] & 0x7F) >= 1, "... and counts the health test's refusals (%02x)",
-          r.data.size() == 16 ? r.data[6] : 0);
+    check(r.data.size() == 19 && (r.data[4] & 0x02) == 0, "... and $23 $FF has no entropy bit (%02x)",
+          r.data.size() == 19 ? r.data[4] : 0);
+    check(r.data.size() == 19 && (r.data[16] & 0x7F) >= 1, "... and counts the health test's refusals (%02x)",
+          r.data.size() == 19 ? r.data[16] : 0);
     nothing_left("stuck TRNG");
     return 0;
 }
@@ -1190,9 +1200,9 @@ static int slow_first_open(void)
     in_engine_hook = []() { world_advance(400); }; // 2 s, in the engine's test
     close_cmd(handle(open_tls()));
     Res r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[12] | (r.data[13] << 8)) >= 2000,
+    check(r.data.size() == 19 && (r.data[12] | (r.data[13] << 8)) >= 2000,
           "$23 $FF: the longest call includes the start-up at the first OPEN (%d ms)",
-          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+          r.data.size() == 19 ? r.data[12] | (r.data[13] << 8) : -1);
     return 0;
 }
 
@@ -1289,13 +1299,13 @@ static void test_backend_calls(void)
     fresh(2);
     dead_trng = 1;
     Res r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[4] & 0x02) == 0, "$23 $FF: no entropy bit with a dead TRNG (%02x)",
-          r.data.size() == 16 ? r.data[4] : 0);
+    check(r.data.size() == 19 && (r.data[4] & 0x02) == 0, "$23 $FF: no entropy bit with a dead TRNG (%02x)",
+          r.data.size() == 19 ? r.data[4] : 0);
     fresh(2);
     world_sntp = 0;
     r = info(0xFF);
-    check(r.data.size() == 16 && (r.data[4] & 0x04) == 0, "$23 $FF: no time bit without a clock (%02x)",
-          r.data.size() == 16 ? r.data[4] : 0);
+    check(r.data.size() == 19 && (r.data[4] & 0x04) == 0, "$23 $FF: no time bit without a clock (%02x)",
+          r.data.size() == 19 ? r.data[4] : 0);
 
     // the reseed fails although the TRNG read before it worked: 87, not 17, and no connection
     int words = 0;
@@ -1352,8 +1362,8 @@ static void test_backend_calls(void)
     script.on_hello = []() { in_engine_hook = []() { world_advance(14000); }; };
     open_tls();
     r = info(0xFF);
-    check(r.data.size() == 16 && r.data[12] == 0xFF && r.data[13] == 0xFF, "$23 $FF: a call of 70 s reads 65535 (%d)",
-          r.data.size() == 16 ? r.data[12] | (r.data[13] << 8) : -1);
+    check(r.data.size() == 19 && r.data[12] == 0xFF && r.data[13] == 0xFF, "$23 $FF: a call of 70 s reads 65535 (%d)",
+          r.data.size() == 19 ? r.data[12] | (r.data[13] << 8) : -1);
 }
 
 // --- the guard's two limits, asked directly: no list within 6 certificates reaches 17 cheap verifications ---
