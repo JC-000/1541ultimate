@@ -3,6 +3,7 @@
  *
  * See wolf_ecc_cb.h.
  */
+#include <stddef.h>
 #include <string.h>
 #define WOLF_ECC_ALLOW_DIRECT_CALLS // the wrappers are here
 #include "wolf_ecc_cb.h"
@@ -21,6 +22,25 @@
 #ifndef NO_RSA
 #include <wolfssl/wolfcrypt/rsa.h>
 #endif
+
+// keep_path_only() cuts the certificate list inside the library's private state, and this file leans on how the
+// library parses and verifies: which checks come without a device id (self_check()), what is decoded before the chain
+// callback, where tls13.c reads the list. All of it was read in one version.
+#include <wolfssl/version.h>
+#if LIBWOLFSSL_VERSION_HEX != 0x05009006
+#error "wolfSSL is not 5.9.6 (e45c9bb894c6): re-verify wolf_ecc_cb.c against the new version before moving this pin (CARRY-wolfssl.md, 'The certificate list and the private state')"
+#endif
+// The fields of ProcPeerCertArgs that are read and written: certs[], exts[] beside it, totalCerts and count
+#define ARGS_AT(field) offsetof(ProcPeerCertArgs, field)
+#define ARGS_IS(field, type) __builtin_types_compatible_p(__typeof__(((ProcPeerCertArgs *)0)->field), type)
+#define LAYOUT "ProcPeerCertArgs has changed: re-verify keep_path_only() (CARRY-wolfssl.md)"
+_Static_assert(ARGS_AT(certs) == 0 && ARGS_IS(certs, buffer *), LAYOUT);
+#ifdef WOLFSSL_TLS13
+_Static_assert(ARGS_AT(exts) == sizeof(buffer *) && ARGS_IS(exts, buffer *), LAYOUT);
+#endif
+_Static_assert(ARGS_AT(totalCerts) == ARGS_AT(begin) + sizeof(word32) && ARGS_IS(totalCerts, int), LAYOUT);
+_Static_assert(ARGS_AT(count) == ARGS_AT(totalCerts) + sizeof(int) && ARGS_IS(count, int), LAYOUT);
+_Static_assert(ARGS_AT(certIdx) == ARGS_AT(count) + sizeof(int), LAYOUT);
 
 #if !defined(WOLF_CRYPTO_CB_ONLY_ECC) || !defined(WOLF_CRYPTO_CB_ONLY_CURVE25519)
 #error "with software ECC a failure of this device would be hidden by a fallback"
