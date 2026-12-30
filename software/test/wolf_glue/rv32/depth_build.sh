@@ -21,7 +21,7 @@ done
 riscv32-unknown-elf-nm "$OUT/lib/tls13.o" | grep -q "U wolf_ecc_process_peer_certs" ||
     { echo "tls13.c does not measure the server's certificate list"; exit 1; }
 riscv32-unknown-elf-ar rcs "$OUT/lib.a" "$OUT"/lib/*.o
-for f in wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng field_engine ecc_engine ecc_fe x25519_fe; do
+for f in wolf_ecc_cb wolf_gcm wolf_seed trng_mbedtls trng_hash_builtin trng field_engine ecc_engine ecc_fe x25519_fe; do
     # QEMU has no field engine and no TRNG: the model and the seed of depth_rv32.c
     # take their place. The frames of the model count with the call, so a figure
     # can only be too high

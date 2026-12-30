@@ -330,8 +330,8 @@ Times and codes:
 Random numbers (`software/system/trng_mbedtls.c`):
 
 - The words of the TRNG are hashed with SHA-512, never combined otherwise, then go to the library's generator: with
-  Mbed TLS through its SHA-512 entropy accumulator into its AES-256 CTR_DRBG, with wolfSSL as the seed of its
-  Hash_DRBG.
+  Mbed TLS through its SHA-512 entropy accumulator into its AES-256 CTR_DRBG, with wolfSSL into a Hash_DRBG
+  that stays, from which the generator of each connection is seeded (`software/system/wolf_seed.c`).
 - The first seed after power-on hashes 3,200 words (about 131 ms): 256 bits even at 0.1 bit of entropy per word.
   Before each handshake the generator is reseeded from 256 words (about 10 ms), which adds to its state.
 - The WiFi module's random bytes, when it can be asked, are hashed in with the words. They are not counted: without
@@ -372,7 +372,10 @@ The Mbed TLS build:
 
 The wolfSSL build:
 
-- One reseed of the generator for a handshake, then a check before every later draw that the TRNG still gives words.
+- One reseed of the connection's generator for a handshake, then a check before every later draw that the TRNG still
+  gives words. Seeding it takes two batches of 256 words (at the open and at the first draw after it).
+- A TLS 1.3 server whose own key is secp521r1 is `93,CERTIFICATE NOT TRUSTED: 0x00000008`, not an alert. A
+  certificate with a compressed EC point that the chain does not need is left out.
 - Only the certificates on the way from the server's certificate to its issuers are judged; others it sends (an expired
   one beside the good one, a duplicate) are left out. A certificate the library cannot decode at all (an Ed25519 key,
   say) refuses the list all the same (`93 ... 0xFFFFFFFF`).
