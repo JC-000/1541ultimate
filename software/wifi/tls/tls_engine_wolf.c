@@ -164,15 +164,12 @@ static void keep_path(tls_session_t *s, const WOLFSSL_BUFFER_INFO *certs, const 
         const WOLFSSL_BUFFER_INFO *c = &certs[walked[i]];
         s->path[i] = (uint8_t *)XMALLOC(c->length, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         if (!s->path[i]) {
-            return;
+            return; // path_count stays 0; tls_free() frees what there is
         }
         memcpy(s->path[i], c->buffer, c->length);
         s->path_len[i] = (int)c->length;
-        s->path_count = i + 1;
     }
-    if (s->path_count < count) {
-        s->path_count = 0;
-    }
+    s->path_count = count;
 }
 
 // Whether a root outside its dates completes the way that was kept: every signature up to it holds. Checked after the
