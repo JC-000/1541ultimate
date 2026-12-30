@@ -112,7 +112,7 @@ Handle `$FF`, the capability record, 16 bytes, `00,OK`. It makes one module STAT
 | 3 | trust modes: bit 0 BUNDLE, bit 1 CUSTOM, bit 2 PIN (always `07`) |
 | 4 | ready: bit 0 the module answered a STATS (kept while the module is merely busy, cleared when it stops, has no TLS or restarts); bit 1 entropy (the module has an entropy source on, the radio or the ADC source; never set without bit 0); bit 2 trusted time (SNTP time not before 2025-01-01, or the module's clock while bit 0); bit 3 custom CA LOADED |
 | 5 | versions: bit 0 TLS 1.2, bit 1 TLS 1.3 (always `03`) |
-| 6 | module major version (0 with no module) |
+| 6 | module major version (0 with no module). With a back end on this processor (byte 15 not 0) bytes 6..8 are no version, see [the back end on this processor](#the-back-end-on-this-processor) |
 | 7..8 | module minor version (LE). 0 while no module application is detected, and on builds without TLS |
 | 9..11 | `FF FF FF` while bit 0 of byte 4 is set (a bundle is present, the date is unknown; not a date), else 0 |
 | 12..13 | the longest the module's dispatcher was blocked since boot, ms (LE); 0 while bit 0 is clear |
@@ -177,13 +177,14 @@ command had begun on the module is closed, so nothing is left behind and `$25` a
 
 <!-- begin: one-time cost of TLS on this processor (bench builds) -->
 One exception, with a back end on this processor (byte 15 of `$23 $FF` is not 0): the first `$21`, `$24` or `$22`
-upload after power-on tests the engine that computes the curves, which takes about 190 ms once and which an ABORT
-cannot cut short. The same test runs again, once per command, at the next such command after an engine fault. The
+upload after power-on tests the engine that computes the curves (about 190 ms) and takes the random generator's first
+seed (about 0.13 s of the TRNG), once, which an ABORT cannot cut short. The same test runs again, once per command, at the next such command after an engine fault. The
 ABORT takes effect right after the test.
 <!-- end: one-time cost -->
 <!-- begin: abort on this processor (bench builds) -->
 A second one with such a back end: checking the server's certificates cannot be cut short either. An ABORT or a C64
-reset during it takes effect when it ends, at most about 5 s later (longer while the menu keeps the processor busy).
+reset during it takes effect when it ends, at most about 5 s later by estimate, nothing measured on a device (longer
+while the menu keeps the processor busy).
 Until then the next network command that needs the worker stays busy.
 <!-- end: abort on this processor -->
 An ABORT that arrives after the session was made does not close or free it. Every network target command except `$25` and `$23 $FF` (exactly 3 bytes)
@@ -282,6 +283,8 @@ client matches on those.
 There is no mode without verification. BUNDLE and CUSTOM need a trusted time, so 92 until the SNTP clock is set.
 
 <!-- begin: the back end on this processor (bench builds) -->
+### The back end on this processor
+
 Notes on the engine that runs on the Ultimate itself (`software/system/tls_port`, back end
 `software/io/wifi/tls_local.cc`; only a C64 Ultimate built with `TLS_SOFT=mbedtls` has it), where it differs from the
 module's. Times are estimates: none has been measured on a device.
@@ -289,15 +292,21 @@ module's. Times are estimates: none has been measured on a device.
 What a server's certificates may cost is limited (`software/system/tls_verify_guard.h`):
 
 - The server's list may hold at most 6 certificates and 12 KiB of them. A longer list is
-  `93,CERTIFICATE NOT TRUSTED: 0x00000100`, refused before any signature is looked at.
-- One handshake verifies at most 16 signatures, and at most 5 s of them by estimate (an RSA-4096 signature counts
+  `93,CERTIFICATE NOT TRUSTED: 0x00000100`, refused before the first certificate is parsed.
+- One handshake verifies at most 16 signatures, and at most 4.5 s of them by estimate (an RSA-4096 signature counts
   0.85 s, so at most 5 of those). A signature past the limit counts as bad.
+- The worst one call of the library can cost a server's choosing is so, by estimate, 4.5 s of signatures and up to
+  0.5 s of parsing a list within the limits (thousands of subject alternative names): about 5 s.
+- RSA keys over 4096 bits are not accepted anywhere in the list, and a certificate with a compressed EC point is not
+  parsed: either ends the handshake (`13`), needed for the chain or not.
 - No secp521r1 signature is verified. A secp521r1 certificate that the chain does not need is read and ignored. A
   chain that needs one is `93,CERTIFICATE NOT TRUSTED: 0x00000008` (`95` if a certificate on the way is also out of
   date). ecdsa_secp521r1_sha512 is not offered, so a server whose own key is secp521r1 answers with an alert
   (`14,TLS ALERT RECEIVED: 40`). `$22` refuses a secp521r1 CA (`97,CUSTOM CA REJECTED: CURVE`). The list offered is
   0403 0503 0806 0805 0804 0601 0501 0401; a TLS 1.2 server that signs with ECDSA and SHA-512 only does not connect.
 - An RSA signature is not verified when the public exponent is above 65537 (`93`).
+- None of this refuses any of the chains of the servers surveyed (at most 4 certificates, RSA up to 4096 bits,
+  exponents 3 and 65537).
 
 Times and codes:
 
@@ -311,10 +320,29 @@ Times and codes:
 - The library computes at the priority of the menu, so the menu goes on, more slowly, during a handshake; the UCI
   Server task and the network services come first.
 - `87,NO ENTROPY SOURCE`: the TRNG gives nothing, or its words failed a health test (`software/system/trng_mbedtls.c`:
-  one word over and over, a few values in turn, a counter). A failed health test lasts until the next start.
+  one word over and over, a few values in turn, a counter, a cycle of up to 64 words). A failed health test lasts
+  until the next start. The tests find a broken source; passing them says nothing about how much entropy a word has,
+  which has not been measured.
 - `17,TLS MODULE NOT RESPONDING`: also when there is no memory for the seed of a handshake, or the library or the
   engine's test failed.
 - `90,TLS NOT AVAILABLE`: also on an FPGA without the field engine.
+
+Random numbers (`software/system/trng_mbedtls.c`):
+
+- The raw words of the TRNG are hashed with SHA-512, never combined otherwise, then go through the library's SHA-512
+  entropy accumulator and its AES-256 CTR_DRBG.
+- The first seed after power-on hashes 3,200 words (about 131 ms): 256 bits even at 0.1 bit of entropy per word.
+  Before each handshake the generator is reseeded from 256 words (about 10 ms), which adds to its state.
+- The WiFi module's random bytes, when it can be asked, are hashed in with the words. They are not counted: without
+  them a handshake goes on and answers `00,OK`. `$23 $FF` shows what happened:
+
+| Byte of `$23 $FF` | Back end on this processor |
+|---|---|
+| 6 | bit 7: the generator holds bytes of the module; bits 0..6: refusals by a health test since power-on (127: or more) |
+| 7 | TRNG words of the last seed or reseed, divided by 32 (8: a handshake's 256; 100: the first seed's 3,200) |
+| 8 | bytes of the module in that seed or reseed (128, or 0 when the module was not there, busy or failed) |
+
+All three are 0 before the first seed.
 
 Other differences:
 
@@ -325,8 +353,8 @@ Other differences:
   TRNG that stops is noticed by the next step that needs randomness (`13,TLS HANDSHAKE FAILED: NO ENTROPY`). A
   connection that is already up draws nothing. A TLS 1.3 handshake draws nothing after its ClientHello, so a TRNG
   that stops after that is not noticed by it.
-- `$23 $FF` bytes 6-8 are 0: there is no module application behind this back end. Bytes 12..13 are the longest single
-  call of the engine since boot, ms, the start-up's test and the reseed included.
+- `$23 $FF` bytes 6-8 are not a version: there is no module application behind this back end (see the table above).
+  Bytes 12..13 are the longest single call of the engine since boot, ms, the start-up's test and the reseed included.
 - A server name with an underscore does not match its certificate (94): Mbed TLS 4.1.2 is stricter than the module's
   4.1.1.
 - In both, name constraints that are not marked critical and an intermediate's extended key usage are not enforced, and

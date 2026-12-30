@@ -15,22 +15,24 @@ in the U2+L and U64E2 FPGAs, when built with `g_trng => true`.
   keys.
 
 The library accepts an answer only when 8 bits of entropy per byte are claimed for it. No figure
-for the entropy of a TRNG word has been published, so the callback XORs
-`TRNG_WORDS_PER_OUTPUT_WORD` (4) words into each word it returns. The claim rests on this margin
-of 4, which has not been measured. What should set the number is the entropy per random word that
-`analyze_raw.py` reports from the raw samples (below), an upper limit. 128 bytes then take about
-10 ms at 100 MHz and 21 ms at 50 MHz.
+for the entropy of a TRNG word has been published. The callback combines no words itself: each
+64-byte block it returns is the SHA-512 of its own batch of raw words. The first seed of a
+generator hashes 3,200 words (`TRNG_START_WORDS`, about 131 ms at 100 MHz), 256 bits even at 0.1
+bit per word; every later call 256 words (`TRNG_RESEED_WORDS`). What should set the second number
+is the entropy per random word that `analyze_raw.py` reports from the raw samples (below), an
+upper limit. Health tests run on the words before they are hashed; they find a broken source and
+say nothing about its entropy.
 
 A second generator, such as the one of the WiFi module, can be registered with
-`trng_mbedtls_set_second_source()`. Its bytes are XORed over those of the TRNG; the entropy
+`trng_mbedtls_set_second_source()`. Its bytes are hashed in with the TRNG's words; the entropy
 estimate counts the TRNG only, a failing TRNG fails the callback, and a second source that is
 absent or does not answer is skipped. It is asked only on a task that may wait, once per callback,
-for 128 bytes at most; see `trng_mbedtls.h`. Nothing registers one yet.
+for 128 bytes at most; see `trng_mbedtls.h`.
 
 The first seed of the library's generator is two callbacks: with a module that does not answer it
-waits up to 440 ms, plus about 21 ms (100 MHz) or 42 ms (50 MHz) of TRNG polling. A reseed is one
-callback. When the first seed got no byte of the second source,
-`trng_mbedtls_make_up_second_source()` asks for a reseed once the source can be asked.
+waits up to 440 ms on top of the TRNG polling. A reseed is one callback. When the first seed got
+no byte of the second source, `trng_mbedtls_make_up_second_source()` asks for a reseed once the
+source can be asked.
 
 ## Test program
 
