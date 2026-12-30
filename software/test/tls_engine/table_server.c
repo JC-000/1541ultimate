@@ -19,7 +19,8 @@
 #define HAS_ASAN 1
 #endif
 #endif
-#if defined(__SANITIZE_ADDRESS__) || defined(HAS_ASAN)
+// (gcc defines the first one too, and may come without the header)
+#if (defined(__SANITIZE_ADDRESS__) || defined(HAS_ASAN)) && __has_include(<sanitizer/allocator_interface.h>)
 #include <sanitizer/allocator_interface.h>
 size_t server_heap_live(void) { return __sanitizer_get_current_allocated_bytes(); }
 #else

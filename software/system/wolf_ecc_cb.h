@@ -44,7 +44,7 @@ extern "C" {
 // of a table goes 3,864. 'make rv32depth' measures it again and fails when less
 // than 512 bytes are left, 1,024 for the handshake with a table
 #ifndef WOLF_ECC_SCRUB_BYTES
-#define WOLF_ECC_SCRUB_BYTES 5120
+#define WOLF_ECC_SCRUB_BYTES 6144
 #endif
 
 enum { WOLF_ECC_P256, WOLF_ECC_P384, WOLF_ECC_CURVES };
