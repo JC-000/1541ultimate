@@ -181,8 +181,12 @@ $(TLS_LIB): $(TLS_OBJS) $(PATH_SW)/system/tls_soft.mk
 	    { echo "verifications go round tls_verify_guard.c ($$f.o)"; exit 1; }; done
 	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_ssl_read_record" || \
 	    { echo "the server's list is not measured ($$f.o)"; exit 1; }; done
-	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_x509_crt_parse_der" || \
-	    { echo "the server's certificates are not parsed through tls_x509_rules.c ($$f.o)"; exit 1; }; done
+	@# No call of the library's parser is left, and every call site is there: in ssl_tls.o the server's list, the copy
+	@# of a session and the load of one
+	@for f in ssl_tls:3 ssl_tls13_generic:1; do o=$(TLS_OUT)/$${f%:*}.o; \
+	    ! $(CROSS)nm $$o | grep -q "U mbedtls_x509_crt_parse" && \
+	    test $$($(CROSS)objdump -r $$o | grep -c "[[:space:]]u1541_x509_crt_parse_der$$") -ge $${f#*:} || \
+	    { echo "the server's certificates are not parsed through tls_x509_rules.c ($$o)"; exit 1; }; done
 	$(call tls_archive,$@,$(TLS_OBJS))
 
 # a changed header, the configuration's included, compiles its objects again

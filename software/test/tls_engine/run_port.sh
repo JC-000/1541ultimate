@@ -64,10 +64,20 @@ make -s -C "$SYSTEM/trust_roots" check
 nm "$OUT/obj/psa_crypto_random.o" | grep -q 'u1541_ctr_drbg_random' || {
     echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
 for symbol in pk:u1541_psa_verify_hash pk_wrap:u1541_psa_verify_hash ssl_tls:u1541_ssl_read_record \
-        ssl_tls13_generic:u1541_ssl_read_record \
-        ssl_tls:u1541_x509_crt_parse_der ssl_tls13_generic:u1541_x509_crt_parse_der; do
+        ssl_tls13_generic:u1541_ssl_read_record; do
     nm "$OUT/obj/${symbol%:*}.o" | grep -q "U _*${symbol#*:}" || {
         echo "the library goes round tls_verify_guard.c or tls_x509_rules.c (${symbol%:*}.o)"; exit 1; }
+done
+
+# No call of the library's parser is left, and every call site is there: in ssl_tls.o the server's list, the copy of a
+# session and the load of one
+for sites in ssl_tls:3 ssl_tls13_generic:1; do
+    object=$OUT/obj/${sites%:*}.o
+    if nm "$object" | grep -q "U _*mbedtls_x509_crt_parse" ||
+            [ "$(objdump -r "$object" | grep -c '[[:space:]]_*u1541_x509_crt_parse_der$')" -lt "${sites#*:}" ]; then
+        echo "the library goes round tls_x509_rules.c (${sites%:*}.o)"
+        exit 1
+    fi
 done
 
 "$HERE/../trng_entropy/no_xor.sh"
