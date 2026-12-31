@@ -540,7 +540,12 @@ ftp-list:
 	env -u LD_PRELOAD timeout 60s $(FTP_LIST_TEST) > $(OUTPUT_DIR)/ftp_list.log || { tail -5 $(OUTPUT_DIR)/ftp_list.log; exit 1; }
 	@tail -1 $(OUTPUT_DIR)/ftp_list.log
 
-# Target 3 on its worker task, against loopback peers.
+# Target 3 on its worker task, against loopback peers. Linux only: the target calls glibc's
+# gethostbyname_r, and the test replaces socket calls with GNU ld's --wrap.
+ifeq ($(shell uname -s),Darwin)
+network-target:
+	@echo "network-target: SKIPPED, nothing was tested: this suite needs Linux (gethostbyname_r, GNU ld --wrap)"
+else
 network-target:
 	mkdir -p $(OUTPUT_DIR)
 	for f in $(NETWORK_TARGET_TRNG_C); do \
@@ -551,6 +556,7 @@ network-target:
 	$(if $(NETWORK_TARGET_CASE),,for c in $(NETWORK_TARGET_TRNG_CASES); do env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $$c || exit 1; done)
 	$(if $(NETWORK_TARGET_CASE),,$(NETWORK_TARGET_BUILD) -o $(NETWORK_TARGET_NOTRNG_TEST))
 	$(if $(NETWORK_TARGET_CASE),,env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_NOTRNG_TEST) random)
+endif
 
 clean:
 	rm -rf $(OUTPUT_DIR)
