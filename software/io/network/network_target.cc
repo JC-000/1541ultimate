@@ -877,10 +877,10 @@ static int module_random(uint8_t *buf, uint16_t len)
 }
 
 #if NET_RANDOM_TRNG
-// The FPGA's TRNG, conditioned as the TLS seed is (trng_mbedtls.c): SHA-512 over a counted number of its words for
-// each block, with a label, a block number and a pool of earlier words, and with the module's bytes of that block's
-// place when the module gives some. The words themselves never leave: how much
-// entropy one has is not known, and they are what the TLS seeds are made from.
+// The FPGA's TRNG, conditioned with the hash of the TLS seed (trng_mbedtls.c): every block is the SHA-512 of a label, a
+// block number, a pool made of the first request's words, a counted number of fresh words and, when the module gives
+// some, its bytes of that block's place. The words themselves never leave: how much entropy one has is not known, and
+// they are what the TLS seeds are made from.
 static int draw_random(uint8_t *buf, uint16_t len)
 {
     static uint8_t mix[NET_MAX_RANDOM]; // GET_RANDOM only runs on the worker

@@ -338,10 +338,17 @@ Times and codes:
 
 Random numbers (`software/system/trng_mbedtls.c`):
 
-- UCI GET_RANDOM uses the same conditioning, without a library: every 64 bytes of its reply are the SHA-512 of 128
-  words. Each block also hashes the module's bytes of its own place in the reply, so that every byte depends on both
-  sources ([`GET_RANDOM`](uci_network_target_random.md)); a seed needs the module's bytes in its first block only, as
-  all of it goes into one generator. A health test that fails there stops TLS as well, and the other way round.
+- UCI GET_RANDOM takes its bytes from the same source and hash, without a library: every 64 bytes of its reply are the
+  SHA-512 of a label, a block number, a pool of 3,200 words made at its first request, 128 fresh words and the module's
+  bytes of the block's own place in the reply, so that every byte depends on both sources
+  ([`GET_RANDOM`](uci_network_target_random.md)). The blocks of a seed have no label, number or pool, and need the
+  module's bytes in the first block only, as all of a seed goes into one generator. GET_RANDOM does not change what
+  is known about that generator. The health tests are one for both: they judge the source, so a failure that
+  GET_RANDOM meets stops TLS as well (bit 1 of byte 4 of `$23 $FF` goes to 0, while the refusals in byte 16 count
+  only those of TLS), and the other way round.
+- The SHA-512 is the library's in the Mbed TLS builds (`TLS_SOFT=mbedtls` or `both`) and the firmware's own
+  (`software/system/trng_hash_builtin.c`) in all others: `none`, `wolfssl`, the Ultimate II+L and the TRNG test
+  program. Both clear their state and working memory.
 - The words of the TRNG are hashed with SHA-512, never combined otherwise, then go to the library's generator: with
   Mbed TLS through its SHA-512 entropy accumulator into its AES-256 CTR_DRBG, with wolfSSL into a Hash_DRBG
   that stays, from which the generator of each connection is seeded (`software/system/wolf_seed.c`).
