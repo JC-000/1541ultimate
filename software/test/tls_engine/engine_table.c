@@ -3612,6 +3612,34 @@ static void rows_malformed_constraints(void)
                         RAW("\x30\x0F\xA1\x0D\x30\x0B\xA2\x09" "leaf.test"));
 }
 
+// A name asked that has an empty label is no host's name, whatever a certificate says: refused, constrained or not
+static void rows_names_with_empty_labels(void)
+{
+    static const char *const asked[] = { ".leaf.test", "leaf.test..", "leaf..test" };
+    for (unsigned i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) {
+        char san[40], what[80];
+        // the SAN is what a library would match it with
+        snprintf(san, sizeof(san), "DNS:%s", strstr(asked[i], "t..") ? ".leaf.test" : asked[i]);
+        snprintf(what, sizeof(what), "a name asked with an empty label, %s", asked[i]);
+        cert_next_name_constraints("excluded;DNS:leaf.test");
+        cert_t *inter = cert_make("empty label inter", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        server_cfg_t cfg = { .inter = inter };
+        cfg.leaf = cert_make("empty label leaf", KEY_P256, inter, san, 0, -DAY, 2 * DAY, "SHA256");
+        roots(root256, NULL, NULL);
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, 0x%04x", what, v);
+            set_ca(root256, 7);
+            server_cfg_t s = cfg;
+            s.version_min = s.version_max = v;
+            open_t o = { .trust = TLS_TRUST_CUSTOM, .ca_tag = 7, .sni = asked[i] };
+            conn_t *c = start(&s, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_FAILED, "state %u verify 0x%x", c->r.state, c->r.verify_flags);
+            drop(c);
+        }
+    }
+}
+
 // The curve reject reason for a CA on a curve neither engine verifies with
 static void rows_ca_upload_curves(void)
 {
@@ -4114,6 +4142,7 @@ int main(void)
     GROUP(rows_constructed_san);
     GROUP(rows_name_constraint_work);
     GROUP(rows_malformed_constraints);
+    GROUP(rows_names_with_empty_labels);
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);

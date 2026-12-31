@@ -249,8 +249,10 @@ static int tls_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *fla
 #ifdef TLS_ENGINE_PORT
     if (s->trust != TLS_TRUST_PIN) {
         tls_x509_rules(&s->rules, crt, depth, flags);
-        if ((depth == 0) && s->ssl.MBEDTLS_PRIVATE(hostname) &&
-            tls_x509_only_top_wildcard(crt, s->ssl.MBEDTLS_PRIVATE(hostname))) {
+        const char *host = s->ssl.MBEDTLS_PRIVATE(hostname);
+        // A name with an empty label is no host's, whatever a certificate says: the library would match ".a.test"
+        if ((depth == 0) && host &&
+            ((host[0] == '.') || strstr(host, "..") || tls_x509_only_top_wildcard(crt, host))) {
             *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
         }
     }
