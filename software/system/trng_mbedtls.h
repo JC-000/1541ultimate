@@ -10,6 +10,9 @@
  * two that nobody has found does not decide what the output is. It is never needed:
  * the entropy estimate counts the TRNG only, and without it the callback does the
  * same.
+ *
+ * UCI GET_RANDOM makes its bytes in the same way (trng_mbedtls_conditioned), and
+ * needs no library either.
  */
 #ifndef TRNG_MBEDTLS_H
 #define TRNG_MBEDTLS_H
@@ -40,6 +43,11 @@ extern "C" {
 #ifndef TRNG_RESEED_WORDS
 #define TRNG_RESEED_WORDS 256
 #endif
+
+// TRNG words hashed into one block of 64 bytes of conditioned output outside the callback: what a reseed hashes into
+// each of the two blocks of the 128 bytes the library asks for
+#define TRNG_BLOCK_OUTPUT 64 // bytes of one SHA-512
+#define TRNG_BLOCK_WORDS (TRNG_RESEED_WORDS / (TRNG_SECOND_SOURCE_MAX_BYTES / TRNG_BLOCK_OUTPUT))
 
 // The values of the PSA_ERROR_ codes of the same name
 #define TRNG_ENTROPY_NOT_SUPPORTED (-134)
@@ -138,6 +146,15 @@ void trng_mbedtls_generator_dropped(void);
 // While held, the callback and the make-up leave the second source alone, so that
 // nothing waits for it: for the start-up, which already holds the worker.
 void trng_mbedtls_hold_second_source(int hold);
+
+// 'size' bytes of conditioned output for a caller of its own (UCI GET_RANDOM): every block of 64 bytes is the SHA-512
+// of TRNG_BLOCK_WORDS words, tested as the callback's are. When fetch(fetched, size) returns 0, its bytes are hashed
+// in behind the words of the first block; 'fetched' holds 'size' bytes and is cleared. It is asked only when the TRNG
+// has delivered for all other blocks. 0, or TRNG_ENTROPY_INSUFFICIENT with 'output' cleared.
+// Nothing of the generator's state changes. The health tests do see the words, and a failure of theirs stays for the
+// callback too. They are not locked: the caller is the task that makes the seeds.
+int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
+                             uint8_t *fetched);
 
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t

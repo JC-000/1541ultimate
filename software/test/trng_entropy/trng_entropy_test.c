@@ -449,6 +449,67 @@ static void test_wipes(void)
     CHECK(trng_mbedtls_set_second_source(NULL) == 0);
 }
 
+// trng_mbedtls_conditioned(), which GET_RANDOM uses
+static const uint8_t *conditioned_fetched;
+static int conditioned_answer;
+
+static int fetch_for_output(uint8_t *buf, uint16_t len)
+{
+    fetch_calls++;
+    conditioned_fetched = buf;
+    if (conditioned_answer == 0) {
+        memset(buf, 0x5A, len);
+    }
+    return conditioned_answer;
+}
+
+static void test_conditioned_output(void)
+{
+    static const uint16_t sizes[] = { 1, 64, 65, 128, 512 };
+    uint8_t out[514], want[512], fetched[512], module[512];
+    trng_seed_status_t before, after;
+
+    memset(module, 0x5A, sizeof(module));
+    trng_mbedtls_generator_dropped();
+    trng_mbedtls_seed_status(&before);
+    uint32_t refused = trng_mbedtls_failures();
+    for (int answer = 0; answer <= 1; answer++) {
+        for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+            uint16_t len = sizes[s];
+            reset_rng(RNG_GOOD);
+            reset_wipes();
+            fetch_calls = 0;
+            conditioned_answer = answer;
+            memset(out, 0xA5, sizeof(out));
+            memset(fetched, 0x77, sizeof(fetched));
+            CHECK(trng_mbedtls_conditioned(out + 1, len, fetch_for_output, fetched) == 0);
+            CHECK(given_count == (len + 63) / 64 * TRNG_BLOCK_WORDS);
+            conditioned(want, len, module, answer ? 0 : len);
+            CHECK(memcmp(out + 1, want, len) == 0);
+            CHECK(out[0] == 0xA5 && out[1 + len] == 0xA5);
+            CHECK(fetch_calls == 1 && conditioned_fetched == fetched && all_zero(fetched, len));
+            CHECK(dirty_wipes == 0 && word_wipes + source_wipes > 0);
+        }
+    }
+    // a TRNG that dies after blocks have been written
+    reset_rng(RNG_GOOD);
+    words_left = 3 * TRNG_BLOCK_WORDS + 1;
+    reset_wipes();
+    fetch_calls = 0;
+    memset(out, 0xA5, sizeof(out));
+    CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(fetch_calls == 0 && all_zero(out + 1, 512) && out[0] == 0xA5 && out[513] == 0xA5);
+    CHECK(dirty_wipes == 0);
+    // none of this is the generator's business
+    trng_mbedtls_seed_status(&after);
+    CHECK(after.words == 0 && after.second_bytes == 0 && after.holds_second == 0);
+    CHECK(after.health_refusals == before.health_refusals && trng_mbedtls_failures() == refused);
+    reset_rng(RNG_GOOD);
+    size_t bits;
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0 && given_count == TRNG_START_CALL_WORDS);
+    trng_mbedtls_generator_dropped();
+}
+
 static void test_trng_alone(void)
 {
     static const size_t sizes[] = { 1, 31, 32, 33, 64, 128, 130, 512 };
@@ -799,6 +860,7 @@ int main(void)
     test_health();
     test_status();
     test_wipes();
+    test_conditioned_output();
     test_second_source(); // from here on a source is registered
     test_make_up();
     printf("%d checks, %d failures\n", checks, failures);

@@ -17,14 +17,17 @@
  * AES-256 CTR_DRBG with its derivation function (SP 800-90A). A reseed of CTR_DRBG
  * XORs the new seed material over the output of the old key and counter, so it adds
  * to the state and does not replace it.
+ *
+ * UCI GET_RANDOM takes its bytes from the same blocks (trng_mbedtls_conditioned),
+ * without the library.
  */
 #include <string.h>
 #include "trng.h"
 #include "trng_hash.h"
 #include "trng_mbedtls.h"
 
-#define CHUNK 32       // bytes of one read of the TRNG
-#define BLOCK_OUTPUT 64 // bytes of one SHA-512
+#define CHUNK 32 // bytes of one read of the TRNG
+_Static_assert(TRNG_BLOCK_WORDS > 0, "a block of conditioned output needs words");
 
 #ifdef TRNG_MBEDTLS_WIPE_HOOK
 void trng_mbedtls_test_wiped(const void *buffer, size_t length);
@@ -322,13 +325,72 @@ static int hash_words(trng_hash_t *hash, size_t count)
     return good;
 }
 
+// What is hashed in behind the words of the first block
+typedef void (*behind_t)(trng_hash_t *hash, void *context);
+
+// Every block of 64 bytes of 'output' is the SHA-512 of 'per_block' words. The last block is made first: what goes
+// behind the words of the first one is asked for only when the TRNG has delivered for the others. 0 when the TRNG or
+// the hash fails; 'output' then holds blocks that must not be used.
+static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_block, behind_t behind, void *context)
+{
+    trng_hash_t hash;
+    uint8_t digest[TRNG_BLOCK_OUTPUT];
+    int good = 1;
+    size_t blocks = (output_size + TRNG_BLOCK_OUTPUT - 1) / TRNG_BLOCK_OUTPUT;
+
+    for (size_t block = blocks; good && block-- > 0;) {
+        size_t at = block * TRNG_BLOCK_OUTPUT;
+        size_t n = (output_size - at < TRNG_BLOCK_OUTPUT) ? output_size - at : TRNG_BLOCK_OUTPUT;
+        trng_hash_start(&hash);
+        good = hash_words(&hash, per_block);
+        if (good && block == 0) {
+            behind(&hash, context);
+        }
+        good &= trng_hash_finish(&hash, digest) == 0; // also clears the hash
+        if (good) {
+            memcpy(output + at, digest, n);
+        }
+    }
+    wipe(digest, sizeof(digest));
+    return good;
+}
+
+static void behind_seed(trng_hash_t *hash, void *context)
+{
+    add_second_source(hash, *(const size_t *)context);
+}
+
+typedef struct {
+    int (*fetch)(uint8_t *buf, uint16_t len);
+    uint8_t *bytes;
+    uint16_t size;
+} fetched_t;
+
+static void behind_fetched(trng_hash_t *hash, void *context)
+{
+    const fetched_t *f = (const fetched_t *)context;
+
+    if (f->fetch(f->bytes, f->size) == 0) {
+        trng_hash_update(hash, f->bytes, f->size);
+    }
+    wipe(f->bytes, f->size);
+}
+
+int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
+                             uint8_t *fetched)
+{
+    fetched_t f = { fetch, fetched, size };
+
+    if (!conditioned_blocks(output, size, TRNG_BLOCK_WORDS, behind_fetched, &f)) {
+        memset(output, 0, size);
+        return TRNG_ENTROPY_INSUFFICIENT;
+    }
+    return 0;
+}
+
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
                                  unsigned char *output, size_t output_size)
 {
-    trng_hash_t hash;
-    uint8_t digest[BLOCK_OUTPUT];
-    int good = 1;
-
     *estimate_bits = 0;
     if (flags != 0) {
         return TRNG_ENTROPY_NOT_SUPPORTED;
@@ -338,7 +400,7 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
     // The first seed of a generator gets the large batch
     int starting = start_words < TRNG_START_WORDS;
     size_t words = starting ? TRNG_START_CALL_WORDS : TRNG_RESEED_WORDS;
-    size_t blocks = (output_size + BLOCK_OUTPUT - 1) / BLOCK_OUTPUT;
+    size_t blocks = (output_size + TRNG_BLOCK_OUTPUT - 1) / TRNG_BLOCK_OUTPUT;
     size_t per_block = 0;
     while (per_block * blocks < words) { // no divide instruction on the rvlite CPU
         per_block++;
@@ -347,22 +409,7 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
         seed_words = 0;
         seed_second = 0;
     }
-    // Last block first: the second source is asked only when the TRNG has delivered for the others
-    for (size_t block = blocks; good && block-- > 0;) {
-        size_t at = block * BLOCK_OUTPUT;
-        size_t n = (output_size - at < BLOCK_OUTPUT) ? output_size - at : BLOCK_OUTPUT;
-        trng_hash_start(&hash);
-        good = hash_words(&hash, per_block);
-        if (good && block == 0) {
-            add_second_source(&hash, output_size);
-        }
-        good &= trng_hash_finish(&hash, digest) == 0; // also clears the hash
-        if (good) {
-            memcpy(output + at, digest, n);
-        }
-    }
-    wipe(digest, sizeof(digest));
-    if (!good) {
+    if (!conditioned_blocks(output, output_size, per_block, behind_seed, &output_size)) {
         // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
         // The callback FAILS. The second source cannot stand in for the TRNG: its
         // entropy is not counted.

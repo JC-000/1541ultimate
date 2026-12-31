@@ -1,7 +1,7 @@
 #!/bin/sh
 # no_xor.sh: TRNG words are conditioned by hashing (system/trng_mbedtls.c), never combined by XOR. Fails when an
 # exclusive or appears in the code that reads, tests or seeds from them, or a name of the XOR scheme that was dropped
-# comes back anywhere. Comments are left out.
+# comes back anywhere. UCI GET_RANDOM (io/network/network_target.cc) is held to the same. Comments are left out.
 set -e
 SOFTWARE=$(cd "$(dirname "$0")/../.." && pwd)
 SYSTEM=$SOFTWARE/system
@@ -10,7 +10,7 @@ found=$(mktemp)
 trap 'rm -f "$found"' EXIT
 for file in "$SYSTEM"/trng.c "$SYSTEM"/trng.h "$SYSTEM"/trng_mbedtls.c "$SYSTEM"/trng_mbedtls.h \
         "$SYSTEM"/trng_hash_mbedtls.c "$SYSTEM"/wolf_seed.c "$SYSTEM"/wolf_seed.h "$SYSTEM"/tls_drbg_check.c \
-        "$SYSTEM"/tls_startup*.c "$SYSTEM"/tls_port/tls_port*.c; do
+        "$SYSTEM"/tls_startup*.c "$SYSTEM"/tls_port/tls_port*.c "$SOFTWARE"/io/network/network_target.cc; do
     [ -f "$file" ] || { echo "no_xor: $file is gone, correct the list"; exit 1; }
     awk '{
         line = $0; out = ""
@@ -32,6 +32,6 @@ done
 if grep -rnE 'TRNG_WORDS_PER_OUTPUT_WORD|mix_second_source' "$SYSTEM" "$SOFTWARE/io" "$SOFTWARE/network"; then
     status=1
 fi
-[ $status = 0 ] && echo "no_xor: no exclusive or in the seeding path" ||
+[ $status = 0 ] && echo "no_xor: no exclusive or in the seeding path or in GET_RANDOM" ||
     echo "no_xor: TRNG words must not be combined by XOR"
 exit $status

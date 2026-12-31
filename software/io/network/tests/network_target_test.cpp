@@ -991,7 +991,6 @@ static void test_get_random_trng(void)
     }
     trng_mode = TRNG_ABSENT;
 }
-#endif
 
 // The words go wrong in a way only the health tests see. That stays until the next start: a case of its own.
 static void test_get_random_trng_health(void)
@@ -1004,7 +1003,8 @@ static void test_get_random_trng_health(void)
     const uint8_t *data = reply->message;
 
     trng_constant = true;
-    check_refused("that gives one word over and over");
+    CHECK(run(most, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && reply->length == 0,
+          "trng health: one word over and over is 87");
     int left = 0;
     for (int j = 0; j < NET_MAX_RANDOM; j++) left += (data[j] != 0);
     CHECK(left == 0, "trng health: the buffer is clear, %d bytes left", left);
@@ -1012,6 +1012,8 @@ static void test_get_random_trng_health(void)
     trng_constant = false;
     check_refused("that is good again after a failed health test");
 }
+#endif
+
 static void test_get_random(void)
 {
     Message *reply, *status;

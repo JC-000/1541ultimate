@@ -14,6 +14,8 @@ FINAL    =  $(RESULT)/$(PRJ).app $(RESULT)/$(PRJ).elf $(OUTPUT)/$(PRJ).sim
 
 SRCS_C   =	itu.c \
 			trng.c \
+			trng_mbedtls.c \
+			trng_hash_builtin.c \
 			heap_track.c \
 			dump_hex.c \
 			assert.c \

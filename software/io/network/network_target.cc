@@ -23,6 +23,7 @@
 // Set by the Makefiles of the products whose FPGA is built with the TRNG
 #if NET_RANDOM_TRNG
 #include "trng.h"
+#include "trng_mbedtls.h"
 #endif
 
 // TLS in software computes its handshakes on the worker, and asks for more (tls_soft.mk)
@@ -876,8 +877,9 @@ static int module_random(uint8_t *buf, uint16_t len)
 }
 
 #if NET_RANDOM_TRNG
-// The FPGA's TRNG, with the module's bytes XORed over it when the module gives some. XOR with
-// data that does not depend on the TRNG's cannot make the result easier to guess.
+// The FPGA's TRNG, conditioned as the TLS seed is (trng_mbedtls.c): SHA-512 over a counted number of its words for
+// each block, with the module's bytes hashed in when the module gives some. The words themselves never leave: how much
+// entropy one has is not known, and they are what the TLS seeds are made from.
 static int draw_random(uint8_t *buf, uint16_t len)
 {
     static uint8_t mix[NET_MAX_RANDOM]; // GET_RANDOM only runs on the worker
@@ -886,13 +888,7 @@ static int draw_random(uint8_t *buf, uint16_t len)
     if (!trng_present()) {
         return module_random(buf, len);
     }
-    if (trng_read(buf, len) == TRNG_OK) {
-        if (module_random(mix, len) == 0) {
-            for (int i = 0; i < len; i++) {
-                buf[i] ^= mix[i];
-            }
-            memset(mix, 0, sizeof(mix));
-        }
+    if (trng_mbedtls_conditioned(buf, len, module_random, mix) == 0) {
         return 0;
     }
     // DECISION POINT: the TRNG is there and has failed. The request is refused, although the module
