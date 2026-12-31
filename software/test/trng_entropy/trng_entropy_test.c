@@ -616,6 +616,16 @@ static void test_conditioned_output(void)
     CHECK(trng_mbedtls_conditioned(out + 1, 128, fetch_for_output, fetched) == 0);
     sliced(want, 128, 1);
     CHECK(memcmp(out + 1, want, 128) == 0);
+    // the block number counts on past one and two bytes of it
+    for (int i = 0; i < 8200; i++, next_block += 8) {
+        reset_rng(RNG_GOOD);
+        CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == 0);
+    }
+    CHECK(next_block > 65536);
+    reset_rng(RNG_GOOD);
+    CHECK(trng_mbedtls_conditioned(out + 1, 128, fetch_for_output, fetched) == 0);
+    sliced(want, 128, 1);
+    CHECK(memcmp(out + 1, want, 128) == 0);
     // none of this is the generator's business
     trng_mbedtls_seed_status(&after);
     CHECK(after.words == 0 && after.second_bytes == 0 && after.holds_second == 0);
