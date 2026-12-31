@@ -81,7 +81,8 @@ int u1541_rsa_public_exp(mbedtls_mpi *X, const mbedtls_mpi *A, const mbedtls_mpi
         mbedtls_mpi_core_montmul(x, x, one, n, m, n, mm, T);
     }
 
-    // X may be A or N: written only now
+    // X may be A: it is written only now. (N or E would do here too, but not where the call is handed on: the library's
+    // function writes over X before it is done with N)
     int ret = mbedtls_mpi_grow(X, n);
     if (ret == 0) {
         memset(X->p, 0, X->n * sizeof(mbedtls_mpi_uint));

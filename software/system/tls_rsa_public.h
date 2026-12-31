@@ -22,7 +22,8 @@ extern "C" {
 #endif
 
 /* X = A^E mod N, as mbedtls_mpi_exp_mod_unsafe(). For anything but an odd N > 1 of at most MBEDTLS_MPI_MAX_BITS bits,
- * 0 <= A < N and 0 < E of at most 64 bits, that function is called and answers (it refuses a longer N). prec_RR is read and written by that function only. X may be A. */
+ * 0 <= A < N and 0 < E of at most 64 bits, that function is called and answers (it refuses a longer N). prec_RR is read and written by that function only. X may be A,
+ * not N or E. */
 int u1541_rsa_public_exp(mbedtls_mpi *X, const mbedtls_mpi *A, const mbedtls_mpi *E, const mbedtls_mpi *N,
                          mbedtls_mpi *prec_RR);
 
