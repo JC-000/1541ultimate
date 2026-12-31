@@ -421,8 +421,8 @@ static int make_pool(void)
     return good;
 }
 
-// In front of the words of every block that leaves the firmware. The label keeps such a block apart from a seed's and
-// the number apart from every other one, whatever the words do.
+// In front of the words of every block that leaves the firmware. The label keeps such a block apart from a seed's (unless
+// the TRNG's words spelled it), and the number apart from the other blocks of any 2^32 in a row, whatever the words do.
 static void label_block(trng_hash_t *hash)
 {
     static const uint8_t label[16] = "1541U GETRANDOM"; // with its zero
