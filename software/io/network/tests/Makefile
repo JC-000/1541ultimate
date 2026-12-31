@@ -27,9 +27,12 @@ NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/n
 	-DU64=1 -I../../wifi -I../../../wifi/raw_u64/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
 	-I../../../lwip/src/include -I../../../system $(NETWORK_TARGET_SAN)
 # The cases with a TRNG: whether there is one is decided once, so each needs its own process.
-NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet
+NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet random-trng-health
 # What the products with a TRNG add; the "random" case is also built without it, as for the others.
-NETWORK_TARGET_TRNG := -DNET_RANDOM_TRNG=1 ../../../system/trng.c
+# The C files are compiled as C, then linked.
+NETWORK_TARGET_TRNG_C := trng.c trng_mbedtls.c trng_hash_builtin.c
+NETWORK_TARGET_TRNG_OBJS := $(NETWORK_TARGET_TRNG_C:%.c=$(OUTPUT_DIR)/nt-%.o)
+NETWORK_TARGET_TRNG := -DNET_RANDOM_TRNG=1 $(NETWORK_TARGET_TRNG_OBJS)
 NETWORK_TARGET_NOTRNG_TEST := $(OUTPUT_DIR)/networkTargetTestNoTrng
 NETWORK_TARGET_BUILD = $(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) ../network_target_tls.cc ../../wifi/wifi_random.cc -lpthread \
 	-Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
@@ -540,6 +543,9 @@ ftp-list:
 # Target 3 on its worker task, against loopback peers.
 network-target:
 	mkdir -p $(OUTPUT_DIR)
+	for f in $(NETWORK_TARGET_TRNG_C); do \
+		$(CC) -std=c99 -g -Wall -DRUNS_ON_PC -I../../../system $(NETWORK_TARGET_SAN) -c ../../../system/$$f -o $(OUTPUT_DIR)/nt-$${f%.c}.o || exit 1; \
+	done
 	$(NETWORK_TARGET_BUILD) $(NETWORK_TARGET_TRNG) -o $(NETWORK_TARGET_TEST)
 	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)
 	$(if $(NETWORK_TARGET_CASE),,for c in $(NETWORK_TARGET_TRNG_CASES); do env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $$c || exit 1; done)

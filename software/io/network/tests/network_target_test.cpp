@@ -9,6 +9,7 @@
 #include "wifi_random.h"
 #if NET_RANDOM_TRNG
 #include "trng.h"
+#include "trng_hash.h"
 #endif
 
 #include <errno.h>
@@ -783,7 +784,10 @@ static int trng_words_left = -1; // words given before the TRNG fails; -1: no li
 static bool trng_fails_quiet;    // after those words: reads of zero instead of DEAD
 static int trng_start_zeros;     // reads of zero first, as during the start-up test
 static int trng_reads;
-static uint16_t trng_next;
+static uint32_t trng_state = 0x2468ACE1; // of the generator of the stub's words
+static uint16_t trng_mask = 0xFFFF;      // the bits of a word that are ever set
+static bool trng_constant;               // one word over and over
+static std::vector<uint16_t> served;     // every word given out
 
 extern "C" uint32_t trng_read_seed(void)
 {
@@ -801,18 +805,42 @@ extern "C" uint32_t trng_read_seed(void)
     if (trng_words_left > 0) {
         trng_words_left--;
     }
-    trng_next += 0x0307;
-    return ((uint32_t)TRNG_ES16 << 30) | trng_next;
+    uint16_t word = 0x1234;
+    if (!trng_constant) {
+        trng_state ^= trng_state << 13;
+        trng_state ^= trng_state >> 17;
+        trng_state ^= trng_state << 5;
+        word = (uint16_t)(trng_state >> 8) & trng_mask;
+    }
+    served.push_back(word);
+    return ((uint32_t)TRNG_ES16 << 30) | word;
 }
 
-// The bytes a request of len gets from a stub TRNG that starts at zero, each XORed with mix
-static bool is_trng_bytes(const uint8_t *data, int len, uint8_t mix)
+// What the TLS seed callback hashes for one block of 64 bytes: a reseed's words over the two blocks of the
+// 128 bytes the library asks for.
+#define BLOCK_WORDS 128
+
+// The reply a request of len has to give when the TRNG served 'words' for it: the SHA-512 of BLOCK_WORDS words for each
+// 64 bytes, the last block from the first words, and the module's bytes (all 0x5A, 'mixed' of them) hashed in behind
+// the words of block 0.
+static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint16_t> &words, size_t mixed)
 {
-    uint16_t word = 0;
-    for (int i = 0; i < len; i++) {
-        if (!(i & 1)) word += 0x0307;
-        uint8_t expected = (uint8_t)((i & 1) ? (word >> 8) : word) ^ mix;
-        if (data[i] != expected) return false;
+    const size_t blocks = (len + 63) / 64;
+    if (words.size() != blocks * BLOCK_WORDS) return false;
+    const std::vector<uint8_t> module(mixed, 0x5A);
+    size_t at = 0;
+    for (size_t block = blocks; block-- > 0;) {
+        trng_hash_t hash;
+        uint8_t digest[64];
+        trng_hash_start(&hash);
+        for (int i = 0; i < BLOCK_WORDS; i++, at++) {
+            const uint8_t two[2] = { (uint8_t)words[at], (uint8_t)(words[at] >> 8) };
+            trng_hash_update(&hash, two, 2);
+        }
+        if (block == 0 && mixed) trng_hash_update(&hash, &module[0], mixed);
+        if (trng_hash_finish(&hash, digest) != 0) return false;
+        const size_t n = (len - block * 64 < 64) ? len - block * 64 : 64;
+        if (memcmp(data + block * 64, digest, n) != 0) return false;
     }
     return true;
 }
@@ -874,14 +902,14 @@ static void test_get_random_trng_quiet(void)
 static void test_get_random_trng(void)
 {
     Message *reply, *status;
-    const int lengths[] = { 1, 2, 17, 255, 256, NET_MAX_RANDOM };
-    const struct { int result; uint8_t mix; const char *name; } module[] = {
-        { 0,                     0x5A, "module answers" },
-        { WIFI_RANDOM_NO_MODULE, 0,    "no module" },
-        { WIFI_RANDOM_BUSY,      0,    "module silent or busy" },
-        { WIFI_RANDOM_REFUSED,   0,    "module refuses" },
-        { WIFI_RANDOM_INVALID,   0,    "module answers nonsense" },
-        { WIFI_RANDOM_FOREIGN,   0,    "module answers another request" },
+    const int lengths[] = { 1, 2, 17, 63, 64, 65, 128, 255, 256, 511, NET_MAX_RANDOM };
+    const struct { int result; bool mixed; const char *name; } module[] = {
+        { 0,                     true, "module answers" },
+        { WIFI_RANDOM_NO_MODULE, false, "no module" },
+        { WIFI_RANDOM_BUSY,      false, "module silent or busy" },
+        { WIFI_RANDOM_REFUSED,   false, "module refuses" },
+        { WIFI_RANDOM_INVALID,   false, "module answers nonsense" },
+        { WIFI_RANDOM_FOREIGN,   false, "module answers another request" },
     };
 
     // The first request, with the TRNG still in its start-up test
@@ -898,13 +926,15 @@ static void test_get_random_trng(void)
             const uint8_t cmd[] = { 3, 0x20, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8) };
             trng_mode = TRNG_GOOD;
             trng_words_left = -1;
-            trng_next = 0;
+            served.clear();
             module_result = module[m].result;
             asked = 0;
             CHECK(run(cmd, 4, &reply, &status) && status_is(status, "00,OK") && status_fits(status),
                   "trng, %s, %d bytes: 00,OK", module[m].name, len);
-            CHECK(reply->length == len && reply->last_part && is_trng_bytes(reply->message, len, module[m].mix),
-                  "trng, %s, %d bytes: the TRNG's bytes%s", module[m].name, len, module[m].mix ? " XOR the module's" : " alone");
+            CHECK(reply->length == len && reply->last_part &&
+                      is_conditioned(reply->message, len, served, module[m].mixed ? len : 0),
+                  "trng, %s, %d bytes: the SHA-512 of the words%s, %zu words read", module[m].name, len,
+                  module[m].mixed ? " and the module's bytes" : " alone", served.size());
             CHECK(asked == 1, "trng, %s: module asked once, was %d", module[m].name, asked);
             if (module_result == 0) {
                 int left = 0;
@@ -921,25 +951,67 @@ static void test_get_random_trng(void)
     run(over, 4, &reply, &status);
     CHECK(status_is(status, "82,PARAMETER(S) OUT OF RANGE") && asked == 0, "trng: 513 bytes is still 82");
 
-    // A broken TRNG refuses, although the module would answer
+    // Words that are far from uniform (the high byte never set) do not show in the reply
+    trng_words_left = -1;
+    trng_mask = 0x00FF;
+    module_result = WIFI_RANDOM_NO_MODULE;
+    const uint8_t most[] = { 3, 0x20, (uint8_t)(NET_MAX_RANDOM & 0xFF), (uint8_t)(NET_MAX_RANDOM >> 8) };
+    CHECK(run(most, 4, &reply, &status) && status_is(status, "00,OK") && reply->length == NET_MAX_RANDOM,
+          "trng, biased words: 00,OK");
+    int zeros = 0;
+    for (int i = 0; i < reply->length; i++) zeros += (reply->message[i] == 0);
+    CHECK(zeros < 16, "trng, biased words: the reply does not carry them, %d zero bytes", zeros);
+    trng_mask = 0xFFFF;
+    const uint8_t *data = reply->message; // the reply's buffer
+
+    // A broken TRNG refuses, although the module would answer. Nothing of a reply stays in the buffer: the request is
+    // for 512 bytes and the TRNG dies after some blocks
     const struct { int mode; int words; const char *name; } broken[] = {
         { TRNG_DEAD_NOW, -1, "dead" },
-        { TRNG_GOOD,      3, "dies during the request" },
+        { TRNG_GOOD,      3, "dies during the first block" },
+        { TRNG_GOOD,    500, "dies after three blocks" },
+        { TRNG_GOOD,   1000, "dies in the last block, the one the module's bytes go to" },
         { TRNG_ABSENT,   -1, "stops answering after it has worked" },
     };
+    module_result = 0;
     for (unsigned i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
+        trng_mode = TRNG_GOOD;
+        trng_words_left = -1;
+        CHECK(run(most, 4, &reply, &status) && status_is(status, "00,OK"), "trng %s: works before", broken[i].name);
         trng_mode = broken[i].mode;
         trng_words_left = broken[i].words;
         asked = 0;
-        CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
+        CHECK(run(most, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
               "trng %s: 87", broken[i].name);
         CHECK(reply->length == 0, "trng %s: no bytes", broken[i].name);
         CHECK(asked == 0, "trng %s: module not asked", broken[i].name);
+        int left = 0;
+        for (int j = 0; j < NET_MAX_RANDOM; j++) left += (data[j] != 0);
+        CHECK(left == 0, "trng %s: the buffer is clear, %d bytes left", broken[i].name, left);
     }
     trng_mode = TRNG_ABSENT;
 }
 #endif
 
+// The words go wrong in a way only the health tests see. That stays until the next start: a case of its own.
+static void test_get_random_trng_health(void)
+{
+    Message *reply, *status;
+    const uint8_t most[] = { 3, 0x20, (uint8_t)(NET_MAX_RANDOM & 0xFF), (uint8_t)(NET_MAX_RANDOM >> 8) };
+    trng_mode = TRNG_GOOD;
+    module_result = 0;
+    CHECK(run(most, 4, &reply, &status) && status_is(status, "00,OK"), "trng health: works before");
+    const uint8_t *data = reply->message;
+
+    trng_constant = true;
+    check_refused("that gives one word over and over");
+    int left = 0;
+    for (int j = 0; j < NET_MAX_RANDOM; j++) left += (data[j] != 0);
+    CHECK(left == 0, "trng health: the buffer is clear, %d bytes left", left);
+
+    trng_constant = false;
+    check_refused("that is good again after a failed health test");
+}
 static void test_get_random(void)
 {
     Message *reply, *status;
@@ -1453,6 +1525,7 @@ int main(int argc, char **argv)
     if (only && !strcmp(only, "random-trng")) test_get_random_trng();
     if (only && !strcmp(only, "random-trng-dead")) test_get_random_trng_dead();
     if (only && !strcmp(only, "random-trng-quiet")) test_get_random_trng_quiet();
+    if (only && !strcmp(only, "random-trng-health")) test_get_random_trng_health();
 #endif
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
