@@ -48,11 +48,15 @@ if [ "${LIB_REUSE:-0}" != 1 ] || [ ! -f "$OUT/libmbed.a" ]; then
             -Dmbedtls_x509_crt_parse_der_nocopy=u1541_x509_crt_parse_der_nocopy \
             -c "$MBED/library/$file.c" -o "$OUT/obj/$file.o"
     done
+    # the RSA public key operation (tls_rsa_public.h), in the library's archive for every test that links it
+    $CC -std=gnu11 $FLAGS $SAN $INCLUDES -Dmbedtls_mpi_exp_mod_unsafe=u1541_rsa_public_exp \
+        -c "$T/drivers/builtin/src/rsa.c" -o "$OUT/obj/rsa.o"
+    $CC -std=gnu11 $FLAGS $SAN $INCLUDES -c "$SYSTEM/tls_rsa_public.c" -o "$OUT/obj/tls_rsa_public.o"
     for source in "$T"/core/*.c "$T"/drivers/builtin/src/*.c "$T"/extras/*.c "$T"/platform/*.c \
             "$T"/utilities/*.c "$T"/dispatch/*.c "$MBED"/library/*.c; do
         [ -f "$source" ] || continue
         case $(basename "$source") in x509write*) continue ;; esac   # need PK writing, which is off
-        case $(basename "$source") in psa_crypto_random.c|pk.c|pk_wrap.c|ssl_tls.c|ssl_tls13_generic.c) continue ;; esac
+        case $(basename "$source") in rsa.c|psa_crypto_random.c|pk.c|pk_wrap.c|ssl_tls.c|ssl_tls13_generic.c) continue ;; esac
         printf '%s\0%s\0' "$source" "$OUT/obj/$(basename "$source" .c).o"
     done | xargs -0 -n 2 -P "$JOBS" sh -c '$0 -c "$1" -o "$2"' "$CC -std=gnu11 $FLAGS $SAN $(echo $INCLUDES)"
     ar rcs "$OUT/libmbed.a" "$OUT"/obj/*.o 2>/dev/null
@@ -68,6 +72,12 @@ for symbol in pk:u1541_psa_verify_hash pk_wrap:u1541_psa_verify_hash ssl_tls:u15
     nm "$OUT/obj/${symbol%:*}.o" | grep -q "U _*${symbol#*:}" || {
         echo "the library goes round tls_verify_guard.c or tls_x509_rules.c (${symbol%:*}.o)"; exit 1; }
 done
+
+if ! nm "$OUT/obj/rsa.o" | grep -q 'U _*u1541_rsa_public_exp' ||
+        nm "$OUT/obj/rsa.o" | grep -q 'U _*mbedtls_mpi_exp_mod_unsafe'; then
+    echo "the RSA public key operation does not go through tls_rsa_public.c (rsa.o)"
+    exit 1
+fi
 
 # No call of the library's parser is left, and every call site is there: in ssl_tls.o the server's list, the copy of a
 # session and the load of one
@@ -139,3 +149,10 @@ $CXX $SAN "$OUT/product/root_table_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/en
     "$OUT/env/table_server.o" \
     "$OUT"/path/*.o "$OUT/libmbed.a" -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/root_table_test"
 $GUARD "$OUT/root_table_test"
+
+# The RSA public key operation against the library's (tls_rsa_public.h)
+$P $W -c "$HERE/rsa_public_test.c" -o "$OUT/product/rsa_public_test.o"
+$CXX $SAN "$OUT/product/rsa_public_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/env_clock.o" \
+    "$OUT/env/field_engine_model.o" "$OUT/env/table_server.o" "$OUT"/path/*.o "$OUT/libmbed.a" \
+    -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/rsa_public_test"
+$GUARD "$OUT/rsa_public_test"
