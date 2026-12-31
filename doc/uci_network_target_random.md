@@ -39,7 +39,7 @@ At 5 bits per word, a day of non-stop requests has less than 1 chance in 1,000,0
 
 With a TRNG the firmware waits for it word by word, in addition to the module's answer, as the two are asked one after the other. A request takes 128 words of 4,096 clock cycles for every 64 bytes or part of them, and the first request after the firmware starts another 3,200 words for the pool. The health tests and the hashing add to that, as the TRNG holds only one word while the CPU computes.
 
-Measured on one C64 Ultimate (100 MHz CPU clock, FPGA core 1.51), from the C64 pushing the command to the reply data showing, with two builds that have TLS in software. The module was present; whether its bytes were in the replies cannot be seen from outside. The Mbed TLS build hashes with Mbed TLS's SHA-512, the wolfSSL build with the firmware's own, which the build without TLS in software uses too (that build was not measured). Median (minimum to maximum) in ms:
+Measured on one C64 Ultimate (100 MHz CPU clock, the FPGA core with the TRNG, which reports version 1.51), from the C64 pushing the command to the reply data showing, with two builds that have TLS in software. The module was present; whether its bytes were in the replies cannot be seen from outside. The Mbed TLS build hashes with Mbed TLS's SHA-512, the wolfSSL build with the firmware's own, which the build without TLS in software uses too (that build was not measured). Median (minimum to maximum) in ms:
 
 | Request | Mbed TLS build | wolfSSL build |
 |---|---|---|
