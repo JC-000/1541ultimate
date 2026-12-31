@@ -151,11 +151,12 @@ void trng_mbedtls_hold_second_source(int hold);
 // 'size' bytes of conditioned output for a caller of its own (UCI GET_RANDOM): every block of 64 bytes is the SHA-512
 // of a label, a block number that is never used twice, the pool and TRNG_BLOCK_WORDS words. The words are tested as
 // the callback's are. The pool is the SHA-512 of another label and TRNG_START_WORDS words, made by the first call and
-// kept until the firmware restarts (a call that cannot make it fails; the next one tries again). When fetch(fetched, size) returns 0, each block also hashes,
-// behind its words, the fetched bytes of its own place in the output, so that every byte of it depends on both; the
-// callback needs that for the first block only, as all of a seed goes into one generator. fetch is called once, when
-// the TRNG has delivered for one block; 'fetched' holds 'size' bytes and is cleared. 0, or TRNG_ENTROPY_INSUFFICIENT
-// with 'output' cleared.
+// kept until the firmware restarts (a call that cannot make it fails; the next one tries again, unless a health test
+// failed: that stays latched until the firmware restarts). When fetch(fetched, size) returns 0, each block also
+// hashes, behind its words, the fetched bytes of its own place in the output, so that every byte of it depends on
+// both; the callback needs that for the first block only, as all of a seed goes into one generator. fetch is called
+// once, when the TRNG has delivered for one block; 'fetched' holds 'size' bytes and is cleared. 0, or
+// TRNG_ENTROPY_INSUFFICIENT with 'output' cleared.
 // The blocks of the callback have no label or number, so none of these is one of those. Nothing of the generator's
 // state changes. The health tests do see the words, and a failure of theirs stays for the
 // callback too. They are not locked: the caller is the task that makes the seeds.

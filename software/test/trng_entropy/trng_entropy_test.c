@@ -772,6 +772,10 @@ static void pool_fails(int report)
     pattern_at = 0;
     memset(out, 0xA5, sizeof(out));
     CHECK(draw(out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT && all_zero(out, sizeof(out)));
+    // the health test's failure stays: a good TRNG after it is still refused
+    reset_rng(RNG_GOOD);
+    memset(out, 0xA5, sizeof(out));
+    CHECK(draw(out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT && all_zero(out, sizeof(out)));
     // a health test's failure stays until the next start, which this stands for
     trng_mbedtls_health_reset();
     reset_rng(RNG_GOOD);

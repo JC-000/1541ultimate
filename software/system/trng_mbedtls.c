@@ -402,7 +402,8 @@ static void behind_fetched(trng_hash_t *hash, size_t at, size_t n, void *context
 
 // The pool: what a block of GET_RANDOM has of the TRNG beyond its own words. It is made of as many words as the first
 // seed of a generator, whose sizing holds for it too (trng_mbedtls.h). Kept until the firmware restarts.
-// 0 when the TRNG or the hash fails: there is none then, and the next request tries again.
+// 0 when the TRNG or the hash fails: there is none then, and the next request tries again, unless a health test
+// failed: that stays latched until the firmware restarts.
 static int make_pool(void)
 {
     static const char label[] = "1541U GETRANDOM POOL"; // with its zero

@@ -26,6 +26,20 @@ A reply carries bytes only with `00,OK`. A program must not use anything as rand
 
 Whether there is a TRNG is decided at the first request and kept until the firmware restarts. The firmware touches no memory address for it: it reads the CPU's `seed` CSR, which reads as zero in an rvlite CPU built without the TRNG. Any other value, from a failed TRNG too, means there is one. That the released Ultimate 64 Elite II and C64 Ultimate images use this CPU is inferred; their top level is not in this repository.
 
+## False alarms
+
+A healthy source can fail the health tests. The figures below are calculated bounds for independent words, not
+measurements. At 4 bits of min-entropy per 16-bit word (the assumption the health tests are built on, not measured):
+
+- A program that requests GET_RANDOM non-stop for a whole day has a chance of about 0.0011 (about 1 in 900) of a false
+  alarm; about 0.0021 if words were taken at the TRNG's full rate.
+- The first seed of TLS in software alone: about 3 in 1,000,000,000.
+
+At 5 bits per word: about 1 in 1,000,000 per day of non-stop requests.
+
+A health failure is latched: GET_RANDOM answers `87` and TLS in software is refused until the firmware restarts. It
+fails closed.
+
 ## Time taken
 
 With a TRNG the firmware waits for it word by word, in addition to the module's answer, as the two are asked one after the other. A request takes 128 words of 4,096 clock cycles for every 64 bytes or part of them: from 5.2 ms (1 to 64 bytes) to 42 ms (512 bytes) at 100 MHz (Ultimate 64 Elite II, C64 Ultimate), and twice that at 50 MHz (Ultimate II+L), calculated from the figures in `trng_test.md`, not measured. The health tests and the hashing add to it, as the TRNG holds only one word while the CPU computes: about 2.6 million instructions for 512 bytes with the module's bytes, counted with the firmware's hash on an rv32 emulator, which makes roughly 65 to 90 ms at 100 MHz (estimate, not measured). The first request also makes the pool: 3,200 words (131 ms) and about 5.8 million instructions, roughly 180 to 220 ms more at 100 MHz and twice that at 50 MHz (estimate). The worst case is the module's 220 ms plus that. The TRNG is polled, so tasks of the lowest priority, the user interface among them, do not run during that time. Without a TRNG the first request spends 65,536 reads of the CSR looking for one (about 7 ms at 100 MHz by estimate, not measured).
