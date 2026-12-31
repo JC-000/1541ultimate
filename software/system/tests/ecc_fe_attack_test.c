@@ -228,7 +228,7 @@ static void test_fitted_faults(void)
             tally_t tally = { 0, 0 };
             char what[64];
             fitted(VERIFY, &forges[k], w, &tally);
-            snprintf(what, sizeof(what), "forged signature %s %d", forges[k].kind, forges[k].bit);
+            snprintf(what, sizeof(what), "forged signature %.7s %d", forges[k].kind, forges[k].bit);
             report(what, w, &tally);
         }
         prepare(1);
@@ -538,7 +538,7 @@ static void campaign(void)
                 tally_t tally[6] = { { 0, 0 } };
                 char what[64];
                 every_fault(VERIFY, &forges[k], w, tally);
-                snprintf(what, sizeof(what), "forged signature %s %d%s", forges[k].kind, forges[k].bit,
+                snprintf(what, sizeof(what), "forged signature %.7s %d%s", forges[k].kind, forges[k].bit,
                          wiped ? ", wiped engine" : "");
                 print_campaign(what, w, tally);
             }
