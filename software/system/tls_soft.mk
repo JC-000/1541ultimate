@@ -95,7 +95,7 @@ TLS_ENGINE_FLAGS = -DTLS_ENGINE_PORT -I$(PATH_SW)/system/tls_port -I$(PATH_SW)/s
 define tls_object
 $(2)/$(notdir $(1:.c=.o)): $(1) | $(2)
 	@echo Compiling $$(<F)
-	@$$(CC) $(3) $$(TLS_FLAGS_$(notdir $(2))_$$(basename $$(@F))) $$(COPTIONS) -std=$(4) $$(PATH_INC) -MMD -MP -c -o $$@ $$<
+	@$$(CC) $(3) $$(TLS_FLAGS_$(notdir $(2))_$$(basename $$(@F))) $$(COPTIONS) $$(TLS_SPEED_$(notdir $(2))_$$(basename $$(@F))) -std=$(4) $$(PATH_INC) -MMD -MP -c -o $$@ $$<
 endef
 
 # $(1) the archive, $(2) its objects. It is written anew from them (ar's CREATE), so that no member of an earlier build
@@ -148,10 +148,12 @@ TLS_OUT = $(OUTPUT)/tls
 TLS_LIB_SRCS = $(filter-out $(TLS_MBEDTLS_DIR)/library/x509write%, $(wildcard \
     $(addprefix $(TLS_TFPSA_DIR)/,core/*.c drivers/builtin/src/*.c extras/*.c platform/*.c utilities/*.c dispatch/*.c) \
     $(TLS_MBEDTLS_DIR)/library/*.c))
+# our files that include the library's private headers
+TLS_MBED_LIB_GLUE = $(PATH_SW)/system/tls_rsa_public.c
 TLS_ENGINE_SRCS = $(PATH_SW)/wifi/tls/tls_engine.c $(PATH_SW)/system/tls_port/tls_port.c $(TLS_PORT_SRCS) \
     $(PATH_SW)/system/trust_roots/roots_mbedtls.c $(PATH_SW)/system/tls_verify_guard.c $(PATH_SW)/system/tls_x509_rules.c
-$(call tls_one_name,$(TLS_LIB_SRCS) $(TLS_ENGINE_SRCS))
-TLS_OBJS = $(addprefix $(TLS_OUT)/,$(notdir $(TLS_LIB_SRCS:.c=.o) $(TLS_ENGINE_SRCS:.c=.o)))
+$(call tls_one_name,$(TLS_LIB_SRCS) $(TLS_ENGINE_SRCS) $(TLS_MBED_LIB_GLUE))
+TLS_OBJS = $(addprefix $(TLS_OUT)/,$(notdir $(TLS_LIB_SRCS:.c=.o) $(TLS_ENGINE_SRCS:.c=.o) $(TLS_MBED_LIB_GLUE:.c=.o)))
 
 # The libraries' private headers
 TLS_LIB_FLAGS = -I$(TLS_TFPSA_DIR)/drivers/builtin/src -I$(TLS_MBEDTLS_DIR)/library
@@ -166,9 +168,15 @@ TLS_PARSE_RENAMES = -Dmbedtls_x509_crt_parse_der=u1541_x509_crt_parse_der \
     -Dmbedtls_x509_crt_parse_der_nocopy=u1541_x509_crt_parse_der_nocopy
 TLS_FLAGS_tls_ssl_tls = -Dmbedtls_ssl_read_record=u1541_ssl_read_record $(TLS_PARSE_RENAMES)
 TLS_FLAGS_tls_ssl_tls13_generic = -Dmbedtls_ssl_read_record=u1541_ssl_read_record $(TLS_PARSE_RENAMES)
+# The RSA public key operation (tls_rsa_public.h)
+TLS_FLAGS_tls_rsa = -Dmbedtls_mpi_exp_mod_unsafe=u1541_rsa_public_exp
+# Where the time of an RSA verification goes: faster code, after COPTIONS and its -Os
+TLS_SPEED_tls_bignum_core = -O2
+TLS_SPEED_tls_tls_rsa_public = -O2
 
 $(foreach s,$(TLS_LIB_SRCS),$(eval $(call tls_object,$(s),$(TLS_OUT),$$(TLS_LIB_FLAGS),gnu11)))
 $(foreach s,$(TLS_ENGINE_SRCS),$(eval $(call tls_object,$(s),$(TLS_OUT),$$(TLS_ENGINE_FLAGS),gnu11)))
+$(foreach s,$(TLS_MBED_LIB_GLUE),$(eval $(call tls_object,$(s),$(TLS_OUT),$$(TLS_LIB_FLAGS),gnu11)))
 
 $(TLS_OUT):
 	@mkdir -p $@
@@ -179,6 +187,9 @@ $(TLS_LIB): $(TLS_OBJS) $(PATH_SW)/system/tls_soft.mk
 	    { echo "the library's draws do not ask the TRNG (psa_crypto_random.o)"; exit 1; }
 	@for f in pk pk_wrap; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_psa_verify_hash" || \
 	    { echo "verifications go round tls_verify_guard.c ($$f.o)"; exit 1; }; done
+	@$(CROSS)nm $(TLS_OUT)/rsa.o | grep -q "U u1541_rsa_public_exp" && \
+	    ! $(CROSS)nm $(TLS_OUT)/rsa.o | grep -q "U mbedtls_mpi_exp_mod_unsafe" || \
+	    { echo "the RSA public key operation does not go through tls_rsa_public.c (rsa.o)"; exit 1; }
 	@for f in ssl_tls ssl_tls13_generic; do $(CROSS)nm $(TLS_OUT)/$$f.o | grep -q "U u1541_ssl_read_record" || \
 	    { echo "the server's list is not measured ($$f.o)"; exit 1; }; done
 	@# No call of the library's parser is left, and every call site is there: in ssl_tls.o the server's list, the copy

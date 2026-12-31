@@ -169,7 +169,10 @@ miswired "verify call behind the built-in code" '
 for file in tf-psa-crypto/core/psa_crypto.c tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c \
         tf-psa-crypto/drivers/builtin/src/ecp.c tf-psa-crypto/drivers/builtin/src/ecdsa.c \
         tf-psa-crypto/extras/pk.c tf-psa-crypto/extras/pk_wrap.c library/x509_crt.c \
-        library/ssl_tls13_generic.c library/ssl_tls12_client.c tf-psa-crypto/scripts/generate_driver_wrappers.py; do
+        library/ssl_tls13_generic.c library/ssl_tls12_client.c tf-psa-crypto/scripts/generate_driver_wrappers.py \
+        tf-psa-crypto/drivers/builtin/src/rsa.c tf-psa-crypto/drivers/builtin/src/bignum.c \
+        tf-psa-crypto/drivers/builtin/src/bignum_core.c tf-psa-crypto/drivers/builtin/src/bignum_core.h \
+        tf-psa-crypto/drivers/builtin/src/bignum_internal.h; do
     fresh
     case $file in *.py) comment='# a later release' ;; *) comment='/* a later release */' ;; esac
     echo "$comment" >> "$OUT/lib/$file"
