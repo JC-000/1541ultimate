@@ -3424,6 +3424,37 @@ static void rows_name_constraint_common_name(void)
     cert_next_key_slot(17);
     SHAPE(.key_usage = "critical,digitalSignature,keyCertSign");
     cert_t *own = cert_make("leaf.test", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    // Another certificate of exactly the trusted CA's length: only its bytes tell it from the CA
+    static uint8_t der[4096];
+    cert_next_padding(400);
+    cert_t *padded = cert_make("padded root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    int want = cert_der(padded, der, sizeof(der)), padding = 300, got = 0;
+    cert_t *twin = NULL;
+    for (int tries = 0; (tries < 200) && (got != want); tries++) {
+        cert_next_constraints("critical,CA:TRUE");
+        cert_next_padding(padding);
+        twin = cert_make("leaf.test", KEY_P256, padded, NULL, 0, -DAY, 2 * DAY, "SHA256");
+        got = cert_der(twin, der, sizeof(der));
+        // the signature's length moves by a byte or two of its own accord
+        if (got > want + 2 || got < want - 2) {
+            padding += want - got;
+        } else if (got != want) {
+            padding += (tries % 7) ? 0 : (got < want ? 1 : -1);
+        }
+    }
+    ROW("a certificate of the trusted CA's length is made");
+    CHECK(got == want, "%d bytes, want %d", got, want);
+    for (int v = V12; v <= V13; v++) {
+        ROW("a CA:TRUE server certificate of the trusted CA's length, 0x%04x", v);
+        server_cfg_t same = { .version_min = v, .version_max = v, .leaf = twin };
+        conn_t *t = custom(&same, padded, PEER_NORMAL, 0);
+        if (env_takes_ca_server_without_san()) {
+            CHECK(t->r.state == TLS_STATE_ESTABLISHED, "state %u verify 0x%x", t->r.state, t->r.verify_flags);
+            drop(t);
+        } else {
+            expect_failed(t, TLS_FAIL_CERT_VERIFY);
+        }
+    }
     for (int v = V12; v <= V13; v++) {
         ROW("a CA:TRUE server certificate with a common name only, unconstrained, 0x%04x", v);
         server_cfg_t one = { .version_min = v, .version_max = v, .leaf = leaf };
