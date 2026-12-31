@@ -11,6 +11,9 @@
 
 #define LIMB_BITS (8 * sizeof(mbedtls_mpi_uint))
 
+// The static bound of the working memory: N has no more than this many limbs (checked below), a whole number of them
+_Static_assert(MBEDTLS_MPI_MAX_BITS % LIMB_BITS == 0, "MBEDTLS_MPI_MAX_BITS is not a whole number of limbs");
+
 // x = 2x mod N, for x < N
 static void double_mod(mbedtls_mpi_uint *x, const mbedtls_mpi_uint *N, size_t n)
 {
@@ -32,7 +35,7 @@ int u1541_rsa_public_exp(mbedtls_mpi *X, const mbedtls_mpi *A, const mbedtls_mpi
 
     size_t n = (bits + LIMB_BITS - 1) / LIMB_BITS;
     // a, the result x, R^2, A in Montgomery form, 1, and what montmul needs
-    size_t limbs = 5 * n + (2 * n + 1);
+    size_t limbs = 5 * n + mbedtls_mpi_core_montmul_working_limbs(n);
     mbedtls_mpi_uint *work = mbedtls_calloc(limbs, sizeof(mbedtls_mpi_uint));
     if (work == NULL) {
         return MBEDTLS_ERR_MPI_ALLOC_FAILED;
