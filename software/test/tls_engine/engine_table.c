@@ -3497,6 +3497,85 @@ static void rows_constructed_san(void)
     }
 }
 
+// Alternative names: leaf.test behind this many dNSName entries of no bytes
+static int many_empty_names(uint8_t *der, int empty)
+{
+    int n = 2 * empty + 11, at = 0;
+    der[at++] = 0x30;
+    der[at++] = 0x82;
+    der[at++] = (uint8_t)(n >> 8);
+    der[at++] = (uint8_t)n;
+    for (int i = 0; i < empty; i++) {
+        der[at++] = 0x82;
+        der[at++] = 0;
+    }
+    memcpy(der + at, "\x82\x09" "leaf.test", 11);
+    return at + 11;
+}
+
+// What a list made for it can make the constraints cost: every name is walked for every extension, so each is counted
+// against TLS_X509_MAX_COMPARISONS whether or not the lists hold anything, and an extension may not be repeated
+static void rows_name_constraint_work(void)
+{
+    static const uint8_t empty[] = { 0x30, 0x00 };
+    static uint8_t names[2 * 4500 + 32];
+    static const struct {
+        const char *name;
+        int cas, repeats, names, ok;
+    } t[] = {
+        { "a name constraints extension twice", 1, 2, 0, 0 },
+        { "521 empty name constraints extensions over 2700 names", 1, 521, 2700, 0 },
+        // the root and three intermediates, each with one: 4 x 4501 counted
+        { "empty name constraints over 100 names, four CAs", 3, 1, 100, 1 },
+        { "empty name constraints over 4500 names, four CAs", 3, 1, 4500, 0 },
+    };
+    for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        server_cfg_t cfg = { 0 };
+        cert_next_key_slot(18);
+        if (t[i].cas > 1) {
+            cert_next_raw_extension(RAW_NAME_CONSTRAINTS, 0, empty, sizeof(empty), 1);
+        }
+        cert_t *root = cert_make("work nc root", KEY_P256, NULL, NULL, 1, -DAY, 2 * DAY, "SHA256");
+        const cert_t *issuer = root;
+        for (int k = 0; k < t[i].cas; k++) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "work nc inter %d", k);
+            cert_next_raw_extension(RAW_NAME_CONSTRAINTS, 0, empty, sizeof(empty), t[i].repeats);
+            cert_next_key_slot(19 + k);
+            cert_t *ca = cert_make(cn, KEY_P256, issuer, NULL, 1, -DAY, 2 * DAY, "SHA256");
+            for (int m = 4; m > 0; m--) {
+                cfg.more[m] = cfg.more[m - 1];
+            }
+            cfg.more[0] = ca;
+            issuer = ca;
+        }
+        cert_next_raw_extension(RAW_SAN, 0, names, many_empty_names(names, t[i].names), 1);
+        cfg.leaf = cert_make("work nc leaf", KEY_P256, issuer, NULL, 0, -DAY, 2 * DAY, "SHA256");
+        roots(root, NULL, NULL);
+        for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+            if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+                continue;
+            }
+            for (int v = V12; v <= V13; v++) {
+                ROW("%s, %s, 0x%04x", t[i].name, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+                set_ca(root, 7);
+                server_cfg_t s = cfg;
+                s.version_min = s.version_max = v;
+                open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+                conn_t *c = start(&s, &o, PEER_NORMAL);
+                pump(c);
+                if (t[i].ok && env_takes_empty_name_constraints()) {
+                    CHECK(c->r.state == TLS_STATE_ESTABLISHED, "state %u ret %d reason %u verify 0x%x", c->r.state,
+                          c->ret, c->r.fail_reason, c->r.verify_flags);
+                    drop(c);
+                } else {
+                    expect_failed(c, TLS_FAIL_CERT_VERIFY);
+                }
+            }
+        }
+    }
+}
+
 // The curve reject reason for a CA on a curve neither engine verifies with
 static void rows_ca_upload_curves(void)
 {
@@ -3997,6 +4076,7 @@ int main(void)
     GROUP(rows_name_constraint_forms);
     GROUP(rows_name_constraint_common_name);
     GROUP(rows_constructed_san);
+    GROUP(rows_name_constraint_work);
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);

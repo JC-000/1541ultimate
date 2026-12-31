@@ -167,6 +167,10 @@ static int in_list(tls_x509_rules_t *rules, span_t list, int tag, span_t name, i
 static int name_allowed(tls_x509_rules_t *rules, span_t permitted, span_t excluded, int tag, span_t name)
 {
     int any;
+    // The name itself counts, for every extension it is held against: empty lists cost its walk all the same
+    if (++rules->comparisons > TLS_X509_MAX_COMPARISONS) {
+        return 0;
+    }
     if (in_list(rules, excluded, tag, name, 0, &any) != 0) {
         return 0;
     }
@@ -427,8 +431,8 @@ static int may_be_left_out(int ret)
            (ret != MBEDTLS_ERR_PK_UNKNOWN_PK_ALG) && (ret != MBEDTLS_ERR_X509_SIG_MISMATCH);
 }
 
-// Whether a certificate the library has read is one that is not taken: a malformed alternative name, or name
-// constraints where the certificate is no CA
+// Whether a certificate the library has read is one that is not taken: a malformed alternative name, name
+// constraints where the certificate is no CA, or that extension more than once (RFC 5280 4.2)
 static int refused_form(const mbedtls_x509_crt *crt)
 {
     if (crt->ext_types & MBEDTLS_X509_EXT_SUBJECT_ALT_NAME) {
@@ -441,7 +445,10 @@ static int refused_form(const mbedtls_x509_crt *crt)
     unsigned char *p = NULL;
     span_t value;
     int critical;
-    return (mbedtls_x509_crt_get_ca_istrue(crt) != 1) && (next_name_constraints(crt, &p, &value, &critical) > 0);
+    if (next_name_constraints(crt, &p, &value, &critical) <= 0) {
+        return 0; // extensions that cannot be read refuse the path (within_constraints)
+    }
+    return (mbedtls_x509_crt_get_ca_istrue(crt) != 1) || (next_name_constraints(crt, &p, &value, &critical) > 0);
 }
 
 static int parse(mbedtls_x509_crt *chain, const unsigned char *der, size_t len, int copy)

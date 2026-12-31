@@ -77,6 +77,9 @@ int env_takes_ca_server_without_san(void);
 // Whether a certificate with an iPAddress entry whose constructed bit is set is taken, the entry standing for nothing
 int env_passes_over_constructed_address(void);
 
+// Whether a CA with a name constraints extension that holds no list is taken
+int env_takes_empty_name_constraints(void);
+
 // Whether a certificate of a CA's own name is left out of the CAs counted against that CA's path length
 int env_passes_renewed_below_limit(void);
 

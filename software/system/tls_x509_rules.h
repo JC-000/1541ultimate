@@ -12,8 +12,8 @@
  *   any other form (directoryName, rfc822Name, URI, ...) is not evaluated: a critical extension that holds one is
  *               refused, one that is not critical is passed over for that form
  * Refused too: an extension that cannot be read, a subtree with a minimum or maximum, more than
- * TLS_X509_MAX_SUBTREES permitted or excluded subtrees, and more than TLS_X509_MAX_COMPARISONS comparisons of a name
- * with a subtree in one verification.
+ * TLS_X509_MAX_SUBTREES permitted or excluded subtrees, and more than TLS_X509_MAX_COMPARISONS in one verification of:
+ * names held against an extension, plus subtrees looked at for them.
  *
  * The library does not parse a certificate with a critical name constraints extension: the calls that parse the
  * server's and the trust anchors' certificates go through u1541_x509_crt_parse_der*() (tls_soft.mk, run_port.sh).
@@ -21,7 +21,7 @@
  * The same two calls: a certificate of the list behind the server's own that the library cannot read (a curve it was
  * built without, an unknown critical extension, RSA over 4096 bits) is left out of the list, as wolfSSL does; a path
  * that needs it is not found. The server's own, an unknown kind of key, two signature algorithms that differ, name
- * constraints on a certificate that is no CA and an alternative name of a primitive form with the constructed bit set
+ * constraints on a certificate that is no CA or twice on one, and an alternative name of a primitive form with the constructed bit set
  * (the library matches it as if it were well formed) refuse the list, and tls_x509_take_unreadable() gives the verify bits.
  */
 #ifndef TLS_X509_RULES_H
