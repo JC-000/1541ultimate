@@ -40,9 +40,10 @@ typedef struct {
 void cert_next_shape(const cert_shape_t *shape);
 void cert_next_not_after(const char *value); // the next cert_make() takes this GeneralizedTime, valid or not
 void cert_next_padding(int bytes); // the next cert_make() adds a comment of this many bytes
-// The next cert_make() adds these DER bytes as the value of the extension nid, whatever they say, 'times' times. Before
+enum { RAW_SAN, RAW_NAME_CONSTRAINTS };
+// The next cert_make() adds these DER bytes as the value of the extension 'what', whatever they say, 'times' times. Before
 // its other extensions (basicConstraints aside); up to four such calls for one certificate
-void cert_next_raw_extension(int nid, int critical, const void *der, int len, int times);
+void cert_next_raw_extension(int what, int critical, const void *der, int len, int times);
 // Changes the certificate after it has been signed: TAMPER_SIG_ALG: the outer signature algorithm names another hash
 // than the signed one; TAMPER_RSA_KEY: the RSA public key inside it does not decode
 enum { TAMPER_SIG_ALG, TAMPER_RSA_KEY };

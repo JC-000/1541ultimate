@@ -3443,6 +3443,60 @@ static void rows_name_constraint_common_name(void)
     }
 }
 
+// A server whose certificate, under an intermediate with these name constraints, has these DER bytes as its alternative
+// names. In every mode and version it has to be refused (an OpenSSL server does not serve some of them in TLS 1.2: then
+// the client gets its alert, and only the failure is checked)
+static void refused_raw(const char *what, const char *constraints, const char *san, int san_len, const char *sni)
+{
+    server_cfg_t cfg = { 0 };
+    if (constraints) {
+        cert_next_name_constraints(constraints);
+    }
+    cfg.inter = cert_make("raw inter", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cert_next_raw_extension(RAW_SAN, 0, san, san_len, 1);
+    cfg.leaf = cert_make("raw leaf", KEY_P256, cfg.inter, NULL, 0, -DAY, 2 * DAY, "SHA256");
+    roots(root256, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("%s, %s, 0x%04x", what, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+            set_ca(root256, 7);
+            server_cfg_t s = cfg;
+            s.version_min = s.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = sni };
+            conn_t *c = start(&s, &o, PEER_NORMAL);
+            pump(c);
+            CHECK(c->r.state == TLS_STATE_FAILED, "state %u", c->r.state);
+            if (v == V13) {
+                CHECK((c->r.fail_reason == TLS_FAIL_CERT_VERIFY) && c->r.verify_flags, "reason %u verify 0x%x",
+                      c->r.fail_reason, c->r.verify_flags);
+            }
+            drop(c);
+        }
+    }
+}
+
+#define RAW(bytes) bytes, (int)sizeof(bytes) - 1
+
+// A dNSName or iPAddress entry is primitive. With the constructed bit set the Mbed TLS library still matches it, so it
+// must not be passed over by the constraints: the certificate is refused
+static void rows_constructed_san(void)
+{
+    refused_raw("name constraints: dNSName www.leaf.test excluded (control)", "excluded;DNS:leaf.test",
+                RAW("\x30\x0F\x82\x0D" "www.leaf.test"), "www.leaf.test");
+    refused_raw("a constructed dNSName, its name excluded", "excluded;DNS:leaf.test",
+                RAW("\x30\x0F\xA2\x0D" "www.leaf.test"), "www.leaf.test");
+    refused_raw("a constructed dNSName, outside the permitted", "permitted;DNS:example.org",
+                RAW("\x30\x0F\xA2\x0D" "www.leaf.test"), "www.leaf.test");
+    // wolfSSL passes over such an entry altogether, and takes no address as the name asked: nothing is matched with it
+    if (!env_passes_over_constructed_address()) {
+        refused_raw("a constructed iPAddress excluded, beside a DNS name", "excluded;IP:10.0.0.0/255.0.0.0",
+                    RAW("\x30\x11\x82\x09" "leaf.test" "\xA7\x04\x0A\x01\x02\x03"), "leaf.test");
+    }
+}
+
 // The curve reject reason for a CA on a curve neither engine verifies with
 static void rows_ca_upload_curves(void)
 {
@@ -3942,6 +3996,7 @@ int main(void)
     GROUP(rows_ca_purpose);
     GROUP(rows_name_constraint_forms);
     GROUP(rows_name_constraint_common_name);
+    GROUP(rows_constructed_san);
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);

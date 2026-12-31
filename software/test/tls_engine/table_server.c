@@ -159,10 +159,10 @@ static int next_padding;
 static struct { int nid, critical, len, times; const void *der; } raw_ext[4];
 static int raw_exts;
 
-void cert_next_raw_extension(int nid, int critical, const void *der, int len, int times)
+void cert_next_raw_extension(int what, int critical, const void *der, int len, int times)
 {
     MUST(raw_exts < 4);
-    raw_ext[raw_exts].nid = nid;
+    raw_ext[raw_exts].nid = (what == RAW_SAN) ? NID_subject_alt_name : NID_name_constraints;
     raw_ext[raw_exts].critical = critical;
     raw_ext[raw_exts].der = der;
     raw_ext[raw_exts].len = len;

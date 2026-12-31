@@ -20,8 +20,9 @@
  *
  * The same two calls: a certificate of the list behind the server's own that the library cannot read (a curve it was
  * built without, an unknown critical extension, RSA over 4096 bits) is left out of the list, as wolfSSL does; a path
- * that needs it is not found. The server's own, an unknown kind of key, two signature algorithms that differ and name
- * constraints on a certificate that is no CA refuse the list, and tls_x509_take_unreadable() gives the verify bits.
+ * that needs it is not found. The server's own, an unknown kind of key, two signature algorithms that differ, name
+ * constraints on a certificate that is no CA and an alternative name of a primitive form with the constructed bit set
+ * (the library matches it as if it were well formed) refuse the list, and tls_x509_take_unreadable() gives the verify bits.
  */
 #ifndef TLS_X509_RULES_H
 #define TLS_X509_RULES_H

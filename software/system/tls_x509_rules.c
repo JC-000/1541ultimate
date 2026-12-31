@@ -54,6 +54,14 @@ static int subtree(unsigned char **p, const unsigned char *end, int *tag, span_t
     return take(&q, qe, *tag, base) && (q == qe);
 }
 
+// Whether a GeneralName has the constructed bit on a form that is primitive (rfc822Name, dNSName, URI, iPAddress,
+// registeredID). The library's parser takes it and its name match looks at the number alone
+static int constructed_name(int tag)
+{
+    int form = tag & MBEDTLS_ASN1_TAG_VALUE_MASK;
+    return (tag & MBEDTLS_ASN1_CONSTRUCTED) && (form == 1 || form == 2 || (form >= 6 && form <= 8));
+}
+
 static char lower(unsigned char c)
 {
     return (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
@@ -419,21 +427,34 @@ static int may_be_left_out(int ret)
            (ret != MBEDTLS_ERR_PK_UNKNOWN_PK_ALG) && (ret != MBEDTLS_ERR_X509_SIG_MISMATCH);
 }
 
+// Whether a certificate the library has read is one that is not taken: a malformed alternative name, or name
+// constraints where the certificate is no CA
+static int refused_form(const mbedtls_x509_crt *crt)
+{
+    if (crt->ext_types & MBEDTLS_X509_EXT_SUBJECT_ALT_NAME) {
+        for (const mbedtls_x509_sequence *alt = &crt->subject_alt_names; alt; alt = alt->next) {
+            if (constructed_name(alt->buf.tag)) {
+                return 1;
+            }
+        }
+    }
+    unsigned char *p = NULL;
+    span_t value;
+    int critical;
+    return (mbedtls_x509_crt_get_ca_istrue(crt) != 1) && (next_name_constraints(crt, &p, &value, &critical) > 0);
+}
+
 static int parse(mbedtls_x509_crt *chain, const unsigned char *der, size_t len, int copy)
 {
     int first = (chain->version == 0); // the server's own, in a server's list
     int ret = mbedtls_x509_crt_parse_der_with_ext_cb(chain, der, len, copy, accept_name_constraints, NULL);
     if (ret == 0) {
-        // Name constraints belong to a CA alone
         mbedtls_x509_crt *crt = chain, *before = NULL;
         while (crt->next) {
             before = crt;
             crt = crt->next;
         }
-        unsigned char *p = NULL;
-        span_t value;
-        int critical;
-        if (mbedtls_x509_crt_get_ca_istrue(crt) == 1 || next_name_constraints(crt, &p, &value, &critical) <= 0) {
+        if (!refused_form(crt)) {
             return 0;
         }
         mbedtls_x509_crt_free(crt);
