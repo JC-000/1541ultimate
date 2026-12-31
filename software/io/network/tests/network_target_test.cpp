@@ -832,7 +832,8 @@ extern "C" uint32_t trng_read_seed(void)
 // The reply a request of len has to give when the TRNG served 'words' for it: every 64 bytes are the SHA-512 of the
 // label, a number that goes up with every block since the start, the pool, BLOCK_WORDS words (the last block from the
 // first ones) and, when the module answered ('mixed'), the module's bytes of that block's place in the reply. The
-// first request of a run makes the pool from the words in front of those.
+// first request of a run makes the pool from the words in front of those. The request that finds out whether there is a
+// TRNG has read words of its own before them ('probe').
 #define POOL_WORDS 3200
 static uint32_t next_block;
 static uint8_t pool[64];
@@ -854,13 +855,15 @@ static unsigned conditioned_blocks_of(const uint8_t *data, int len, const std::v
     if (!have_pool) {
         static const char name[] = "1541U GETRANDOM POOL"; // with its zero
         trng_hash_t hash;
-        if (words.size() < POOL_WORDS) return 0;
+        if (words.size() < POOL_WORDS + blocks * BLOCK_WORDS) return 0;
+        const size_t probe = words.size() - POOL_WORDS - blocks * BLOCK_WORDS;
+        if (probe > 1) return 0;
         trng_hash_start(&hash);
         trng_hash_update(&hash, (const uint8_t *)name, sizeof(name));
-        hash_words_of(&hash, words, 0, POOL_WORDS);
+        hash_words_of(&hash, words, probe, POOL_WORDS);
         if (trng_hash_finish(&hash, pool) != 0) return 0;
         have_pool = true;
-        at = POOL_WORDS;
+        at = probe + POOL_WORDS;
     }
     if (words.size() != at + blocks * BLOCK_WORDS) return 0;
     unsigned good = 0;

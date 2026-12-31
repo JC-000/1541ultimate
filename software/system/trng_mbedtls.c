@@ -18,8 +18,9 @@
  * XORs the new seed material over the output of the old key and counter, so it adds
  * to the state and does not replace it.
  *
- * UCI GET_RANDOM takes its bytes from the same blocks (trng_mbedtls_conditioned),
- * without the library.
+ * UCI GET_RANDOM takes its bytes from blocks of the same kind (trng_mbedtls_conditioned),
+ * without the library. Its blocks are also hashed with a label of their own, a block
+ * number and a pool of TRNG words, so that none of them is one of a seed.
  */
 #include <string.h>
 #include "trng.h"
@@ -45,6 +46,10 @@ static uint8_t held; // the second source is left alone
 static uint32_t health_refusals;
 static uint16_t seed_words;  // of the last seed or reseed
 static uint16_t seed_second; // the second source's bytes in it
+// Of trng_mbedtls_conditioned()
+static uint8_t pool[TRNG_BLOCK_OUTPUT]; // of TRNG_START_WORDS words: made once, never given out
+static uint8_t pool_made;
+static uint32_t blocks_started;         // the number of the next block, never reset
 
 // ---- health tests -------------------------------------------------------------
 // The hardware tests its raw bits (trng.vhd); these test the words that come out of
@@ -328,10 +333,15 @@ static int hash_words(trng_hash_t *hash, size_t count)
 // What is hashed in behind the words of a block: the one that gives the 'n' bytes of the output from 'at' on
 typedef void (*behind_t)(trng_hash_t *hash, size_t at, size_t n, void *context);
 
-// Every block of 64 bytes of 'output' is the SHA-512 of 'per_block' words and of what 'behind' adds. The last block is
+// What is hashed in front of the words of a block; NULL: nothing
+typedef void (*front_t)(trng_hash_t *hash);
+
+// Every block of 64 bytes of 'output' is the SHA-512 of what 'front' adds, of 'per_block' words and of what 'behind'
+// adds. The last block is
 // made first, so the callback's second source, which goes into the first one, is asked only when the TRNG has
 // delivered for the others. 0 when the TRNG or the hash fails; 'output' then holds blocks that must not be used.
-static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_block, behind_t behind, void *context)
+static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_block, front_t front, behind_t behind,
+                              void *context)
 {
     trng_hash_t hash;
     uint8_t digest[TRNG_BLOCK_OUTPUT];
@@ -342,6 +352,9 @@ static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_bl
         size_t at = block * TRNG_BLOCK_OUTPUT;
         size_t n = (output_size - at < TRNG_BLOCK_OUTPUT) ? output_size - at : TRNG_BLOCK_OUTPUT;
         trng_hash_start(&hash);
+        if (front) {
+            front(&hash);
+        }
         good = hash_words(&hash, per_block);
         if (good) {
             behind(&hash, at, n, context);
@@ -386,11 +399,45 @@ static void behind_fetched(trng_hash_t *hash, size_t at, size_t n, void *context
     }
 }
 
+// The pool: what a block of GET_RANDOM has of the TRNG beyond its own words. It is made of as many words as the first
+// seed of a generator, whose sizing holds for it too (trng_mbedtls.h). Kept until the firmware restarts.
+// 0 when the TRNG or the hash fails: there is none then, and the next request tries again.
+static int make_pool(void)
+{
+    static const char label[] = "1541U GETRANDOM POOL"; // with its zero
+    trng_hash_t hash;
+
+    trng_hash_start(&hash);
+    trng_hash_update(&hash, (const uint8_t *)label, sizeof(label));
+    int good = hash_words(&hash, TRNG_START_WORDS);
+    good &= trng_hash_finish(&hash, pool) == 0;
+    if (good) {
+        pool_made = 1;
+    } else {
+        wipe(pool, sizeof(pool));
+    }
+    return good;
+}
+
+// In front of the words of every block that leaves the firmware. The label keeps such a block apart from a seed's and
+// the number apart from every other one, whatever the words do.
+static void label_block(trng_hash_t *hash)
+{
+    static const uint8_t label[16] = "1541U GETRANDOM"; // with its zero
+    const uint32_t n = blocks_started++;
+    const uint8_t number[4] = { (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24) };
+
+    trng_hash_update(hash, label, sizeof(label));
+    trng_hash_update(hash, number, sizeof(number));
+    trng_hash_update(hash, pool, sizeof(pool));
+}
+
 int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
                              uint8_t *fetched)
 {
     fetched_t f = { fetch, fetched, size, 0, 0 };
-    int good = conditioned_blocks(output, size, TRNG_BLOCK_WORDS, behind_fetched, &f);
+    int good = (pool_made || make_pool()) &&
+               conditioned_blocks(output, size, TRNG_BLOCK_WORDS, label_block, behind_fetched, &f);
 
     wipe(fetched, size);
     if (!good) {
@@ -421,7 +468,7 @@ int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,
         seed_words = 0;
         seed_second = 0;
     }
-    if (!conditioned_blocks(output, output_size, per_block, behind_seed, &output_size)) {
+    if (!conditioned_blocks(output, output_size, per_block, NULL, behind_seed, &output_size)) {
         // ---- DECISION POINT: dead or missing TRNG, healthy second source ----
         // The callback FAILS. The second source cannot stand in for the TRNG: its
         // entropy is not counted.

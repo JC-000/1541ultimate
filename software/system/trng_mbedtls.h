@@ -11,8 +11,8 @@
  * the entropy estimate counts the TRNG only, and without it the callback does the
  * same.
  *
- * UCI GET_RANDOM makes its bytes in the same way (trng_mbedtls_conditioned), and
- * needs no library either.
+ * UCI GET_RANDOM makes its bytes from the same source and hash
+ * (trng_mbedtls_conditioned), and needs no library either.
  */
 #ifndef TRNG_MBEDTLS_H
 #define TRNG_MBEDTLS_H
@@ -44,8 +44,9 @@ extern "C" {
 #define TRNG_RESEED_WORDS 256
 #endif
 
-// TRNG words hashed into one block of 64 bytes of conditioned output outside the callback: what a reseed hashes into
-// each of the two blocks of the 128 bytes the library asks for
+// TRNG words of its own that one block of 64 bytes of trng_mbedtls_conditioned() hashes: what a reseed hashes into
+// each of the two blocks of the 128 bytes the library asks for. Alone they would not be enough, as a reseed's are not:
+// the block also hashes a pool of TRNG_START_WORDS words
 #define TRNG_BLOCK_OUTPUT 64 // bytes of one SHA-512
 #define TRNG_BLOCK_WORDS (TRNG_RESEED_WORDS / (TRNG_SECOND_SOURCE_MAX_BYTES / TRNG_BLOCK_OUTPUT))
 
@@ -148,12 +149,15 @@ void trng_mbedtls_generator_dropped(void);
 void trng_mbedtls_hold_second_source(int hold);
 
 // 'size' bytes of conditioned output for a caller of its own (UCI GET_RANDOM): every block of 64 bytes is the SHA-512
-// of TRNG_BLOCK_WORDS words, tested as the callback's are. When fetch(fetched, size) returns 0, each block also hashes,
+// of a label, a block number that is never used twice, the pool and TRNG_BLOCK_WORDS words. The words are tested as
+// the callback's are. The pool is the SHA-512 of another label and TRNG_START_WORDS words, made by the first call and
+// kept until the firmware restarts (a call that cannot make it fails; the next one tries again). When fetch(fetched, size) returns 0, each block also hashes,
 // behind its words, the fetched bytes of its own place in the output, so that every byte of it depends on both; the
 // callback needs that for the first block only, as all of a seed goes into one generator. fetch is called once, when
 // the TRNG has delivered for one block; 'fetched' holds 'size' bytes and is cleared. 0, or TRNG_ENTROPY_INSUFFICIENT
 // with 'output' cleared.
-// Nothing of the generator's state changes. The health tests do see the words, and a failure of theirs stays for the
+// The blocks of the callback have no label or number, so none of these is one of those. Nothing of the generator's
+// state changes. The health tests do see the words, and a failure of theirs stays for the
 // callback too. They are not locked: the caller is the task that makes the seeds.
 int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
                              uint8_t *fetched);
