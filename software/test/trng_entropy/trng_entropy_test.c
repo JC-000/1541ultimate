@@ -130,6 +130,30 @@ static void reset_wipes(void)
     fetch_buffer = wiped_source_buffer = NULL;
 }
 
+// The hash of this build (trng_hash_builtin.c) says when it starts and what it clears: its state, and the schedule
+// (128 bytes) and working variables (64) of each block
+static int hashes_started, states_cleared, schedules_cleared, variables_cleared, dirty_hash_clears;
+
+void trng_hash_test_started(void)
+{
+    hashes_started++;
+}
+
+void trng_hash_test_cleared(const void *buffer, size_t length)
+{
+    if (!all_zero(buffer, length)) {
+        dirty_hash_clears++;
+    }
+    states_cleared += (length == sizeof(trng_hash_t));
+    schedules_cleared += (length == 128);
+    variables_cleared += (length == 64);
+}
+
+static void reset_hash_counts(void)
+{
+    hashes_started = states_cleared = schedules_cleared = variables_cleared = dirty_hash_clears = 0;
+}
+
 // ---- the second source ----------------------------------------------------------
 typedef enum { SRC_GOOD, SRC_CONSTANT, SRC_ECHO, SRC_SILENT_SUCCESS, SRC_BUSY, SRC_TIMEOUT, SRC_ERROR,
         SRC_SHORT, SRC_LONG } src_mode_t;
@@ -777,6 +801,39 @@ static void seeds_left_alone(int report)
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0 && given_count == TRNG_RESEED_WORDS);
 }
 
+// Words that fail: every hash that was started is cleared, and the refusals by a health test are counted apart
+static void refusals(int report)
+{
+    uint8_t out[512];
+    trng_seed_status_t before, after;
+    size_t bits;
+
+    (void)report;
+    trng_mbedtls_seed_status(&before);
+    reset_rng(RNG_GOOD);
+    words_left = 1000; // in the pool
+    reset_hash_counts();
+    CHECK(draw(out, 64) != 0);
+    CHECK(hashes_started == 1 && states_cleared == 1 && dirty_hash_clears == 0);
+    reset_rng(RNG_GOOD);
+    words_left = TRNG_START_WORDS + 200; // in the second block
+    reset_hash_counts();
+    CHECK(draw(out, 512) != 0);
+    CHECK(hashes_started == 3 && states_cleared == 3 && dirty_hash_clears == 0);
+    reset_rng(RNG_DEAD);
+    reset_hash_counts();
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) != 0);
+    CHECK(hashes_started == 1 && states_cleared == 1);
+    CHECK(trng_mbedtls_conditioned_refusals() == 0); // no words is not a health test's refusal
+    reset_rng(RNG_PATTERN);
+    pattern = stuck_later;
+    pattern_at = 300;
+    CHECK(draw(out, 64) != 0 && draw(out, 64) != 0);
+    CHECK(trng_mbedtls_conditioned_refusals() == 2);
+    trng_mbedtls_seed_status(&after);
+    CHECK(after.health_refusals == before.health_refusals);
+}
+
 // Two requests whose blocks get the same words
 static void same_words_twice(int report)
 {
@@ -801,6 +858,7 @@ static void test_get_random_fresh(void)
     in_child(pool_fails, NULL);
     in_child(seeds_left_alone, NULL);
     in_child(same_words_twice, NULL);
+    in_child(refusals, NULL);
 }
 
 static void test_trng_alone(void)
@@ -858,11 +916,15 @@ static void test_hash(void)
         uint8_t digest[64];
         trng_hash_t h;
         trng_hash_start(&h);
+        reset_hash_counts();
         for (const char *p = known[i].text; *p; p++) {
             trng_hash_update(&h, (const uint8_t *)p, 1);
         }
         CHECK(trng_hash_finish(&h, digest) == 0);
         CHECK(!memcmp(digest, known[i].first, 8) && !memcmp(digest + 56, known[i].last, 8));
+        // nothing is left: not the state, not the working memory of the one or two blocks
+        CHECK(all_zero((const uint8_t *)&h, sizeof(h)));
+        CHECK(states_cleared == 1 && schedules_cleared == i + 1 && variables_cleared == i + 1 && dirty_hash_clears == 0);
     }
 }
 

@@ -50,6 +50,7 @@ static uint16_t seed_second; // the second source's bytes in it
 static uint8_t pool[TRNG_BLOCK_OUTPUT]; // of TRNG_START_WORDS words: made once, never given out
 static uint8_t pool_made;
 static uint32_t blocks_started;         // the number of the next block, never reset
+static uint32_t output_refusals;        // refused because a health test failed
 
 // ---- health tests -------------------------------------------------------------
 // The hardware tests its raw bits (trng.vhd); these test the words that come out of
@@ -442,9 +443,15 @@ int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_
     wipe(fetched, size);
     if (!good) {
         memset(output, 0, size);
+        output_refusals += (health.failed != 0);
         return TRNG_ENTROPY_INSUFFICIENT;
     }
     return 0;
+}
+
+uint32_t trng_mbedtls_conditioned_refusals(void)
+{
+    return output_refusals;
 }
 
 int mbedtls_platform_get_entropy(uint32_t flags, size_t *estimate_bits,

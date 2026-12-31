@@ -161,6 +161,9 @@ void trng_mbedtls_hold_second_source(int hold);
 // callback too. They are not locked: the caller is the task that makes the seeds.
 int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
                              uint8_t *fetched);
+// Its calls refused since start-up because a health test had failed. They are not among the health_refusals of
+// trng_seed_status_t, which tells about the generator.
+uint32_t trng_mbedtls_conditioned_refusals(void);
 
 // Same declaration as in mbedtls/platform.h, where the type of 'flags' is a
 // uint32_t under the name psa_driver_get_entropy_flags_t

@@ -38,6 +38,23 @@ static const uint64_t K[80] = {
 
 #define ROR(x, n) (((x) >> (n)) | ((x) << (64 - (n))))
 
+#ifdef TRNG_HASH_TEST_HOOK // the host test looks at what was cleared
+void trng_hash_test_started(void);
+void trng_hash_test_cleared(const void *buffer, size_t length);
+#endif
+
+// What is hashed, and what comes of it, is secret
+static void clear(void *buffer, size_t length)
+{
+    volatile uint8_t *p = (volatile uint8_t *)buffer;
+    for (size_t i = 0; i < length; i++) {
+        p[i] = 0;
+    }
+#ifdef TRNG_HASH_TEST_HOOK
+    trng_hash_test_cleared(buffer, length);
+#endif
+}
+
 static void compress(state_t *s)
 {
     uint64_t w[16], v[8];
@@ -64,6 +81,9 @@ static void compress(state_t *s)
     for (int i = 0; i < 8; i++) {
         s->h[i] += v[i];
     }
+    // the schedule gives back the block, the working variables the digest
+    clear(w, sizeof(w));
+    clear(v, sizeof(v));
 }
 
 void trng_hash_start(trng_hash_t *h)
@@ -75,6 +95,9 @@ void trng_hash_start(trng_hash_t *h)
     state_t *s = (state_t *)h;
     memcpy(s->h, initial, sizeof(initial));
     s->bytes = 0;
+#ifdef TRNG_HASH_TEST_HOOK
+    trng_hash_test_started();
+#endif
 }
 
 void trng_hash_update(trng_hash_t *h, const uint8_t *data, size_t length)
@@ -104,9 +127,6 @@ int trng_hash_finish(trng_hash_t *h, uint8_t digest[64])
     for (int i = 0; i < 64; i++) {
         digest[i] = (uint8_t)(s->h[i / 8] >> (8 * (7 - (i & 7))));
     }
-    volatile uint8_t *p = (volatile uint8_t *)h;
-    for (size_t i = 0; i < sizeof(*h); i++) {
-        p[i] = 0;
-    }
+    clear(h, sizeof(*h));
     return 0;
 }
