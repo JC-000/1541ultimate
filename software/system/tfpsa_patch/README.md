@@ -69,6 +69,11 @@ Before the pins in `inputs.sha256` are changed, somebody has to:
 6. run `make -C ../tests psa-lib-test MBEDTLS=<dir>`, which is mandatory on every
    update: a release can change the verify path so that only this test notices.
    Also `psa-test`, `psa-tsan` and `patch_check.sh`.
+7. for a change in `rsa.c`, `bignum.c` or `bignum_core*`, or in any pin: check what `../tls_rsa_public.c` relies on
+   (`mbedtls_mpi_core_montmul` and which of its arguments may be one, its working memory, a result below N, what
+   `mbedtls_mpi_exp_mod_unsafe` answers and who calls it), and run `test/tls_engine/run_rsa.sh <dir>/mbedtls-4.1.2
+   <prepared TF-PSA-Crypto> <output>` (`rsa_public_test`, 64 and 32 bit limbs; `run_port.sh` ends with it). The
+   library tests above build the library's own `rsa.o` and do not see our function.
 
 A missing or repeated anchor, a call that does not end up in its function, a
 warning in the wrappers or an entry point that the objects do not refer to still
