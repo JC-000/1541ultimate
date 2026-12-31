@@ -2,8 +2,11 @@
  * Host test of the entropy callback for Mbed TLS (software/system/trng_mbedtls.c),
  * with the TRNG driver that ships and a stubbed seed CSR.
  */
+#define _POSIX_C_SOURCE 200809L // fork()
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "trng.h"
 #include "trng_hash.h"
 #include "trng_mbedtls.h"
@@ -98,6 +101,9 @@ static int all_zero(const uint8_t *p, size_t len)
     }
     return 1;
 }
+
+static uint16_t mixed_word(uint32_t x);
+static uint16_t mixed_at(long i) { return mixed_word((uint32_t)i); }
 
 // ---- the wipes ------------------------------------------------------------------
 // The callback's buffers are on its stack, so they are looked at when it says that
@@ -476,20 +482,49 @@ static int fetch_for_output(uint8_t *buf, uint16_t len)
     return conditioned_answer;
 }
 
-// trng_mbedtls_conditioned() of the words handed out: as conditioned(), but behind the words of every block the fetched
-// bytes of that block's place, when there are any
+// What GET_RANDOM has to make of the words handed out since reset_rng(). Every block of 64 bytes is the SHA-512 of the
+// label, a number that goes up by one for every block ever started, the pool, TRNG_BLOCK_WORDS words and, when there
+// are any ('mixed'), the fetched bytes of that block's place. The pool is made by the first request, from the words
+// in front of its blocks' words.
+static uint32_t next_block; // the number of the next block
+static uint8_t pool[64];    // of the model
+static int have_pool;
+
+static void hash_given(trng_hash_t *h, int from, int count)
+{
+    for (int i = from; i < from + count; i++) {
+        uint8_t bytes[2] = { (uint8_t)given[i], (uint8_t)(given[i] >> 8) };
+        trng_hash_update(h, bytes, 2);
+    }
+}
+
 static void sliced(uint8_t *out, size_t len, int mixed)
 {
-    size_t blocks = (len + 63) / 64, per = (size_t)given_count / blocks, at = 0;
-    for (size_t b = blocks; b-- > 0; at += per) {
+    size_t blocks = (len + 63) / 64;
+    int at = 0;
+
+    if (!have_pool) {
+        static const char name[] = "1541U GETRANDOM POOL"; // with its zero
+        trng_hash_t h;
+        trng_hash_start(&h);
+        trng_hash_update(&h, (const uint8_t *)name, sizeof(name));
+        hash_given(&h, 0, TRNG_START_WORDS);
+        trng_hash_finish(&h, pool);
+        have_pool = 1;
+        at = TRNG_START_WORDS;
+    }
+    for (size_t b = blocks; b-- > 0; at += TRNG_BLOCK_WORDS, next_block++) {
+        static const uint8_t label[16] = "1541U GETRANDOM"; // with its zero
+        uint8_t count[4] = { (uint8_t)next_block, (uint8_t)(next_block >> 8), (uint8_t)(next_block >> 16),
+                             (uint8_t)(next_block >> 24) };
         uint8_t digest[64];
         size_t n = (len - 64 * b < 64) ? len - 64 * b : 64;
         trng_hash_t h;
         trng_hash_start(&h);
-        for (size_t i = 0; i < per; i++) {
-            uint8_t bytes[2] = { (uint8_t)given[at + i], (uint8_t)(given[at + i] >> 8) };
-            trng_hash_update(&h, bytes, 2);
-        }
+        trng_hash_update(&h, label, sizeof(label));
+        trng_hash_update(&h, count, sizeof(count));
+        trng_hash_update(&h, pool, sizeof(pool));
+        hash_given(&h, at, TRNG_BLOCK_WORDS);
         for (size_t i = 0; mixed && i < n; i++) {
             uint8_t byte = fetched_byte(64 * b + i);
             trng_hash_update(&h, &byte, 1);
@@ -518,7 +553,7 @@ static void test_conditioned_output(void)
             memset(out, 0xA5, sizeof(out));
             memset(fetched, 0x77, sizeof(fetched));
             CHECK(trng_mbedtls_conditioned(out + 1, len, fetch_for_output, fetched) == 0);
-            CHECK(given_count == (len + 63) / 64 * TRNG_BLOCK_WORDS);
+            CHECK(given_count == (len + 63) / 64 * TRNG_BLOCK_WORDS + (have_pool ? 0 : TRNG_START_WORDS));
             sliced(want, len, !answer);
             CHECK(memcmp(out + 1, want, len) == 0);
             CHECK(out[0] == 0xA5 && out[1 + len] == 0xA5);
@@ -550,6 +585,13 @@ static void test_conditioned_output(void)
     fetch_calls = 0;
     CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
     CHECK(fetch_calls == 0 && all_zero(out + 1, 512));
+    // the blocks that were started for those three requests have their numbers too: 4, 2 and 1
+    next_block += 7;
+    reset_rng(RNG_GOOD);
+    conditioned_answer = 0;
+    CHECK(trng_mbedtls_conditioned(out + 1, 128, fetch_for_output, fetched) == 0);
+    sliced(want, 128, 1);
+    CHECK(memcmp(out + 1, want, 128) == 0);
     // none of this is the generator's business
     trng_mbedtls_seed_status(&after);
     CHECK(after.words == 0 && after.second_bytes == 0 && after.holds_second == 0);
@@ -558,6 +600,207 @@ static void test_conditioned_output(void)
     size_t bits;
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0 && given_count == TRNG_START_CALL_WORDS);
     trng_mbedtls_generator_dropped();
+}
+
+// ---- GET_RANDOM, each case from a fresh start ------------------------------------
+// The pool and the block number live as long as the firmware: a case runs in a child process, which starts with neither.
+static void in_child(void (*test)(int report), int *report)
+{
+    int fd[2], sums[2] = { 0, 0 }, state = 0;
+    fflush(stdout);
+    CHECK(pipe(fd) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        checks = failures = 0;
+        test(fd[1]);
+        sums[0] = checks;
+        sums[1] = failures;
+        fflush(stdout);
+        _exit(write(fd[1], sums, sizeof(sums)) == sizeof(sums) ? 0 : 1);
+    }
+    close(fd[1]);
+    if (report) {
+        CHECK(read(fd[0], report, 64) == 64);
+    }
+    CHECK(read(fd[0], sums, sizeof(sums)) == sizeof(sums));
+    close(fd[0]);
+    CHECK(waitpid(pid, &state, 0) == pid && WIFEXITED(state) && WEXITSTATUS(state) == 0);
+    checks += sums[0];
+    failures += sums[1];
+}
+
+static int no_module(uint8_t *buf, uint16_t len)
+{
+    (void)buf;
+    (void)len;
+    return -1;
+}
+
+static int draw(uint8_t *out, uint16_t len)
+{
+    uint8_t fetched[512];
+    return trng_mbedtls_conditioned(out, len, no_module, fetched);
+}
+
+// Words that pass the health tests and repeat: longer than the 64 words the cycle test looks back
+static long cycle_length;
+static uint16_t long_cycle(long i) { return mixed_word((uint32_t)(i % cycle_length) + 7000); }
+
+// The words from 'at' of the cycle on. The health tests start anew: the jump itself is nothing a TRNG does
+static void from_word(long at)
+{
+    trng_mbedtls_health_reset();
+    pattern_at = at;
+}
+
+// Two replies of 512 bytes from the same words, and the blocks of a reseed from them at every phase of the cycle
+static void repeated_words(int report)
+{
+    static const long lengths[] = { 65, 96, 192, 256 };
+    uint8_t replies[2][512], seed[128];
+    size_t bits;
+
+    (void)report;
+    for (size_t l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+        cycle_length = lengths[l];
+        reset_rng(RNG_PATTERN);
+        pattern = long_cycle;
+        from_word(0);
+        CHECK(draw(replies[0], 64) == 0); // the first request of the case takes more words
+        for (int r = 0; r < 2; r++) {
+            from_word(0);
+            CHECK(draw(replies[r], 512) == 0);
+        }
+        int equal = 0;
+        for (int i = 0; i < 16; i++) {
+            for (int j = 0; j < i; j++) {
+                equal += !memcmp(replies[i / 8] + 64 * (i % 8), replies[j / 8] + 64 * (j % 8), 64);
+            }
+        }
+        CHECK(equal == 0);
+        trng_mbedtls_generator_dropped();
+        from_word(0);
+        CHECK(mbedtls_platform_get_entropy(0, &bits, seed, sizeof(seed)) == 0);
+        CHECK(mbedtls_platform_get_entropy(0, &bits, seed, sizeof(seed)) == 0);
+        int shared = 0;
+        for (long phase = 0; phase < cycle_length; phase++) {
+            from_word(phase);
+            CHECK(mbedtls_platform_get_entropy(0, &bits, seed, sizeof(seed)) == 0);
+            for (int i = 0; i < 32; i++) {
+                shared += !memcmp(replies[i / 16] + 64 * (i % 8), seed + 64 * ((i / 8) % 2), 64);
+            }
+        }
+        CHECK(shared == 0);
+    }
+}
+
+// Two runs whose words differ from word 200 to the end of the pool's only
+static long pool_offset;
+static uint16_t pool_differs(long i)
+{
+    return mixed_word((uint32_t)(i + ((i >= 200 && i < TRNG_START_WORDS) ? pool_offset : 0)));
+}
+
+static void one_reply(int report)
+{
+    uint8_t out[64];
+    reset_rng(RNG_PATTERN);
+    pattern = pool_differs;
+    pattern_at = 0;
+    CHECK(draw(out, sizeof(out)) == 0);
+    CHECK(write(report, out, sizeof(out)) == sizeof(out));
+}
+
+static void test_pool_matters(void)
+{
+    uint8_t first[64], second[64];
+    pool_offset = 0;
+    in_child(one_reply, (int *)first);
+    pool_offset = 100000;
+    in_child(one_reply, (int *)second);
+    CHECK(memcmp(first, second, sizeof(first)) != 0);
+}
+
+// The words of the pool go wrong: the TRNG stops, or they fail a health test
+static uint16_t stuck_later(long i) { return mixed_word((uint32_t)(i < 300 ? i : 300)); }
+
+static void pool_fails(int report)
+{
+    uint8_t out[64];
+
+    (void)report;
+    reset_rng(RNG_GOOD);
+    words_left = 1000;
+    memset(out, 0xA5, sizeof(out));
+    CHECK(draw(out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT && all_zero(out, sizeof(out)));
+    reset_rng(RNG_PATTERN);
+    pattern = stuck_later;
+    pattern_at = 0;
+    memset(out, 0xA5, sizeof(out));
+    CHECK(draw(out, sizeof(out)) == TRNG_ENTROPY_INSUFFICIENT && all_zero(out, sizeof(out)));
+    // a health test's failure stays until the next start, which this stands for
+    trng_mbedtls_health_reset();
+    reset_rng(RNG_GOOD);
+    CHECK(draw(out, sizeof(out)) == 0);
+    CHECK(given_count == TRNG_START_WORDS + TRNG_BLOCK_WORDS); // there was no pool: it is made now
+}
+
+// Nothing of what TLS knows about its generator changes, whatever GET_RANDOM does
+static void seeds_left_alone(int report)
+{
+    uint8_t out[512], fetched[512];
+    trng_seed_status_t before, after;
+    size_t bits;
+
+    (void)report;
+    CHECK(trng_mbedtls_set_second_source(&fake) == 0);
+    reset_source(SRC_GOOD);
+    reset_rng(RNG_GOOD);
+    for (int i = 0; i < 2; i++) {
+        CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0);
+    }
+    trng_mbedtls_seed_status(&before);
+    trng_second_stats_t stats_before = *trng_mbedtls_second_stats();
+    uint32_t refused = trng_mbedtls_failures();
+    conditioned_answer = 0;
+    int bad = 0;
+    for (int i = 0; i < 1000; i++) {
+        bad += trng_mbedtls_conditioned(out, (uint16_t)(1 + i % 512), fetch_for_output, fetched) != 0;
+    }
+    CHECK(bad == 0);
+    trng_mbedtls_seed_status(&after);
+    CHECK(before.words == after.words && before.second_bytes == after.second_bytes);
+    CHECK(before.holds_second == 1 && after.holds_second == 1);
+    CHECK(before.health_refusals == after.health_refusals && trng_mbedtls_failures() == refused);
+    CHECK(!memcmp(&stats_before, trng_mbedtls_second_stats(), sizeof(stats_before)));
+    reset_rng(RNG_GOOD);
+    CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0 && given_count == TRNG_RESEED_WORDS);
+}
+
+// Two requests whose blocks get the same words
+static void same_words_twice(int report)
+{
+    uint8_t first[64], second[64];
+
+    (void)report;
+    reset_rng(RNG_PATTERN);
+    pattern = mixed_at;
+    pattern_at = 0;
+    CHECK(draw(first, sizeof(first)) == 0);
+    pattern_at = 5000;
+    CHECK(draw(first, sizeof(first)) == 0);
+    pattern_at = 5000;
+    CHECK(draw(second, sizeof(second)) == 0);
+    CHECK(memcmp(first, second, sizeof(first)) != 0);
+}
+
+static void test_get_random_fresh(void)
+{
+    in_child(repeated_words, NULL);
+    test_pool_matters();
+    in_child(pool_fails, NULL);
+    in_child(seeds_left_alone, NULL);
+    in_child(same_words_twice, NULL);
 }
 
 static void test_trng_alone(void)
@@ -954,6 +1197,7 @@ int main(void)
     test_health();
     test_status();
     test_wipes();
+    test_get_random_fresh(); // before anything here has made a pool
     test_conditioned_output();
     test_second_source(); // from here on a source is registered
     test_make_up();

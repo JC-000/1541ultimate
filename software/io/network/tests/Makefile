@@ -27,7 +27,7 @@ NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/n
 	-DU64=1 -I../../wifi -I../../../wifi/raw_u64/main -I../../../wifi/common -I../../../wifi/tests/stub -I../../../wifi/tls \
 	-I../../../lwip/src/include -I../../../system $(NETWORK_TARGET_SAN)
 # The cases with a TRNG: whether there is one is decided once, so each needs its own process.
-NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet random-trng-health
+NETWORK_TARGET_TRNG_CASES := random-trng random-trng-dead random-trng-quiet random-trng-health random-trng-pool
 # What the products with a TRNG add; the "random" case is also built without it, as for the others.
 # The C files are compiled as C, then linked.
 NETWORK_TARGET_TRNG_C := trng.c trng_mbedtls.c trng_hash_builtin.c

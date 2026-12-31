@@ -10,6 +10,7 @@
 #if NET_RANDOM_TRNG
 #include "trng.h"
 #include "trng_hash.h"
+#include "trng_mbedtls.h"
 #endif
 
 #include <errno.h>
@@ -828,31 +829,67 @@ extern "C" uint32_t trng_read_seed(void)
 // 128 bytes the library asks for.
 #define BLOCK_WORDS 128
 
-// The reply a request of len has to give when the TRNG served 'words' for it: the SHA-512 of BLOCK_WORDS words for each
-// 64 bytes, the last block from the first words, and, when the module answered ('mixed'), behind the words of each block
-// the module's bytes of that block's place in the reply.
-static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint16_t> &words, bool mixed)
+// The reply a request of len has to give when the TRNG served 'words' for it: every 64 bytes are the SHA-512 of the
+// label, a number that goes up with every block since the start, the pool, BLOCK_WORDS words (the last block from the
+// first ones) and, when the module answered ('mixed'), the module's bytes of that block's place in the reply. The
+// first request of a run makes the pool from the words in front of those.
+#define POOL_WORDS 3200
+static uint32_t next_block;
+static uint8_t pool[64];
+static bool have_pool;
+
+static void hash_words_of(trng_hash_t *hash, const std::vector<uint16_t> &words, size_t from, size_t count)
+{
+    for (size_t i = from; i < from + count; i++) {
+        const uint8_t two[2] = { (uint8_t)words[i], (uint8_t)(words[i] >> 8) };
+        trng_hash_update(hash, two, 2);
+    }
+}
+
+// Which blocks of the reply are what they have to be, a bit for each; all of them: (1 << blocks) - 1. Counts the blocks.
+static unsigned conditioned_blocks_of(const uint8_t *data, int len, const std::vector<uint16_t> &words, bool mixed)
 {
     const size_t blocks = (len + 63) / 64;
-    if (words.size() != blocks * BLOCK_WORDS) return false;
     size_t at = 0;
-    for (size_t block = blocks; block-- > 0;) {
+    if (!have_pool) {
+        static const char name[] = "1541U GETRANDOM POOL"; // with its zero
+        trng_hash_t hash;
+        if (words.size() < POOL_WORDS) return 0;
+        trng_hash_start(&hash);
+        trng_hash_update(&hash, (const uint8_t *)name, sizeof(name));
+        hash_words_of(&hash, words, 0, POOL_WORDS);
+        if (trng_hash_finish(&hash, pool) != 0) return 0;
+        have_pool = true;
+        at = POOL_WORDS;
+    }
+    if (words.size() != at + blocks * BLOCK_WORDS) return 0;
+    unsigned good = 0;
+    for (size_t block = blocks; block-- > 0; at += BLOCK_WORDS, next_block++) {
+        static const uint8_t label[16] = "1541U GETRANDOM"; // with its zero
+        const uint8_t count[4] = { (uint8_t)next_block, (uint8_t)(next_block >> 8), (uint8_t)(next_block >> 16),
+                                   (uint8_t)(next_block >> 24) };
         trng_hash_t hash;
         uint8_t digest[64];
         trng_hash_start(&hash);
-        for (int i = 0; i < BLOCK_WORDS; i++, at++) {
-            const uint8_t two[2] = { (uint8_t)words[at], (uint8_t)(words[at] >> 8) };
-            trng_hash_update(&hash, two, 2);
-        }
+        trng_hash_update(&hash, label, sizeof(label));
+        trng_hash_update(&hash, count, sizeof(count));
+        trng_hash_update(&hash, pool, sizeof(pool));
+        hash_words_of(&hash, words, at, BLOCK_WORDS);
         const size_t n = (len - block * 64 < 64) ? len - block * 64 : 64;
         for (size_t i = 0; mixed && i < n; i++) {
             const uint8_t byte = module_byte((int)(block * 64 + i));
             trng_hash_update(&hash, &byte, 1);
         }
-        if (trng_hash_finish(&hash, digest) != 0) return false;
-        if (memcmp(data + block * 64, digest, n) != 0) return false;
+        if (trng_hash_finish(&hash, digest) == 0 && memcmp(data + block * 64, digest, n) == 0) {
+            good |= 1u << block;
+        }
     }
-    return true;
+    return good;
+}
+
+static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint16_t> &words, bool mixed)
+{
+    return conditioned_blocks_of(data, len, words, mixed) == (1u << ((len + 63) / 64)) - 1;
 }
 
 // Status strings go through a register that counts to 255
@@ -930,6 +967,8 @@ static void test_get_random_trng(void)
     module_result = WIFI_RANDOM_NO_MODULE;
     CHECK(run(first, 4, &reply, &status) && status_is(status, "00,OK") && reply->length == 16,
           "trng, first request during the start-up test: 00,OK");
+    CHECK(is_conditioned(reply->message, 16, served, false), "trng, first request: the pool and its block, %zu words",
+          served.size());
 
     for (unsigned m = 0; m < sizeof(module) / sizeof(module[0]); m++) {
         for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
@@ -974,26 +1013,21 @@ static void test_get_random_trng(void)
     trng_mask = 0xFFFF;
     const uint8_t *data = reply->message; // the reply's buffer
 
-    // Every block of a reply depends on the module's bytes. The TRNG gives the same words for each request, as one that
-    // can be predicted would (a constant one is refused by the health tests): one other byte of the module's changes the
-    // block it belongs to and no other
-    uint8_t usual[NET_MAX_RANDOM];
+    // Every block of a reply depends on the module's bytes: with one byte of them other than usual, the reply is what
+    // the usual bytes give in every block but the one that byte belongs to
+    const unsigned all = (1u << (NET_MAX_RANDOM / 64)) - 1;
     module_result = 0;
-    trng_state = 0x0BADCAFE;
-    run(most, 4, &reply, &status);
-    memcpy(usual, reply->message, NET_MAX_RANDOM);
+    // the biased request above was not counted by the model
+    next_block += NET_MAX_RANDOM / 64;
     const int places[] = { 0, 63, 64, 130, 200, 300, 383, 400, 448, NET_MAX_RANDOM - 1 };
     for (unsigned p = 0; p < sizeof(places) / sizeof(places[0]); p++) {
         module_changed = places[p];
-        trng_state = 0x0BADCAFE;
+        served.clear();
         CHECK(run(most, 4, &reply, &status) && status_is(status, "00,OK"), "trng, module byte %d: 00,OK", places[p]);
-        for (int block = 0; block < NET_MAX_RANDOM / 64; block++) {
-            const bool differs = memcmp(usual + 64 * block, reply->message + 64 * block, 64) != 0;
-            CHECK(differs == (block == places[p] / 64), "trng, module byte %d: block %d %s", places[p], block,
-                  differs ? "changed" : "did not change");
-        }
+        module_changed = -1;
+        const unsigned good = conditioned_blocks_of(reply->message, NET_MAX_RANDOM, served, true);
+        CHECK(good == (all & ~(1u << (places[p] / 64))), "trng, module byte %d: blocks as usual %02x", places[p], good);
     }
-    module_changed = -1;
 
     // A broken TRNG refuses, although the module would answer. Nothing of a reply stays in the buffer: the request is
     // for 512 bytes and the TRNG dies after some blocks
@@ -1001,7 +1035,7 @@ static void test_get_random_trng(void)
         { TRNG_DEAD_NOW, -1, "dead" },
         { TRNG_GOOD,      3, "dies during the first block" },
         { TRNG_GOOD,    500, "dies after three blocks" },
-        { TRNG_GOOD,   1000, "dies in the last block, the one the module's bytes go to" },
+        { TRNG_GOOD,   1000, "dies in the last block" },
         { TRNG_ABSENT,   -1, "stops answering after it has worked" },
     };
     module_result = 0;
@@ -1048,6 +1082,28 @@ static void test_get_random_trng_health(void)
 
     trng_constant = false;
     check_refused("that is good again after a failed health test");
+}
+
+// The pool's words go wrong before there is a pool: 87, and the next request makes it
+static void test_get_random_trng_pool(void)
+{
+    Message *reply, *status;
+    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
+    module_result = WIFI_RANDOM_NO_MODULE;
+    trng_mode = TRNG_GOOD;
+    trng_words_left = 1000;
+    check_refused("dies while the pool is made");
+
+    trng_words_left = -1;
+    trng_constant = true;
+    check_refused("fails a health test while the pool is made");
+
+    trng_constant = false;
+    trng_mbedtls_health_reset(); // the failure stays until the next start, which this stands for
+    served.clear();
+    CHECK(run(sixteen, 4, &reply, &status) && status_is(status, "00,OK") && reply->length == 16 &&
+              is_conditioned(reply->message, 16, served, false),
+          "trng pool: made by the next request, %zu words", served.size());
 }
 #endif
 
@@ -1565,6 +1621,7 @@ int main(int argc, char **argv)
     if (only && !strcmp(only, "random-trng-dead")) test_get_random_trng_dead();
     if (only && !strcmp(only, "random-trng-quiet")) test_get_random_trng_quiet();
     if (only && !strcmp(only, "random-trng-health")) test_get_random_trng_health();
+    if (only && !strcmp(only, "random-trng-pool")) test_get_random_trng_pool();
 #endif
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
