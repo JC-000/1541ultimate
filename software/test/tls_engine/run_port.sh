@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds tls_engine.c with the port layer (software/system/tls_port) against Mbed TLS 4.1.2, the configuration of
 # software/system/mbedtls and the field engine driver, checks that no object of that path calls the C library's clock,
-# and runs engine_table.c against an OpenSSL server in the same process, then root_table_test.c.
+# and runs engine_table.c against an OpenSSL server in the same process, then root_table_test.c and run_rsa.sh.
 #   run_port.sh <mbedtls-4.1.2 directory> <output directory>
 # Needs cc, c++, OpenSSL 3 (OPENSSL_DIR), python3 with jinja2 and jsonschema.
 # JOBS: compilers. GUARD: a command the test binary runs under. LIB_REUSE=1: keep a library already built there.
@@ -150,9 +150,5 @@ $CXX $SAN "$OUT/product/root_table_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/en
     "$OUT"/path/*.o "$OUT/libmbed.a" -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/root_table_test"
 $GUARD "$OUT/root_table_test"
 
-# The RSA public key operation against the library's (tls_rsa_public.h)
-$P $W -c "$HERE/rsa_public_test.c" -o "$OUT/product/rsa_public_test.o"
-$CXX $SAN "$OUT/product/rsa_public_test.o" "$OUT/env/env_mbedtls.o" "$OUT/env/env_clock.o" \
-    "$OUT/env/field_engine_model.o" "$OUT/env/table_server.o" "$OUT"/path/*.o "$OUT/libmbed.a" \
-    -L"$OPENSSL_DIR/lib" -lssl -lcrypto -lpthread -o "$OUT/rsa_public_test"
-$GUARD "$OUT/rsa_public_test"
+# The RSA public key operation against the library's (tls_rsa_public.h), with 64 and 32 bit limbs
+SAN="$SAN" "$HERE/run_rsa.sh" "$MBED" "$T" "$OUT/rsa"

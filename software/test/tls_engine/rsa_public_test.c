@@ -2,17 +2,39 @@
  * rsa_public_test.c: u1541_rsa_public_exp() (system/tls_rsa_public.c) against the library's
  * mbedtls_mpi_exp_mod_unsafe(), which it stands for: the same return value and the same number, for moduli of many
  * sizes, the exponents certificates carry and those at its limits, the bases at theirs, and the result written over
- * the base.
+ * the base or over a number that is longer and not clear. A failed allocation must be an error and leave X alone:
+ * mbedtls_rsa_public() works in place, so a success without the exponentiation would accept the signature as the
+ * encoded message. run_rsa.sh builds it with 64 and with 32 bit limbs, and tls_rsa_public.c with calloc renamed to
+ * test_calloc below.
  */
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "mbedtls/private/bignum.h"
 #include "bignum_internal.h"
 #include "tls_rsa_public.h"
 
+_Static_assert(8 * sizeof(mbedtls_mpi_uint) == RSA_TEST_LIMB_BITS, "not the limb size asked for");
+
 static int checks, failures;
+static int allocation_fails;
+static unsigned allocations;
+
+// calloc() as tls_rsa_public.c sees it
+void *test_calloc(size_t n, size_t size)
+{
+    allocations++;
+    return allocation_fails ? NULL : calloc(n, size);
+}
+
+// the library's configuration names it; nothing here asks for the time
+time_t u1541_tls_time(time_t *timer)
+{
+    (void) timer;
+    return 0;
+}
 static uint64_t state = 0x1541154115411541ull;
 
 static void fill(unsigned char *p, size_t n)
@@ -40,22 +62,53 @@ static void number(mbedtls_mpi *X, size_t bits)
 
 static void one(const mbedtls_mpi *A, const mbedtls_mpi *E, const mbedtls_mpi *N, const char *what, size_t bits)
 {
-    mbedtls_mpi want, got, alias;
+    mbedtls_mpi want, got, alias, dirty;
     mbedtls_mpi_init(&want);
     mbedtls_mpi_init(&got);
     mbedtls_mpi_init(&alias);
+    mbedtls_mpi_init(&dirty);
     int rw = mbedtls_mpi_exp_mod_unsafe(&want, A, E, N, NULL);
     int rg = u1541_rsa_public_exp(&got, A, E, N, NULL);
-    int ra = mbedtls_mpi_copy(&alias, A);
-    ra = ra ? ra : u1541_rsa_public_exp(&alias, &alias, E, N, NULL);
+    // not for a negative base: the library's function, which then answers, reads the sign after writing over it
+    int ra = mbedtls_mpi_copy(&alias, A->s < 0 ? &want : A);
+    ra = A->s < 0 ? rg : ra ? ra : u1541_rsa_public_exp(&alias, &alias, E, N, NULL);
+    // X longer than the result, negative and full of another number
+    size_t limbs = N->n + 5;
+    int rd = mbedtls_mpi_grow(&dirty, limbs);
+    if (rd == 0) {
+        memset(dirty.p, 0xa5, limbs * sizeof(mbedtls_mpi_uint));
+        dirty.s = -1;
+        rd = u1541_rsa_public_exp(&dirty, A, E, N, NULL);
+    }
     checks++;
-    if (rw != rg || rw != ra || (rw == 0 && (mbedtls_mpi_cmp_mpi(&want, &got) || mbedtls_mpi_cmp_mpi(&want, &alias)))) {
+    if (rw != rg || rw != ra || rw != rd ||
+        (rw == 0 && (mbedtls_mpi_cmp_mpi(&want, &got) || mbedtls_mpi_cmp_mpi(&want, &alias) ||
+                     mbedtls_mpi_cmp_mpi(&want, &dirty) || dirty.s != 1))) {
         failures++;
-        printf("FAIL %s, %u bits: %d %d %d\n", what, (unsigned) bits, rw, rg, ra);
+        printf("FAIL %s, %u bits: %d %d %d %d\n", what, (unsigned) bits, rw, rg, ra, rd);
     }
     mbedtls_mpi_free(&want);
     mbedtls_mpi_free(&got);
     mbedtls_mpi_free(&alias);
+    mbedtls_mpi_free(&dirty);
+}
+
+// In place, as rsa.c calls it, with no memory: an error, and X still the base
+static void no_memory(const mbedtls_mpi *A, const mbedtls_mpi *E, const mbedtls_mpi *N, size_t bits)
+{
+    mbedtls_mpi X;
+    mbedtls_mpi_init(&X);
+    int ret = mbedtls_mpi_copy(&X, A);
+    unsigned before = allocations;
+    allocation_fails = 1;
+    ret = ret ? ret : u1541_rsa_public_exp(&X, &X, E, N, NULL);
+    allocation_fails = 0;
+    checks++;
+    if (ret != MBEDTLS_ERR_MPI_ALLOC_FAILED || allocations != before + 1 || mbedtls_mpi_cmp_mpi(&X, A) != 0) {
+        failures++;
+        printf("FAIL no memory, %u bits: %d\n", (unsigned) bits, ret);
+    }
+    mbedtls_mpi_free(&X);
 }
 
 int main(void)
@@ -88,6 +141,7 @@ int main(void)
                 one(&A, &E, &N, "small exponent", bits);
             }
             (void) mbedtls_mpi_lset(&E, 65537);
+            no_memory(&A, &E, &N, bits);
             (void) mbedtls_mpi_lset(&A, 0);
             one(&A, &E, &N, "base 0", bits);
             (void) mbedtls_mpi_lset(&A, 1);
@@ -95,6 +149,17 @@ int main(void)
             (void) mbedtls_mpi_sub_int(&A, &N, 1);
             one(&A, &E, &N, "base N-1", bits);
             one(&N, &E, &N, "base N", bits);
+            (void) mbedtls_mpi_add_int(&A, &N, 1);
+            one(&A, &E, &N, "base N+1", bits);
+            (void) mbedtls_mpi_mul_int(&A, &N, 3);
+            (void) mbedtls_mpi_add_int(&A, &A, 2);
+            one(&A, &E, &N, "base 3N+2", bits);
+            (void) mbedtls_mpi_lset(&A, -2);
+            one(&A, &E, &N, "negative base", bits);
+            (void) mbedtls_mpi_lset(&A, 2);
+            N.s = -1;
+            one(&A, &E, &N, "negative modulus", bits);
+            N.s = 1;
             number(&A, bits);
             (void) mbedtls_mpi_mod_mpi(&A, &A, &N);
             // 64 bits is the longest it computes itself, 65 the library's
@@ -114,6 +179,7 @@ int main(void)
     mbedtls_mpi_free(&N);
     mbedtls_mpi_free(&A);
     mbedtls_mpi_free(&E);
-    printf("rsa_public_test: %d checks, %d failures\n", checks, failures);
+    printf("rsa_public_test: %d checks, %d failures, limbs of %u bits\n", checks, failures,
+           (unsigned) (8 * sizeof(mbedtls_mpi_uint)));
     return failures != 0;
 }
