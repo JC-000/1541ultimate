@@ -187,7 +187,7 @@ static int list_readable(span_t list, int critical)
     while (p < end) {
         int form;
         span_t base;
-        if (!subtree(&p, end, &form, &base) || (++n > TLS_X509_MAX_SUBTREES)) {
+        if (!subtree(&p, end, &form, &base) || (++n > TLS_X509_MAX_SUBTREES) || constructed_name(form)) {
             return 0;
         }
         if (critical && (form != DNS_NAME) && (form != IP_ADDRESS)) {
@@ -213,6 +213,13 @@ static int host_like(const unsigned char *p, size_t len)
     return len > 0;
 }
 
+// The list with this tag, where there is one. 0: it is there and cannot be read, which take() alone would not say: the
+// library's reader has moved on before it finds the length wrong, maybe to the very end
+static int optional_list(unsigned char **p, const unsigned char *end, int tag, span_t *list)
+{
+    return (*p >= end) || (**p != tag) || take(p, end, tag, list);
+}
+
 // Whether the names of crt are within one NameConstraints value
 static int names_within(tls_x509_rules_t *rules, span_t value, int critical, const mbedtls_x509_crt *crt, int depth)
 {
@@ -223,9 +230,9 @@ static int names_within(tls_x509_rules_t *rules, span_t value, int critical, con
     }
     p = (unsigned char *)all.p;
     const unsigned char *end = all.p + all.len;
-    (void)take(&p, end, CONTEXT(0) | MBEDTLS_ASN1_CONSTRUCTED, &permitted);
-    (void)take(&p, end, CONTEXT(1) | MBEDTLS_ASN1_CONSTRUCTED, &excluded);
-    if ((p != end) || !list_readable(permitted, critical) || !list_readable(excluded, critical)) {
+    if (!optional_list(&p, end, CONTEXT(0) | MBEDTLS_ASN1_CONSTRUCTED, &permitted) ||
+        !optional_list(&p, end, CONTEXT(1) | MBEDTLS_ASN1_CONSTRUCTED, &excluded) || (p != end) ||
+        !list_readable(permitted, critical) || !list_readable(excluded, critical)) {
         return 0;
     }
 

@@ -3576,6 +3576,42 @@ static void rows_name_constraint_work(void)
     }
 }
 
+// An intermediate with these DER bytes as its name constraints: the server below it is refused
+static void refused_constraints(const char *what, int critical, const char *der, int len)
+{
+    server_cfg_t cfg = { 0 };
+    cert_next_raw_extension(RAW_NAME_CONSTRAINTS, critical, der, len, 1);
+    cfg.inter = cert_make("raw nc inter", KEY_P256, root256, NULL, 1, -DAY, 2 * DAY, "SHA256");
+    cfg.leaf = cert_make("raw nc leaf", KEY_P256, cfg.inter, "leaf.test", 0, -DAY, 2 * DAY, "SHA256");
+    roots(root256, NULL, NULL);
+    for (int trust = TLS_TRUST_BUNDLE; trust <= TLS_TRUST_CUSTOM; trust++) {
+        if ((trust == TLS_TRUST_BUNDLE) && !env_has_bundle()) {
+            continue;
+        }
+        for (int v = V12; v <= V13; v++) {
+            ROW("name constraints: %s, %s, 0x%04x", what, trust == TLS_TRUST_BUNDLE ? "BUNDLE" : "CUSTOM", v);
+            set_ca(root256, 7);
+            server_cfg_t s = cfg;
+            s.version_min = s.version_max = v;
+            open_t o = { .trust = (uint8_t)trust, .ca_tag = 7, .sni = "leaf.test" };
+            conn_t *c = start(&s, &o, PEER_NORMAL);
+            pump(c);
+            expect_failed(c, TLS_FAIL_CERT_VERIFY);
+        }
+    }
+}
+
+// A list whose length says more than there is, which must not pass for an absent one, and a base that is no name in
+// the form the library reads
+static void rows_malformed_constraints(void)
+{
+    refused_constraints("a permitted list with a bad length", 1, RAW("\x30\x02\xA0\x7F"));
+    refused_constraints("an excluded list with a bad length", 1, RAW("\x30\x02\xA1\x7F"));
+    refused_constraints("a permitted list longer than memory", 1, RAW("\x30\x06\xA0\x84\x7F\xFF\xFF\xFF"));
+    refused_constraints("an excluded constructed dNSName, not critical", 0,
+                        RAW("\x30\x0F\xA1\x0D\x30\x0B\xA2\x09" "leaf.test"));
+}
+
 // The curve reject reason for a CA on a curve neither engine verifies with
 static void rows_ca_upload_curves(void)
 {
@@ -4077,6 +4113,7 @@ int main(void)
     GROUP(rows_name_constraint_common_name);
     GROUP(rows_constructed_san);
     GROUP(rows_name_constraint_work);
+    GROUP(rows_malformed_constraints);
     GROUP(rows_ca_upload_keys);
     GROUP(rows_ca_upload_curves);
     GROUP(rows_list_work);
