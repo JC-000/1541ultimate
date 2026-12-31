@@ -20,8 +20,10 @@ CC      = gcc
 COPTIONS = -std=c99 -g -O0 -Wall -Wextra -Wno-unused-parameter \
            $(addprefix -I, $(VPATH))
 
+# The TRNG sources are C and are built here with g++: the stubs' FreeRTOS.h widens uint32_t, so every file of
+# wifi_cmd has to be compiled with it. g++ calls _Static_assert static_assert.
 CXX     = g++
-CXXOPTIONS = -std=c++11 -g -O0 -w -DRISCV=1 -DU64=2 -DRUNS_ON_PC -include $(STUBS)/FreeRTOS.h -I$(STUBS) $(addprefix -I, $(VPATH)) \
+CXXOPTIONS = -std=c++11 -g -O0 -w -DRISCV=1 -DU64=2 -DRUNS_ON_PC -D_Static_assert=static_assert -include $(STUBS)/FreeRTOS.h -I$(STUBS) $(addprefix -I, $(VPATH)) \
              -I$(PATH_SW)/io/uart -I$(PATH_SW)/u64ctrl/main -I$(PATH_SW)/system \
              -I$(PATH_SW)/wifi/common -I$(PATH_SW)/wifi/tls
 
