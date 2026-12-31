@@ -50,7 +50,7 @@ static void fill(unsigned char *p, size_t n)
 // a random number of exactly that many bits, from a buffer of bytes
 static void number(mbedtls_mpi *X, size_t bits)
 {
-    unsigned char b[520];
+    unsigned char b[1024];
     size_t n = (bits + 7) / 8;
     fill(b, n);
     b[0] &= 0xff >> (8 * n - bits);
@@ -114,7 +114,9 @@ static void no_memory(const mbedtls_mpi *A, const mbedtls_mpi *E, const mbedtls_
 int main(void)
 {
     static const size_t sizes[] = { 2,  3,  17,  31,  32,  33,   63,   64,   65,   127,  128,  129,  255, 256,
-                                    257, 512, 521, 1024, 1025, 2047, 2048, 2049, 3072, 4064, 4095, 4096 };
+                                    257, 512, 521, 1024, 1025, 2047, 2048, 2049, 3072, 4064, 4095, 4096,
+                                    // over MBEDTLS_MPI_MAX_BITS: refused, as the library refuses it
+                                    4097, 4128, 8192 };
     mbedtls_mpi N, A, E;
     mbedtls_mpi_init(&N);
     mbedtls_mpi_init(&A);
@@ -141,7 +143,9 @@ int main(void)
                 one(&A, &E, &N, "small exponent", bits);
             }
             (void) mbedtls_mpi_lset(&E, 65537);
-            no_memory(&A, &E, &N, bits);
+            if (bits <= MBEDTLS_MPI_MAX_BITS) { // a longer one is refused before anything is allocated
+                no_memory(&A, &E, &N, bits);
+            }
             (void) mbedtls_mpi_lset(&A, 0);
             one(&A, &E, &N, "base 0", bits);
             (void) mbedtls_mpi_lset(&A, 1);

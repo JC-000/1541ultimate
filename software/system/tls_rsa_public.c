@@ -25,7 +25,7 @@ int u1541_rsa_public_exp(mbedtls_mpi *X, const mbedtls_mpi *A, const mbedtls_mpi
 {
     size_t bits = mbedtls_mpi_bitlen(N);
     size_t ebits = mbedtls_mpi_bitlen(E);
-    if (N->s != 1 || bits < 2 || mbedtls_mpi_get_bit(N, 0) == 0 || E->s != 1 || ebits == 0 || ebits > 64 ||
+    if (N->s != 1 || bits < 2 || bits > MBEDTLS_MPI_MAX_BITS || mbedtls_mpi_get_bit(N, 0) == 0 || E->s != 1 || ebits == 0 || ebits > 64 ||
         A->s != 1 || mbedtls_mpi_cmp_abs(A, N) >= 0) {
         return mbedtls_mpi_exp_mod_unsafe(X, A, E, N, prec_RR);
     }
