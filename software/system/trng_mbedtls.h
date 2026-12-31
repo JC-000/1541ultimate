@@ -148,9 +148,11 @@ void trng_mbedtls_generator_dropped(void);
 void trng_mbedtls_hold_second_source(int hold);
 
 // 'size' bytes of conditioned output for a caller of its own (UCI GET_RANDOM): every block of 64 bytes is the SHA-512
-// of TRNG_BLOCK_WORDS words, tested as the callback's are. When fetch(fetched, size) returns 0, its bytes are hashed
-// in behind the words of the first block; 'fetched' holds 'size' bytes and is cleared. It is asked only when the TRNG
-// has delivered for all other blocks. 0, or TRNG_ENTROPY_INSUFFICIENT with 'output' cleared.
+// of TRNG_BLOCK_WORDS words, tested as the callback's are. When fetch(fetched, size) returns 0, each block also hashes,
+// behind its words, the fetched bytes of its own place in the output, so that every byte of it depends on both; the
+// callback needs that for the first block only, as all of a seed goes into one generator. fetch is called once, when
+// the TRNG has delivered for one block; 'fetched' holds 'size' bytes and is cleared. 0, or TRNG_ENTROPY_INSUFFICIENT
+// with 'output' cleared.
 // Nothing of the generator's state changes. The health tests do see the words, and a failure of theirs stays for the
 // callback too. They are not locked: the caller is the task that makes the seeds.
 int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),

@@ -339,8 +339,9 @@ Times and codes:
 Random numbers (`software/system/trng_mbedtls.c`):
 
 - UCI GET_RANDOM uses the same conditioning, without a library: every 64 bytes of its reply are the SHA-512 of 128
-  words, the module's bytes hashed in with the first block ([`GET_RANDOM`](uci_network_target_random.md)). A health
-  test that fails there stops TLS as well, and the other way round.
+  words. Each block also hashes the module's bytes of its own place in the reply, so that every byte depends on both
+  sources ([`GET_RANDOM`](uci_network_target_random.md)); a seed needs the module's bytes in its first block only, as
+  all of it goes into one generator. A health test that fails there stops TLS as well, and the other way round.
 - The words of the TRNG are hashed with SHA-512, never combined otherwise, then go to the library's generator: with
   Mbed TLS through its SHA-512 entropy accumulator into its AES-256 CTR_DRBG, with wolfSSL into a Hash_DRBG
   that stays, from which the generator of each connection is seeded (`software/system/wolf_seed.c`).

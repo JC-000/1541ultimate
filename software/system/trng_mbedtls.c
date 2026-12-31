@@ -325,12 +325,12 @@ static int hash_words(trng_hash_t *hash, size_t count)
     return good;
 }
 
-// What is hashed in behind the words of the first block
-typedef void (*behind_t)(trng_hash_t *hash, void *context);
+// What is hashed in behind the words of a block: the one that gives the 'n' bytes of the output from 'at' on
+typedef void (*behind_t)(trng_hash_t *hash, size_t at, size_t n, void *context);
 
-// Every block of 64 bytes of 'output' is the SHA-512 of 'per_block' words. The last block is made first: what goes
-// behind the words of the first one is asked for only when the TRNG has delivered for the others. 0 when the TRNG or
-// the hash fails; 'output' then holds blocks that must not be used.
+// Every block of 64 bytes of 'output' is the SHA-512 of 'per_block' words and of what 'behind' adds. The last block is
+// made first, so the callback's second source, which goes into the first one, is asked only when the TRNG has
+// delivered for the others. 0 when the TRNG or the hash fails; 'output' then holds blocks that must not be used.
 static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_block, behind_t behind, void *context)
 {
     trng_hash_t hash;
@@ -343,8 +343,8 @@ static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_bl
         size_t n = (output_size - at < TRNG_BLOCK_OUTPUT) ? output_size - at : TRNG_BLOCK_OUTPUT;
         trng_hash_start(&hash);
         good = hash_words(&hash, per_block);
-        if (good && block == 0) {
-            behind(&hash, context);
+        if (good) {
+            behind(&hash, at, n, context);
         }
         good &= trng_hash_finish(&hash, digest) == 0; // also clears the hash
         if (good) {
@@ -355,33 +355,45 @@ static int conditioned_blocks(uint8_t *output, size_t output_size, size_t per_bl
     return good;
 }
 
-static void behind_seed(trng_hash_t *hash, void *context)
+// All of a seed's blocks go into one generator, so the second source's bytes are in the first one only
+static void behind_seed(trng_hash_t *hash, size_t at, size_t n, void *context)
 {
-    add_second_source(hash, *(const size_t *)context);
+    (void)n;
+    if (at == 0) {
+        add_second_source(hash, *(const size_t *)context);
+    }
 }
 
 typedef struct {
     int (*fetch)(uint8_t *buf, uint16_t len);
     uint8_t *bytes;
     uint16_t size;
+    uint8_t asked, got;
 } fetched_t;
 
-static void behind_fetched(trng_hash_t *hash, void *context)
+// The blocks of an output are handed out one by one, so each gets its own part of the fetched bytes: every byte of the
+// output depends on both sources. One request for all of them, when the TRNG has delivered for the first block made.
+static void behind_fetched(trng_hash_t *hash, size_t at, size_t n, void *context)
 {
-    const fetched_t *f = (const fetched_t *)context;
+    fetched_t *f = (fetched_t *)context;
 
-    if (f->fetch(f->bytes, f->size) == 0) {
-        trng_hash_update(hash, f->bytes, f->size);
+    if (!f->asked) {
+        f->asked = 1;
+        f->got = f->fetch(f->bytes, f->size) == 0;
     }
-    wipe(f->bytes, f->size);
+    if (f->got) {
+        trng_hash_update(hash, f->bytes + at, n);
+    }
 }
 
 int trng_mbedtls_conditioned(uint8_t *output, uint16_t size, int (*fetch)(uint8_t *buf, uint16_t len),
                              uint8_t *fetched)
 {
-    fetched_t f = { fetch, fetched, size };
+    fetched_t f = { fetch, fetched, size, 0, 0 };
+    int good = conditioned_blocks(output, size, TRNG_BLOCK_WORDS, behind_fetched, &f);
 
-    if (!conditioned_blocks(output, size, TRNG_BLOCK_WORDS, behind_fetched, &f)) {
+    wipe(fetched, size);
+    if (!good) {
         memset(output, 0, size);
         return TRNG_ENTROPY_INSUFFICIENT;
     }

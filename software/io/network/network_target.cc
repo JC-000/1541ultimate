@@ -878,7 +878,7 @@ static int module_random(uint8_t *buf, uint16_t len)
 
 #if NET_RANDOM_TRNG
 // The FPGA's TRNG, conditioned as the TLS seed is (trng_mbedtls.c): SHA-512 over a counted number of its words for
-// each block, with the module's bytes hashed in when the module gives some. The words themselves never leave: how much
+// each block, with the module's bytes of that block's place hashed in when the module gives some. The words themselves never leave: how much
 // entropy one has is not known, and they are what the TLS seeds are made from.
 static int draw_random(uint8_t *buf, uint16_t len)
 {
