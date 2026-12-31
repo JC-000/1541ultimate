@@ -17,6 +17,7 @@ static uint16_t (*pattern)(long i); // RNG_PATTERN: the i-th word
 static long pattern_at;
 static rng_mode_t rng_mode;
 static int words_left = -1;           // then 'rng_mode' becomes RNG_DEAD; -1: never
+static int fails_once_at = -1;        // one read says DEAD when this many words are out, the next are good again
 static uint32_t prng = 1;
 static uint16_t given[8192];          // the words handed out since reset_rng()
 static int given_count;
@@ -25,6 +26,7 @@ static void reset_rng(rng_mode_t mode)
 {
     rng_mode = mode;
     words_left = -1;
+    fails_once_at = -1;
     prng = 0x2545F491;
     given_count = 0;
 }
@@ -39,6 +41,10 @@ uint32_t trng_read_seed(void)
     }
     if (rng_mode == RNG_SILENT) {
         return (uint32_t)TRNG_WAIT << 30;
+    }
+    if (fails_once_at == given_count) {
+        fails_once_at = -1;
+        return (uint32_t)TRNG_DEAD << 30;
     }
     if (words_left > 0) {
         words_left--;
@@ -500,6 +506,14 @@ static void test_conditioned_output(void)
     CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
     CHECK(fetch_calls == 0 && all_zero(out + 1, 512) && out[0] == 0xA5 && out[513] == 0xA5);
     CHECK(dirty_wipes == 0);
+    // one failed read refuses the whole request, although the TRNG is good again after it
+    reset_rng(RNG_GOOD);
+    fails_once_at = TRNG_BLOCK_WORDS + 1;
+    fetch_calls = 0;
+    memset(out, 0xA5, sizeof(out));
+    CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(fetch_calls == 0 && all_zero(out + 1, 512));
+    CHECK(given_count < 2 * TRNG_BLOCK_WORDS);
     // none of this is the generator's business
     trng_mbedtls_seed_status(&after);
     CHECK(after.words == 0 && after.second_bytes == 0 && after.holds_second == 0);
