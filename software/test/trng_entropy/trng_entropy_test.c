@@ -11,6 +11,8 @@
 #include "trng_hash.h"
 #include "trng_mbedtls.h"
 
+void trng_mbedtls_test_set_block_number(uint32_t n); // trng_mbedtls_access.c
+
 static int checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
@@ -811,6 +813,13 @@ static void seeds_left_alone(int report)
     CHECK(before.holds_second == 1 && after.holds_second == 1);
     CHECK(before.health_refusals == after.health_refusals && trng_mbedtls_failures() == refused);
     CHECK(!memcmp(&stats_before, trng_mbedtls_second_stats(), sizeof(stats_before)));
+    // nor does a request that is refused: the next callback is still a reseed, of a generator that holds the source
+    reset_rng(RNG_GOOD);
+    words_left = 10;
+    CHECK(draw(out, 64) == TRNG_ENTROPY_INSUFFICIENT);
+    trng_mbedtls_seed_status(&after);
+    CHECK(before.words == after.words && before.second_bytes == after.second_bytes && after.holds_second == 1);
+    CHECK(before.health_refusals == after.health_refusals && trng_mbedtls_failures() == refused);
     reset_rng(RNG_GOOD);
     CHECK(mbedtls_platform_get_entropy(0, &bits, out, 128) == 0 && given_count == TRNG_RESEED_WORDS);
 }
@@ -865,6 +874,25 @@ static void same_words_twice(int report)
     CHECK(memcmp(first, second, sizeof(first)) != 0);
 }
 
+// All four bytes of the block number are hashed, and after the last number comes 0
+static void high_numbers(int report)
+{
+    static const uint32_t from[] = { 0x01020304u, 0xFFFFFFFCu };
+    uint8_t out[512], want[512], fetched[512];
+
+    (void)report;
+    for (size_t i = 0; i < sizeof(from) / sizeof(from[0]); i++) {
+        trng_mbedtls_test_set_block_number(from[i]);
+        next_block = from[i];
+        reset_rng(RNG_GOOD);
+        conditioned_answer = 0;
+        CHECK(trng_mbedtls_conditioned(out, sizeof(out), fetch_for_output, fetched) == 0);
+        sliced(want, sizeof(want), 1);
+        CHECK(memcmp(out, want, sizeof(out)) == 0);
+    }
+    CHECK(next_block == 4);
+}
+
 static void test_get_random_fresh(void)
 {
     in_child(repeated_words, NULL);
@@ -873,6 +901,7 @@ static void test_get_random_fresh(void)
     in_child(seeds_left_alone, NULL);
     in_child(same_words_twice, NULL);
     in_child(refusals, NULL);
+    in_child(high_numbers, NULL);
 }
 
 static void test_trng_alone(void)

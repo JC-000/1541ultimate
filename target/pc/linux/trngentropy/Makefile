@@ -17,7 +17,7 @@ CC      = gcc
 COPTIONS = -std=c99 -g -O0 -Wall -Wextra -DRUNS_ON_PC -DTRNG_MBEDTLS_WIPE_HOOK -DTRNG_HASH_TEST_HOOK \
            $(addprefix -I, $(VPATH))
 
-SRCS_C  = trng.c trng_mbedtls.c trng_hash_builtin.c trng_entropy_test.c
+SRCS_C  = trng.c trng_mbedtls_access.c trng_hash_builtin.c trng_entropy_test.c
 OBJS    = $(addprefix $(OUTPUT)/, $(SRCS_C:%.c=%.o))
 HDRS    = $(PATH_SW)/system/trng.h $(PATH_SW)/system/trng_mbedtls.h $(PATH_SW)/system/trng_hash.h
 
@@ -28,6 +28,9 @@ all: $(RESULT)/$(PRJ)
 $(OUTPUT)/%.o: %.c $(HDRS)
 	@mkdir -p $(OUTPUT)
 	$(CC) $(COPTIONS) -c -o $@ $<
+
+# includes the source it gives access to
+$(OUTPUT)/trng_mbedtls_access.o: $(PATH_SW)/system/trng_mbedtls.c
 
 $(RESULT)/$(PRJ): $(OBJS)
 	@mkdir -p $(RESULT)
