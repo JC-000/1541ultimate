@@ -765,13 +765,21 @@ static void test_zero_write(void)
 static int module_result;
 static int asked;
 static const uint8_t *asked_buf; // where the module was last told to put its bytes
+static bool module_varies;       // its bytes differ from place to place; else every one is 0x5A
+static int module_changed = -1;  // the place of one byte that is another than usual
+
+static uint8_t module_byte(int i)
+{
+    const uint8_t usual = module_varies ? (uint8_t)(i * 7 + (i >> 6) + 3) : 0x5A;
+    return (uint8_t)(i == module_changed ? usual + 1 : usual);
+}
 
 int wifi_get_random(uint8_t *buf, uint16_t len)
 {
     asked++;
     asked_buf = buf;
     if (module_result == 0) {
-        memset(buf, 0x5A, len);
+        for (int i = 0; i < len; i++) buf[i] = module_byte(i);
     }
     return module_result;
 }
@@ -821,13 +829,12 @@ extern "C" uint32_t trng_read_seed(void)
 #define BLOCK_WORDS 128
 
 // The reply a request of len has to give when the TRNG served 'words' for it: the SHA-512 of BLOCK_WORDS words for each
-// 64 bytes, the last block from the first words, and the module's bytes (all 0x5A, 'mixed' of them) hashed in behind
-// the words of block 0.
-static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint16_t> &words, size_t mixed)
+// 64 bytes, the last block from the first words, and, when the module answered ('mixed'), behind the words of each block
+// the module's bytes of that block's place in the reply.
+static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint16_t> &words, bool mixed)
 {
     const size_t blocks = (len + 63) / 64;
     if (words.size() != blocks * BLOCK_WORDS) return false;
-    const std::vector<uint8_t> module(mixed, 0x5A);
     size_t at = 0;
     for (size_t block = blocks; block-- > 0;) {
         trng_hash_t hash;
@@ -837,9 +844,12 @@ static bool is_conditioned(const uint8_t *data, int len, const std::vector<uint1
             const uint8_t two[2] = { (uint8_t)words[at], (uint8_t)(words[at] >> 8) };
             trng_hash_update(&hash, two, 2);
         }
-        if (block == 0 && mixed) trng_hash_update(&hash, &module[0], mixed);
-        if (trng_hash_finish(&hash, digest) != 0) return false;
         const size_t n = (len - block * 64 < 64) ? len - block * 64 : 64;
+        for (size_t i = 0; mixed && i < n; i++) {
+            const uint8_t byte = module_byte((int)(block * 64 + i));
+            trng_hash_update(&hash, &byte, 1);
+        }
+        if (trng_hash_finish(&hash, digest) != 0) return false;
         if (memcmp(data + block * 64, digest, n) != 0) return false;
     }
     return true;
@@ -912,6 +922,7 @@ static void test_get_random_trng(void)
         { WIFI_RANDOM_FOREIGN,   false, "module answers another request" },
     };
 
+    module_varies = true;
     // The first request, with the TRNG still in its start-up test
     const uint8_t first[] = { 3, 0x20, 16, 0 };
     trng_mode = TRNG_GOOD;
@@ -932,7 +943,7 @@ static void test_get_random_trng(void)
             CHECK(run(cmd, 4, &reply, &status) && status_is(status, "00,OK") && status_fits(status),
                   "trng, %s, %d bytes: 00,OK", module[m].name, len);
             CHECK(reply->length == len && reply->last_part &&
-                      is_conditioned(reply->message, len, served, module[m].mixed ? len : 0),
+                      is_conditioned(reply->message, len, served, module[m].mixed),
                   "trng, %s, %d bytes: the SHA-512 of the words%s, %zu words read", module[m].name, len,
                   module[m].mixed ? " and the module's bytes" : " alone", served.size());
             CHECK(asked == 1, "trng, %s: module asked once, was %d", module[m].name, asked);
@@ -963,6 +974,27 @@ static void test_get_random_trng(void)
     trng_mask = 0xFFFF;
     const uint8_t *data = reply->message; // the reply's buffer
 
+    // Every block of a reply depends on the module's bytes. The TRNG gives the same words for each request, as one that
+    // can be predicted would (a constant one is refused by the health tests): one other byte of the module's changes the
+    // block it belongs to and no other
+    uint8_t usual[NET_MAX_RANDOM];
+    module_result = 0;
+    trng_state = 0x0BADCAFE;
+    run(most, 4, &reply, &status);
+    memcpy(usual, reply->message, NET_MAX_RANDOM);
+    const int places[] = { 0, 63, 64, 130, 200, 300, 383, 400, 448, NET_MAX_RANDOM - 1 };
+    for (unsigned p = 0; p < sizeof(places) / sizeof(places[0]); p++) {
+        module_changed = places[p];
+        trng_state = 0x0BADCAFE;
+        CHECK(run(most, 4, &reply, &status) && status_is(status, "00,OK"), "trng, module byte %d: 00,OK", places[p]);
+        for (int block = 0; block < NET_MAX_RANDOM / 64; block++) {
+            const bool differs = memcmp(usual + 64 * block, reply->message + 64 * block, 64) != 0;
+            CHECK(differs == (block == places[p] / 64), "trng, module byte %d: block %d %s", places[p], block,
+                  differs ? "changed" : "did not change");
+        }
+    }
+    module_changed = -1;
+
     // A broken TRNG refuses, although the module would answer. Nothing of a reply stays in the buffer: the request is
     // for 512 bytes and the TRNG dies after some blocks
     const struct { int mode; int words; const char *name; } broken[] = {
@@ -983,8 +1015,14 @@ static void test_get_random_trng(void)
         CHECK(run(most, 4, &reply, &status) && status_is(status, "87,NO ENTROPY SOURCE") && status_fits(status),
               "trng %s: 87", broken[i].name);
         CHECK(reply->length == 0, "trng %s: no bytes", broken[i].name);
-        CHECK(asked == 0, "trng %s: module not asked", broken[i].name);
+        const int expected = broken[i].words >= BLOCK_WORDS; // asked when the TRNG has delivered for one block
+        CHECK(asked == expected, "trng %s: module asked %d times", broken[i].name, asked);
         int left = 0;
+        if (asked) {
+            for (int j = 0; j < NET_MAX_RANDOM; j++) left += (asked_buf[j] != 0);
+            CHECK(left == 0, "trng %s: the module's bytes are wiped, %d left", broken[i].name, left);
+        }
+        left = 0;
         for (int j = 0; j < NET_MAX_RANDOM; j++) left += (data[j] != 0);
         CHECK(left == 0, "trng %s: the buffer is clear, %d bytes left", broken[i].name, left);
     }

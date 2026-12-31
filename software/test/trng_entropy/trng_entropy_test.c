@@ -459,23 +459,52 @@ static void test_wipes(void)
 static const uint8_t *conditioned_fetched;
 static int conditioned_answer;
 
+static uint8_t fetched_byte(size_t i)
+{
+    return (uint8_t)(i * 7 + (i >> 6) + 3);
+}
+
 static int fetch_for_output(uint8_t *buf, uint16_t len)
 {
     fetch_calls++;
     conditioned_fetched = buf;
     if (conditioned_answer == 0) {
-        memset(buf, 0x5A, len);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = fetched_byte(i);
+        }
     }
     return conditioned_answer;
+}
+
+// trng_mbedtls_conditioned() of the words handed out: as conditioned(), but behind the words of every block the fetched
+// bytes of that block's place, when there are any
+static void sliced(uint8_t *out, size_t len, int mixed)
+{
+    size_t blocks = (len + 63) / 64, per = (size_t)given_count / blocks, at = 0;
+    for (size_t b = blocks; b-- > 0; at += per) {
+        uint8_t digest[64];
+        size_t n = (len - 64 * b < 64) ? len - 64 * b : 64;
+        trng_hash_t h;
+        trng_hash_start(&h);
+        for (size_t i = 0; i < per; i++) {
+            uint8_t bytes[2] = { (uint8_t)given[at + i], (uint8_t)(given[at + i] >> 8) };
+            trng_hash_update(&h, bytes, 2);
+        }
+        for (size_t i = 0; mixed && i < n; i++) {
+            uint8_t byte = fetched_byte(64 * b + i);
+            trng_hash_update(&h, &byte, 1);
+        }
+        trng_hash_finish(&h, digest);
+        memcpy(out + 64 * b, digest, n);
+    }
 }
 
 static void test_conditioned_output(void)
 {
     static const uint16_t sizes[] = { 1, 64, 65, 128, 512 };
-    uint8_t out[514], want[512], fetched[512], module[512];
+    uint8_t out[514], want[512], fetched[512];
     trng_seed_status_t before, after;
 
-    memset(module, 0x5A, sizeof(module));
     trng_mbedtls_generator_dropped();
     trng_mbedtls_seed_status(&before);
     uint32_t refused = trng_mbedtls_failures();
@@ -490,7 +519,7 @@ static void test_conditioned_output(void)
             memset(fetched, 0x77, sizeof(fetched));
             CHECK(trng_mbedtls_conditioned(out + 1, len, fetch_for_output, fetched) == 0);
             CHECK(given_count == (len + 63) / 64 * TRNG_BLOCK_WORDS);
-            conditioned(want, len, module, answer ? 0 : len);
+            sliced(want, len, !answer);
             CHECK(memcmp(out + 1, want, len) == 0);
             CHECK(out[0] == 0xA5 && out[1 + len] == 0xA5);
             CHECK(fetch_calls == 1 && conditioned_fetched == fetched && all_zero(fetched, len));
@@ -504,7 +533,8 @@ static void test_conditioned_output(void)
     fetch_calls = 0;
     memset(out, 0xA5, sizeof(out));
     CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
-    CHECK(fetch_calls == 0 && all_zero(out + 1, 512) && out[0] == 0xA5 && out[513] == 0xA5);
+    CHECK(all_zero(out + 1, 512) && out[0] == 0xA5 && out[513] == 0xA5);
+    CHECK(fetch_calls == 1 && all_zero(fetched, 512));
     CHECK(dirty_wipes == 0);
     // one failed read refuses the whole request, although the TRNG is good again after it
     reset_rng(RNG_GOOD);
@@ -512,8 +542,14 @@ static void test_conditioned_output(void)
     fetch_calls = 0;
     memset(out, 0xA5, sizeof(out));
     CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
-    CHECK(fetch_calls == 0 && all_zero(out + 1, 512));
+    CHECK(fetch_calls == 1 && all_zero(out + 1, 512) && all_zero(fetched, 512));
     CHECK(given_count < 2 * TRNG_BLOCK_WORDS);
+    // one that fails in the first block it makes: nothing is fetched
+    reset_rng(RNG_GOOD);
+    words_left = TRNG_BLOCK_WORDS - 1;
+    fetch_calls = 0;
+    CHECK(trng_mbedtls_conditioned(out + 1, 512, fetch_for_output, fetched) == TRNG_ENTROPY_INSUFFICIENT);
+    CHECK(fetch_calls == 0 && all_zero(out + 1, 512));
     // none of this is the generator's business
     trng_mbedtls_seed_status(&after);
     CHECK(after.words == 0 && after.second_bytes == 0 && after.holds_second == 0);
