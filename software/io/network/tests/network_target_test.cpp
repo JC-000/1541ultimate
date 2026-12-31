@@ -944,7 +944,6 @@ static void test_get_random_trng(void)
         }
     }
 
-    const uint8_t sixteen[] = { 3, 0x20, 16, 0 };
     const uint8_t over[] = { 3, 0x20, (uint8_t)((NET_MAX_RANDOM + 1) & 0xFF), (uint8_t)((NET_MAX_RANDOM + 1) >> 8) };
     module_result = 0;
     asked = 0;
