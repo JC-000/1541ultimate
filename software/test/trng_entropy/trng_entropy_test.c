@@ -864,6 +864,50 @@ static void test_status(void)
     CHECK(trng_mbedtls_set_second_source(NULL) == 0);
 }
 
+// The callback's output for fixed words and a fixed second source, as one digest over many calls. What the TLS seeds
+// are made of does not change without somebody saying so here. The value was taken from the callback as it was before
+// GET_RANDOM came to share its block loop (59f60f9fc).
+static void test_seed_output_pinned(void)
+{
+    static const uint8_t pinned[64] = {
+        0x1d, 0x17, 0x14, 0x29, 0xac, 0x64, 0x65, 0xb6, 0x00, 0x18, 0x97, 0xa0,
+        0x41, 0x4b, 0x97, 0xe9, 0x93, 0x81, 0x53, 0xa2, 0xf8, 0x71, 0xb1, 0x71,
+        0x99, 0xde, 0xca, 0x87, 0x9b, 0x68, 0x51, 0xe9, 0xbd, 0x99, 0xa9, 0xf5,
+        0x58, 0xc7, 0x06, 0xae, 0xa2, 0x15, 0x79, 0xf5, 0x72, 0xa8, 0x55, 0xb4,
+        0x47, 0x45, 0xa6, 0x24, 0x1e, 0xb6, 0x16, 0x69, 0x9b, 0x68, 0x55, 0x44,
+        0x2c, 0x10, 0xea, 0x9c
+    };
+    static const size_t sizes[] = { 1, 64, 128, 130, 512 };
+    uint8_t out[512], digest[64];
+    size_t bits;
+    trng_hash_t all;
+
+    trng_hash_start(&all);
+    for (int with_source = 0; with_source <= 1; with_source++) {
+        CHECK(trng_mbedtls_set_second_source(with_source ? &fake : NULL) == 0);
+        for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+            trng_mbedtls_generator_dropped();
+            trng_mbedtls_health_reset();
+            reset_rng(RNG_GOOD);
+            reset_source(SRC_GOOD);
+            for (int call = 0; call < 3; call++) { // the two calls of a first seed, then a reseed
+                CHECK(mbedtls_platform_get_entropy(0, &bits, out, sizes[s]) == 0);
+                trng_hash_update(&all, out, sizes[s]);
+            }
+        }
+    }
+    CHECK(trng_hash_finish(&all, digest) == 0);
+    CHECK(memcmp(digest, pinned, sizeof(digest)) == 0);
+    if (memcmp(digest, pinned, sizeof(digest)) != 0) {
+        for (int i = 0; i < 64; i++) {
+            printf("0x%02x,%s", digest[i], (i % 12 == 11) ? "\n" : " ");
+        }
+        printf("\n");
+    }
+    CHECK(trng_mbedtls_set_second_source(NULL) == 0);
+    trng_mbedtls_generator_dropped();
+}
+
 int main(void)
 {
     test_hash();
@@ -877,6 +921,7 @@ int main(void)
     test_conditioned_output();
     test_second_source(); // from here on a source is registered
     test_make_up();
+    test_seed_output_pinned();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
